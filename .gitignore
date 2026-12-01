@@ -1,0 +1,44 @@
+# Rules anchored with a leading / apply to the repository root only, so fixtures
+# under testdata stay tracked whatever their extension.
+
+# Binaries and release output
+/idxr
+/idxr.exe
+/bin/
+/dist/
+
+# Test, coverage, and profiling output
+*.test
+*.prof
+coverage.out
+*.coverprofile
+coverage.html
+/*.out
+cpu.out
+mem.out
+
+# Local runtime state written when running from a checkout
+/*.sqlite
+/*.sqlite-wal
+/*.sqlite-shm
+/*.sqlite3
+/*.db
+/*.db-wal
+/*.db-shm
+/data/
+/.idxr/
+
+# Local credentials
+/.env
+/.env.*
+/*.key
+
+# Operating system and editor files
+# .vscode/ is ignored as a whole; keep a shared file with: git add -f .vscode/launch.json
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
