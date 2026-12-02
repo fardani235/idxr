@@ -2,7 +2,9 @@
 
 A single static Go binary that indexes a local folder of Markdown notes and
 Portable Document Format (PDF) files and answers questions in a terminal chat,
-with numbered citations back to the exact note lines or PDF pages.
+with numbered citations back to the exact note lines or PDF pages. The same
+index and answers are available to scripts through two commands that need no
+terminal.
 
 The corpus stays on the machine unless you choose a remote backend. There is no
 server, no daemon, no database service, and no upload.
@@ -22,6 +24,8 @@ server, no daemon, no database service, and no upload.
 - Highlights fenced code blocks inside answers.
 - Asks once, on first run, for the folder, the chat backend, and the search
   mode, and keeps each choice reversible.
+- Runs without a terminal as `idxr index` and `idxr ask`, with JSON output and
+  an exit status for scripts.
 - Writes its index outside the indexed folder and never modifies your notes.
 
 ## Requirements
@@ -94,6 +98,145 @@ If Ollama listens on another local port, set `OLLAMA_HOST` before the first
 run, for example `OLLAMA_HOST=127.0.0.1:11500`. Only addresses on this machine
 are accepted for the local backend.
 
+## Without a terminal
+
+Two commands index and answer without the chat, for a script, a scheduled
+job, an editor, or a container. They use the configuration, the index, and
+the search of the chat, and they never change the configuration.
+
+Run the setup screen once first (`./idxr ~/notes`, or `./idxr --setup`). The
+commands do not start from defaults: without a saved configuration they exit
+with status 1 and say so.
+
+Update the index and print a one-line summary:
+
+```sh
+./idxr index
+```
+
+```text
+Indexed /home/you/notes: 4 files with text, 12 passages (1 read, 5 unchanged, 0 removed), 2 problems.
+```
+
+Each file that could not be fully indexed is listed on standard error with
+its reason, and the status is still 0. A folder given as the argument, or
+with `--folder`, is used for that run only and is not saved:
+
+```sh
+./idxr index ~/notes
+```
+
+Ask one question. The answer goes to standard output, followed by a blank
+line and one line per cited source:
+
+```sh
+./idxr ask "what did we decide about pricing"
+```
+
+```text
+We decided on usage tiers with a floor of twenty dollars a month [1].
+
+[1] pricing.md lines 5-10 Pricing / Decision
+```
+
+The question is one argument, so quote it. With no argument it is read from
+standard input. An empty question, or one longer than 2000 characters, is a
+usage error; standard input is read to at most 64 KiB.
+
+```sh
+echo "what did we decide about pricing" | ./idxr ask
+```
+
+Put `--` before a question that starts with a dash. `ask` brings the index up
+to date first, as the chat does at start. To use the index as it is, and fail
+when the folder was never indexed:
+
+```sh
+./idxr ask --no-index "what did we decide about pricing"
+```
+
+Flags go before the folder or the question. Both commands take `--folder`,
+`--json`, and `--quiet`; see `./idxr index --help` and `./idxr ask --help`.
+`index` and `ask` are commands only as the first argument, so a folder with
+one of those names is opened in the chat as `./idxr ./index`.
+
+### Output for scripts
+
+Standard output carries only the result: the summary, the answer with its
+citations, or one JSON document. Progress, warnings, and errors go to standard
+error, so standard output is safe to redirect or pipe. `--quiet` silences
+progress, not warnings or errors. In the text form, `ask` writes nothing to
+standard output unless the status is 0, and never a partial answer.
+
+With `--json`, each command writes exactly one document on one line, also
+when it fails:
+
+```sh
+./idxr index --json
+```
+
+```json
+{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":""}
+```
+
+```sh
+./idxr ask --json "what did we decide about pricing"
+```
+
+```json
+{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"warnings":[],"error":""}
+```
+
+`error` is empty exactly when the status is 0. `outcome` is one of `answered`,
+`too_long` (the answer was cut off at the size limit), `no_passages`,
+`no_model`, `model_failed`, `model_empty`, `search_failed`, `interrupted`, or
+`error` (the command failed before the question was asked). When no answer
+was written because there is no chat model or the model failed, `citations`
+holds the passages that were found. The keys are stable; `version` changes
+only with a breaking change.
+
+A script that needs the citations should read them from the document. In the
+text form the answer is the model's own words, which can contain blank lines
+and lines that look like citations.
+
+The documents hold the text as it is in your notes. Characters a terminal
+would act on are written as `\u` escapes, which a JSON parser reads back
+unchanged; the text form has them removed.
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | the index run finished, or an answer was written |
+| 1 | a failure: configuration, folder, index, model, or an unconfirmed remote endpoint |
+| 2 | a usage error: unknown flag, missing or empty question, extra argument |
+| 3 | `ask` found no passage for the question |
+| 130, 143 | interrupted by `SIGINT` or `SIGTERM` (128 plus the signal number) |
+
+An answer cut off at the size limit is status 0 with a warning. With no chat
+model configured, `ask` exits 1 whatever the search finds; it also exits 1
+when the model fails, returns nothing, or stops part way through an answer.
+
+```sh
+./idxr ask --quiet "what did we decide about pricing" > answer.txt || echo "no answer: status $?"
+```
+
+An interrupted `index` leaves the index usable: files finished before the
+signal are current, the rest keep their previous state, and the next run
+completes the work. A second signal ends the program at once.
+
+Runs may overlap, as scheduled jobs do. One run updates an index at a time;
+another that starts meanwhile waits for it and then finds the work done.
+Questions asked with `--no-index` are not held up.
+
+The safety rules of the chat apply. The commands write nothing inside the
+folder, refuse a folder that contains idxr's own cache or configuration
+directory, and refuse a configuration that sends data off the machine unless
+it was confirmed in the setup screen on this machine for that folder; the
+message says to run `./idxr --setup`. The confirmation is stored with the
+index, so it is asked for again when a new version of idxr has to rebuild the
+index.
+
 ## API key
 
 The key for an OpenAI-compatible endpoint is typed into the setup screen and
@@ -126,7 +269,9 @@ idxr only sends data out under a configuration you confirmed in the setup
 screen on this machine. If the configuration file is edited by hand, copied
 from another machine, or changed by something else so that it sends data
 somewhere new, the next start shows the setup screen again and sends nothing
-until you confirm.
+until you confirm. `idxr index` and `idxr ask` cannot show that screen, so they
+stop with status 1 and send nothing. The confirmation is kept per folder: a
+run pointed at another folder with `--folder` needs its own.
 
 ## Keys
 
@@ -202,6 +347,8 @@ because idxr never writes inside the folder it indexes.
   text. Everything drawn on screen is reduced to text and colour; terminal
   control sequences are removed, including ones a Markdown renderer would
   decode from character references.
+- The same holds for what `idxr index` and `idxr ask` print: control sequences
+  are removed from the text form and written as escapes in the JSON form.
 - Links in answers are not clickable and images are never loaded.
 - Notes are passed to the model as reference text. The model has no tools, so
   a note that contains instructions can at most change the wording of an
@@ -210,6 +357,8 @@ because idxr never writes inside the folder it indexes.
   cannot name another program's keyring entry or an unrelated environment
   variable as the API key, and a change that sends data somewhere new is shown
   for confirmation first.
+- An endpoint that quotes the API key back in an error message does not get
+  it onto the screen or into a log: the key is removed from backend errors.
 
 ## Development
 
@@ -218,7 +367,10 @@ go test ./...
 ```
 
 runs the unit tests, the scripted interface tests, and the program-level
-end-to-end tests. Two groups of tests are opt-in because of what they need:
+end-to-end tests. It also builds the binary and runs `idxr index` and
+`idxr ask` as processes without a terminal, including interruption by a
+signal; `go test -short ./...` skips those. Two groups of tests are opt-in
+because of what they need:
 
 ```sh
 IDXR_LIVE_OLLAMA=1 go test ./internal/llm ./internal/search
@@ -246,3 +398,5 @@ To check rendering at the current terminal width without starting the chat:
 
 The behavior is specified in `openspec/specs/`; the change that introduced it,
 with its design and tasks, is in `openspec/changes/archive/2026-12-02-local-notes-chat/`.
+The non-interactive commands are specified in
+`openspec/changes/headless-commands/`.

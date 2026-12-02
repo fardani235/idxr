@@ -48,8 +48,17 @@ type Server struct {
 	Release    chan struct{}
 	// Key, when set, is the bearer token the /v1 routes require.
 	Key string
+	// EchoAuth makes a refused /v1 request quote its Authorization header in
+	// the error body, as some services do.
+	EchoAuth bool
+	// StreamError makes a chat stream answer with one error event that quotes
+	// the API key, as some services do in a streamed failure.
+	StreamError bool
 	// FailEmbed makes the embedding routes answer HTTP 500.
 	FailEmbed bool
+	// BlockEmbed makes the embedding routes wait until the client goes away
+	// or Release is closed, before they answer.
+	BlockEmbed bool
 	// SplitAt is the size of the pieces an event stream is written in, to
 	// split events across reads. Zero writes whole events.
 	SplitAt int
@@ -115,14 +124,18 @@ func (s *Server) record(r *http.Request) []byte {
 
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
-	key := s.Key
+	key, echo := s.Key, s.EchoAuth
 	s.mu.Unlock()
 	if key == "" || r.Header.Get("Authorization") == "Bearer "+key {
 		return true
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
-	io.WriteString(w, `{"error":{"message":"Incorrect API key provided"}}`)
+	message := "Incorrect API key provided"
+	if echo {
+		message += ": " + strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": message}})
 	return false
 }
 
@@ -212,6 +225,14 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	write(": keep-alive\n\n")
+	s.mu.Lock()
+	streamErr, key := s.StreamError, s.Key
+	s.mu.Unlock()
+	if streamErr {
+		data, _ := json.Marshal(map[string]any{"error": map[string]string{"message": "the key " + key + " was rejected"}})
+		write("data: " + string(data) + "\n\n")
+		return
+	}
 	for i, tok := range tokens {
 		if block > 0 && i == block {
 			s.wait(r)
@@ -233,6 +254,18 @@ func (s *Server) openaiModels(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, `{"data":[]}`)
 }
 
+// embedWaits holds an embedding request while BlockEmbed is set. It reports
+// whether the client went away.
+func (s *Server) embedWaits(r *http.Request) bool {
+	s.mu.Lock()
+	block := s.BlockEmbed
+	s.mu.Unlock()
+	if block {
+		s.wait(r)
+	}
+	return r.Context().Err() != nil
+}
+
 func (s *Server) embedFails(w http.ResponseWriter) bool {
 	s.mu.Lock()
 	fail := s.FailEmbed
@@ -246,7 +279,7 @@ func (s *Server) embedFails(w http.ResponseWriter) bool {
 
 func (s *Server) ollamaEmbed(w http.ResponseWriter, r *http.Request) {
 	body := s.record(r)
-	if s.embedFails(w) {
+	if s.embedWaits(r) || s.embedFails(w) {
 		return
 	}
 	var req struct {
@@ -276,7 +309,7 @@ func (s *Server) ollamaEmbed(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) openaiEmbed(w http.ResponseWriter, r *http.Request) {
 	body := s.record(r)
-	if !s.authorized(w, r) || s.embedFails(w) {
+	if !s.authorized(w, r) || s.embedWaits(r) || s.embedFails(w) {
 		return
 	}
 	var req struct {

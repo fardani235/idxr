@@ -125,7 +125,9 @@ func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken fun
 			return false, errors.New("the backend sent an event that is not valid JSON")
 		}
 		if len(ev.Error) > 0 && string(ev.Error) != "null" {
-			return false, errors.New(errorMessage([]byte(data)))
+			// The backend's own words can quote the request's Authorization
+			// header; the key must not reach a caller's screen or log.
+			return false, errors.New(scrubKey(errorMessage([]byte(data)), c.r.key))
 		}
 		for _, ch := range ev.Choices {
 			if err := b.emit(ch.Delta.Content, onToken); err != nil {

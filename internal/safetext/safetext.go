@@ -213,3 +213,39 @@ func needsStyledPass(s string) bool {
 	}
 	return false
 }
+
+// JSON makes an encoded JSON document safe to print. A JSON encoder already
+// writes the C0 controls as escapes, but it writes DEL, the C1 controls, and
+// the bidirectional and invisible characters as they are, and a terminal acts
+// on some of them. Each such character is rewritten as a \u escape, which a
+// parser reads back as the same character, so no data is lost. doc must be
+// valid JSON: outside ASCII, these characters occur only inside strings.
+func JSON(doc []byte) []byte {
+	if clean(string(doc)) {
+		return doc
+	}
+	const hex = "0123456789abcdef"
+	out := make([]byte, 0, len(doc)+16)
+	unit := func(u rune) {
+		out = append(out, '\\', 'u', hex[u>>12&0xf], hex[u>>8&0xf], hex[u>>4&0xf], hex[u&0xf])
+	}
+	for i := 0; i < len(doc); {
+		r, size := utf8.DecodeRune(doc[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			unit(utf8.RuneError)
+		case r == 0x7f || r == 0x2028 || r == 0x2029 || (r >= utf8.RuneSelf && dropped(r)):
+			if r > 0xffff {
+				r -= 0x10000
+				unit(0xd800 + (r>>10)&0x3ff)
+				unit(0xdc00 + r&0x3ff)
+			} else {
+				unit(r)
+			}
+		default:
+			out = append(out, doc[i:i+size]...)
+		}
+		i += size
+	}
+	return out
+}

@@ -320,7 +320,7 @@ func TestOpenExistingWritesNothingAndDetectsVersion(t *testing.T) {
 	if !errors.As(err, &se) || se.Found != "999" {
 		t.Fatalf("version mismatch not detected: %v", err)
 	}
-	s, rebuilt, err := OpenOrRebuild(file)
+	s, rebuilt, err := OpenOrRebuild(context.Background(), file)
 	if err != nil || !rebuilt {
 		t.Fatalf("rebuild: %v %v", rebuilt, err)
 	}
@@ -763,5 +763,138 @@ func TestChunkLimitIsEnforcedWhileReading(t *testing.T) {
 	t.Logf("run allocated %.1f MiB for a %d MiB file", float64(alloc)/(1<<20), size>>20)
 	if alloc > chunkLimitAllocBound {
 		t.Fatalf("run allocated %d bytes, the bound is %d", alloc, chunkLimitAllocBound)
+	}
+}
+
+// Two runs on one index do not write at the same time: the second waits for
+// the first, and gives up when it is cancelled.
+func TestRunsDoNotOverlap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no advisory file lock here")
+	}
+	path := filepath.Join(t.TempDir(), "cache", "index.sqlite")
+	lock := filepath.Join(filepath.Dir(path), "write.lock")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	unlock, err := lockFile(context.Background(), lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Held: a second taker waits until its context ends.
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, err := lockFile(ctx, lock); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a held lock was taken: %v", err)
+	}
+	// Released: it is free again, and waiting takers get it.
+	got := make(chan error, 1)
+	go func() {
+		again, err := lockFile(context.Background(), lock)
+		if err == nil {
+			again()
+		}
+		got <- err
+	}()
+	time.Sleep(80 * time.Millisecond)
+	unlock()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting run never got the lock")
+	}
+	// The lock files are private, like the index.
+	for _, name := range []string{"write.lock", "open.lock"} {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(path), name)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v %v", name, info, err)
+		}
+	}
+}
+
+// Many openers of an index that does not exist yet all succeed.
+func TestOpenTogether(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache", "index.sqlite")
+	errs := make(chan error, 16)
+	for i := 0; i < cap(errs); i++ {
+		go func() {
+			s, _, err := OpenOrRebuild(context.Background(), path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	for i := 0; i < cap(errs); i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A rebuild never removes the index under a run that is writing it. It waits
+// for the writer, can be cancelled while waiting, and another process that
+// rebuilt while it waited is honoured.
+func TestRebuildWaitsForAWriter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no advisory file lock here")
+	}
+	path := filepath.Join(t.TempDir(), "cache", "index.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMeta(MetaSchemaVersion, "0"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	unlock, err := lockWrite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		store   *Store
+		rebuilt bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		st, rebuilt, err := OpenOrRebuild(context.Background(), path)
+		done <- result{st, rebuilt, err}
+	}()
+	select {
+	case r := <-done:
+		if r.store != nil {
+			r.store.Close()
+		}
+		t.Fatalf("the rebuild did not wait for the writer: %+v", r)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Cancelled while waiting: the outdated index is left alone.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, _, err := OpenOrRebuild(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a cancelled wait: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the index was removed while a writer held it: %v", err)
+	}
+
+	unlock()
+	select {
+	case r := <-done:
+		if r.err != nil || !r.rebuilt || r.store == nil {
+			t.Fatalf("rebuild: %+v", r)
+		}
+		r.store.Close()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the rebuild never ran")
 	}
 }

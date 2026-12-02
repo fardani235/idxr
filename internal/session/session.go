@@ -1,0 +1,365 @@
+// Package session is the setup every run needs before it can index or
+// answer: the configuration, the folder checks, the open index, the model
+// clients, and the rule about data that leaves the machine.
+//
+// The terminal interface and the non-interactive commands both start here,
+// so the safety rules exist once. The package holds no screen state and
+// prints nothing; a caller turns its errors and notes into words, and escapes
+// what it shows.
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"idxr/internal/config"
+	"idxr/internal/extract"
+	"idxr/internal/index"
+	"idxr/internal/llm"
+	"idxr/internal/search"
+)
+
+// Options say what to open.
+type Options struct {
+	// ConfigPath is the configuration file; empty means the one in the user
+	// configuration directory.
+	ConfigPath string
+	// CacheBase is the directory indexes are kept in; empty means the user
+	// cache directory.
+	CacheBase string
+	// Folder overrides the configured folder for this run. It is not saved.
+	Folder string
+	// Getenv reads the environment; nil means no environment.
+	Getenv func(string) string
+	// SecretsFor overrides the operating system keyring. It returns the store
+	// for one keyring account.
+	SecretsFor func(account string) llm.SecretStore
+	// PDF runs pdftotext.
+	PDF extract.PDFExtractor
+	// Context interrupts a wait for another run to finish writing the index
+	// before it is rebuilt. Nil means no cancellation.
+	Context context.Context
+
+	// Config, when set, is used instead of reading ConfigPath. The terminal
+	// sets it: it has already loaded the file, or has just saved the choices
+	// of its setup screen.
+	Config *config.Config
+	// Confirmed says a person has just confirmed, in the setup screen, what
+	// this configuration sends off the machine. The confirmation is recorded
+	// next to the index. Nothing but the setup screen sets it.
+	Confirmed bool
+	// MustExist refuses to create an index: Open fails with ErrNoIndex when
+	// the folder was never indexed.
+	MustExist bool
+}
+
+// NoteKind says what a Note is about.
+type NoteKind int
+
+const (
+	// LocalUnusable: the local model service address cannot be used.
+	LocalUnusable NoteKind = iota + 1
+	// RemoteUnusable: the API endpoint or its key cannot be used.
+	RemoteUnusable
+	// ConfirmationNotRecorded: the egress confirmation could not be written
+	// next to the index.
+	ConfirmationNotRecorded
+)
+
+// Note is a non-fatal warning from Open or Apply. Text is a full sentence.
+// It can quote the configuration, so it is escaped before it is shown.
+type Note struct {
+	Kind NoteKind
+	Text string
+}
+
+// ErrNoConfig reports that there is no configuration file. The setup screen
+// is the only writer of that file.
+var ErrNoConfig = errors.New("there is no configuration yet")
+
+// ErrNoIndex reports that the folder has no index and MustExist was set.
+var ErrNoIndex = errors.New("no index exists for this folder")
+
+// EgressUnconfirmed is the sentence both entry points show for an
+// EgressError. Each adds what its user does next.
+const EgressUnconfirmed = "This configuration sends data off this machine, and that has not been confirmed here."
+
+// EgressError refuses a configuration that sends data off the machine when
+// that was not confirmed in the setup screen on this machine, for this
+// folder. A configuration file that was edited, copied in, or planted is
+// refused this way, and nothing is sent.
+type EgressError struct {
+	// Folder is the resolved folder the confirmation is missing for.
+	Folder string
+}
+
+func (e *EgressError) Error() string {
+	return "this configuration sends data off this machine, and that has not been confirmed here"
+}
+
+// Session is an open folder: its index and the model clients its
+// configuration asks for.
+type Session struct {
+	Config   config.Config
+	Root     *os.Root
+	RootPath string
+	Store    *index.Store
+	Engine   *search.Engine
+	// Chat is nil when no model writes answers.
+	Chat llm.Chat
+	// Embedder is nil for keyword search.
+	Embedder index.Embedder
+	// Notes are non-fatal warnings for the caller to show.
+	Notes []Note
+	// Rebuilt reports that the index was written by another version and was
+	// recreated empty.
+	Rebuilt bool
+
+	opts Options
+}
+
+// Secrets returns the keyring entry for the configured endpoint. The entry
+// is named after the endpoint's host, so a key is only ever found for the
+// host it was entered for. It is nil when the endpoint address is unusable.
+func Secrets(cfg config.Config, secretsFor func(account string) llm.SecretStore) llm.SecretStore {
+	account := cfg.KeyringAccount()
+	if account == "" {
+		return nil
+	}
+	if secretsFor != nil {
+		return secretsFor(account)
+	}
+	return llm.NewOSKeyring(cfg.Credential.KeyringService, account)
+}
+
+// CheckFolder validates a folder choice and returns its resolved path: it
+// must exist, and it must not contain idxr's own cache or configuration
+// directory, because the tool never writes inside the indexed folder.
+func CheckFolder(folder, cacheBase, configPath string) (string, error) {
+	root, err := index.ResolveRoot(folder)
+	if err != nil {
+		return "", err
+	}
+	cacheBase, err = index.CacheBase(cacheBase)
+	if err != nil {
+		return "", err
+	}
+	configDir := ""
+	if configPath != "" {
+		configDir = filepath.Dir(configPath)
+	}
+	if err := index.CheckOutside(root, cacheBase, configDir); err != nil {
+		return "", err
+	}
+	return root, nil
+}
+
+// Open loads the configuration, checks the folder, opens the index, applies
+// the egress rule, and builds the model clients, in that order. Every failure
+// leaves nothing open.
+//
+// A configuration that sends data off the machine and has no confirmation
+// returns an *EgressError. When the folder has no index yet there can be no
+// confirmation either, and that case is refused before anything is created.
+func Open(opts Options) (*Session, error) {
+	if opts.ConfigPath == "" {
+		path, err := config.DefaultPath()
+		if err != nil {
+			return nil, err
+		}
+		opts.ConfigPath = path
+	}
+	var cfg config.Config
+	if opts.Config != nil {
+		cfg = *opts.Config
+	} else {
+		loaded, exists, err := config.Load(opts.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrNoConfig
+		}
+		cfg = loaded
+	}
+
+	folder := cfg.Folder
+	if opts.Folder != "" {
+		folder = opts.Folder
+	}
+	root, err := CheckFolder(folder, opts.CacheBase, opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	cacheBase, err := index.CacheBase(opts.CacheBase)
+	if err != nil {
+		return nil, err
+	}
+	_, file := index.Location(cacheBase, root)
+
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		// The egress refusal comes first: it is the one a person must act on.
+		if cfg.EgressIdentity() != "" && !opts.Confirmed {
+			return nil, &EgressError{Folder: root}
+		}
+		if opts.MustExist {
+			return nil, ErrNoIndex
+		}
+	}
+
+	s := &Session{RootPath: root, opts: opts}
+	if s.Root, err = os.OpenRoot(root); err != nil {
+		return nil, err
+	}
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts.MustExist {
+		// This run may not write. An index file that was created but never
+		// filled is not an index, and opening it would write the schema into
+		// it, so it is refused before it is opened.
+		info, statErr := os.Stat(file)
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			err = ErrNoIndex
+		case statErr != nil:
+			err = statErr
+		case info.Size() == 0:
+			err = ErrNoIndex
+		default:
+			// An index of another version is not usable as it is, and this
+			// run may not replace it.
+			s.Store, err = index.Open(file)
+			var schema *index.SchemaError
+			if errors.As(err, &schema) {
+				err = fmt.Errorf("%w: the one on disk was written by another version", ErrNoIndex)
+			}
+		}
+	} else {
+		s.Store, s.Rebuilt, err = index.OpenOrRebuild(ctx, file)
+	}
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	if opts.MustExist {
+		// The first indexing run records the folder. Without it the file is
+		// an empty index that was only ever created.
+		recorded, err := s.Store.Meta(index.MetaRootPath)
+		if err == nil && recorded == "" {
+			err = ErrNoIndex
+		}
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
+	if err := s.Apply(cfg, opts.Confirmed); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Apply makes cfg the session's configuration: it applies the egress rule
+// and then builds the model clients and the search engine. confirmed has the
+// meaning of Options.Confirmed. The folder and the index stay as they are.
+//
+// This is the one place the egress rule is decided. When it refuses, the
+// session keeps no model client, so nothing can be sent, and the error is an
+// *EgressError.
+func (s *Session) Apply(cfg config.Config, confirmed bool) error {
+	s.Config = cfg
+	s.Chat, s.Embedder, s.Notes = nil, nil, nil
+	s.Engine = &search.Engine{Store: s.Store, Options: search.DefaultOptions()}
+
+	identity := cfg.EgressIdentity()
+	if confirmed {
+		if err := s.Store.SetMeta(index.MetaConfirmedEgress, identity); err != nil {
+			s.Notes = append(s.Notes, Note{ConfirmationNotRecorded, "The confirmation could not be recorded: " + err.Error()})
+		}
+	}
+	if identity != "" {
+		recorded, err := s.Store.Meta(index.MetaConfirmedEgress)
+		if err != nil || recorded != identity {
+			return &EgressError{Folder: s.RootPath}
+		}
+	}
+
+	var local *llm.Local
+	var remote *llm.Remote
+	needLocal := cfg.Chat.Backend == config.ChatLocal ||
+		(cfg.Search.Mode == config.SearchHybrid && cfg.Search.EmbeddingBackend == config.EmbedLocal)
+	if needLocal {
+		var err error
+		if local, err = llm.NewLocal(cfg.Local.URL); err != nil {
+			s.Notes = append(s.Notes, Note{LocalUnusable, "The local model service cannot be used: " + err.Error() + "."})
+		}
+	}
+	if cfg.UsesRemote() {
+		key, _ := llm.ResolveKey(Secrets(cfg, s.opts.SecretsFor), s.opts.Getenv, cfg.Credential.Env)
+		var err error
+		if remote, err = llm.NewRemote(cfg.Remote.URL, key); err != nil {
+			s.Notes = append(s.Notes, Note{RemoteUnusable, "The API endpoint cannot be used: " + err.Error() + "."})
+		}
+	}
+	switch cfg.Chat.Backend {
+	case config.ChatLocal:
+		if local != nil && cfg.Chat.LocalModel != "" {
+			s.Chat = local.Chat(cfg.Chat.LocalModel)
+		}
+	case config.ChatRemote:
+		if remote != nil && cfg.Chat.RemoteModel != "" {
+			s.Chat = remote.Chat(cfg.Chat.RemoteModel)
+		}
+	}
+	if cfg.Search.Mode == config.SearchHybrid {
+		switch cfg.Search.EmbeddingBackend {
+		case config.EmbedLocal:
+			if local != nil {
+				s.Embedder = local.Embedder(cfg.Search.EmbeddingModel)
+			}
+		case config.EmbedRemote:
+			if remote != nil && cfg.Search.RemoteEmbeddingModel != "" {
+				s.Embedder = remote.Embedder(cfg.Search.RemoteEmbeddingModel)
+			}
+		}
+	}
+	s.Engine.Embedder = s.Embedder
+	return nil
+}
+
+// Indexer returns an indexer that brings this session's index up to date
+// with its folder. onProgress may be nil.
+func (s *Session) Indexer(onProgress func(index.Progress)) *index.Indexer {
+	return &index.Indexer{
+		Store: s.Store, Root: s.Root, RootPath: s.RootPath,
+		Settings: s.Config.Settings(), PDF: s.opts.PDF, Embedder: s.Embedder,
+		OnProgress: onProgress,
+	}
+}
+
+// Close releases the index and the folder. It is safe on a nil session and
+// safe to call twice.
+func (s *Session) Close() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	if s.Store != nil {
+		err = s.Store.Close()
+		s.Store = nil
+	}
+	if s.Root != nil {
+		if rerr := s.Root.Close(); err == nil {
+			err = rerr
+		}
+		s.Root = nil
+	}
+	s.Engine, s.Chat, s.Embedder = nil, nil, nil
+	return err
+}

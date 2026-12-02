@@ -130,6 +130,48 @@ type Store struct {
 // The directory is created with mode 0700 and the file with mode 0600: the
 // index holds a copy of the text of every note.
 func Open(path string) (*Store, error) {
+	unlock, err := lockOpen(path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return open(path)
+}
+
+// Lock names next to the index. open.lock serialises opening and recreating
+// the index; write.lock is held for a whole indexing run.
+const (
+	openLockName  = "open.lock"
+	writeLockName = "write.lock"
+)
+
+// lockOpen serialises opening an index between processes, so two runs that
+// start together on a folder without an index do not both create it, and one
+// does not replace an outdated index under the other. It is held only while
+// the index is opened, never while it is used.
+func lockOpen(path string) (unlock func(), err error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create index directory: %w", err)
+	}
+	unlock, err = lockFile(context.Background(), filepath.Join(dir, openLockName))
+	if err != nil {
+		return nil, fmt.Errorf("lock the index: %w", err)
+	}
+	return unlock, nil
+}
+
+// lockWrite takes the lock a run holds while it writes the index. It waits for
+// another run until ctx ends.
+func lockWrite(ctx context.Context, path string) (unlock func(), err error) {
+	unlock, err = lockFile(ctx, filepath.Join(filepath.Dir(path), writeLockName))
+	if err != nil {
+		return nil, fmt.Errorf("lock the index: %w", err)
+	}
+	return unlock, nil
+}
+
+func open(path string) (*Store, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create index directory: %w", err)
@@ -180,10 +222,41 @@ func Open(path string) (*Store, error) {
 // OpenOrRebuild is Open, except that an index of another schema version is
 // deleted and recreated. The index is a cache, so this loses nothing that the
 // next indexing run does not restore. rebuilt reports that this happened.
-func OpenOrRebuild(path string) (s *Store, rebuilt bool, err error) {
-	s, err = Open(path)
-	var se *SchemaError
-	if !errors.As(err, &se) {
+//
+// The rebuild waits for a run that is writing the index before it removes the
+// files, so it never deletes an index under a writer. ctx interrupts that
+// wait. Another process that rebuilt while this one waited is honoured: the
+// index is checked again under the write lock and kept when it is current.
+func OpenOrRebuild(ctx context.Context, path string) (s *Store, rebuilt bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	unlock, err := lockOpen(path)
+	if err != nil {
+		return nil, false, err
+	}
+	s, err = open(path)
+	unlock()
+	var schema *SchemaError
+	if !errors.As(err, &schema) {
+		return s, false, err
+	}
+
+	writeUnlock, err := lockWrite(ctx, path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer writeUnlock()
+
+	unlock, err = lockOpen(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	s, err = open(path)
+	var again *SchemaError
+	if !errors.As(err, &again) {
+		// Another process rebuilt it while this one waited.
 		return s, false, err
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -191,7 +264,7 @@ func OpenOrRebuild(path string) (s *Store, rebuilt bool, err error) {
 			return nil, false, fmt.Errorf("remove outdated index: %w", rerr)
 		}
 	}
-	s, err = Open(path)
+	s, err = open(path)
 	return s, err == nil, err
 }
 

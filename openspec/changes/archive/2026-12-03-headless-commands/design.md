@@ -178,6 +178,120 @@ one transaction per file, so a cancelled run leaves a usable index. `ask`
 prints no partial answer to standard output; with `--json` the partial text is
 in the document.
 
+## Decisions Made During Implementation
+
+These were open when the tasks were written. Each was decided without asking
+and is recorded here for review.
+
+- **`session.Options` has three fields the sketch above lacks.** `Config` lets
+  the terminal pass the configuration it has already loaded or has just saved,
+  so the file is not read twice. `Confirmed` says the setup screen has just
+  confirmed the egress choices; only the terminal sets it, and no flag or
+  environment variable reaches it. `MustExist` is `--no-index`. `Session` also
+  carries `Embedder`, and has `Apply` (the one function that decides the egress
+  rule and builds the model clients) and `Indexer`.
+- **The egress rule is checked before the model clients are built.** The
+  sketch lists the clients first. Checking first means an unconfirmed
+  configuration does not even read the API key. When the folder has no index
+  there can be no confirmation, so that case is refused before the index file
+  is created: a refused run writes nothing at all. The terminal shows the same
+  sentence as before.
+- **`--no-index` never creates or replaces an index.** An index file that was
+  created but never filled, or one written by another version, counts as no
+  index. The other version's file is left in place.
+- **`error` is set exactly when the status is not 0**, including status 3. A
+  script can test either. `outcome` has one value beyond the list above,
+  `error`, for a run that failed before the question was asked (configuration,
+  folder, egress, usage).
+- **A stream that breaks after some text is a failure**: status 1, outcome
+  `model_failed`, nothing on standard output, the partial text in the JSON
+  document. The design covered a failure before any text and a cut-off at the
+  size limit, not this case. An incomplete answer is not a result a script
+  should take for an answer.
+- **When no answer is written but passages were found** (`no_model`,
+  `model_failed`, `model_empty`), the JSON document lists those passages in
+  `citations`, as the interface shows them. The status stays 1.
+- **An answer that cites no source lists every passage the model was given**,
+  with a warning, as the interface does.
+- **A cancelled `index` writes its summary to standard error**, and nothing to
+  standard output in the text form, so standard output holds a summary only
+  for a run that finished.
+- **The text summary ends with the problem count** (`..., 2 problems.`) and
+  names the folder by its full path, not with `~`, so the line is the same for
+  every user of a script. `ask` prints the same line on standard error and
+  does not list each problem file; `index` does.
+- **The `index` document has one `warning` string**, as in the sketch: the
+  embedding failure, the size warning, and an unusable backend address are
+  joined into it.
+- **Questions are limited to 2000 characters**, the limit of the interactive
+  input, and standard input is read up to a bound. Control characters and
+  direction marks are removed from the question before it is searched for,
+  sent to the model, or echoed. A longer or empty question is a usage error.
+- **Output is cleaned for a terminal.** The text form and every line on
+  standard error pass through `safetext`. A JSON document keeps the text
+  exactly and writes the characters a terminal acts on (DEL, C1 controls,
+  direction overrides, invisible tags) as `\u` escapes, which a parser reads
+  back unchanged (`safetext.JSON`).
+- **Flags come before the folder or the question**, as the standard flag
+  parser reads them, and `--` ends the flags. A flag after the question is a
+  usage error rather than part of the question.
+- **`--help` prints to standard error and exits 0**, and writes no JSON
+  document even with `--json`: help is not a run.
+- **A usage error with `--json` still writes a document** when `--json` can be
+  found among the arguments before `--`.
+- **A second signal ends the program at once** with 128 plus its number and no
+  document. The first one cancels and waits, as designed.
+- **Reading the question from standard input can be interrupted**, so a pipe
+  that never closes does not hold the command.
+- **With no chat model, `ask` exits 1 even when the search finds nothing**, as
+  the specification's scenario says, instead of 3. Status 3 means a model was
+  there and no passage was.
+- **An empty `--folder` is a usage error**, not a request for the configured
+  folder: an unset variable in a script must not index or query another
+  folder than the one meant.
+- **Overlapping runs wait for each other.** An independent review ran several
+  commands at once and got `database is locked` and a failed schema creation.
+  One run now writes an index at a time (`write.lock` next to the index, held
+  for the indexing run), and opening an index is serialised (`open.lock`, held
+  only while opening). A rebuild takes `write.lock` after releasing
+  `open.lock`, waits for the writer, then checks the schema again, so it never
+  removes an index under a running writer; the wait uses the command's
+  context, so a signal ends it. Both are advisory file locks, so a killed run
+  leaves nothing held. The terminal goes through the same code. Where the
+  platform has no such lock (Windows) the earlier behaviour remains: a run can
+  fail with a busy database, and the index is not damaged.
+- **The API key is removed from backend error messages** (`internal/llm`).
+  The commands print those messages to standard error and into the JSON
+  document, which a scheduled job may log; an endpoint that quotes the
+  Authorization header would otherwise put the key there. This covers an error
+  event inside a stream as well as an HTTP error body.
+- **A run that may not write leaves an unfilled index alone.** `--no-index`
+  refuses a zero-byte index file before it is opened, because opening it would
+  write the schema into it. An index that exists but was never filled is
+  refused the same way, and neither is replaced.
+- **The fail-closed confirmation has a test.**
+  `TestApplyFailsClosedWhenTheConfirmationCannotBeRecorded` makes the record
+  impossible, then expects the refusal, the warning, and no client.
+- **Saving settings for the same folder is stricter in the terminal.** When
+  the confirmation cannot be written next to the index, a remote
+  configuration is now refused and the setup screen opens again; before, the
+  terminal warned and went on. Both entry points go through one function, and
+  that function fails closed.
+- **A rebuilt index needs a new confirmation.** The confirmation lives in the
+  index, so a version change that recreates the index removes it, and a
+  remote configuration is refused in the commands until setup is run again.
+  This was already so in the terminal, where a person is present. It is kept:
+  carrying a confirmation over from a file this version cannot read would
+  weaken the rule. Confirming a folder given with `--folder` means running
+  setup for it, which makes it the configured folder; the next change, on
+  command-line configuration, is the place to improve that.
+- **The process tests run in a plain `go test ./...`** and are skipped with
+  `-short`. They need only the Go toolchain, unlike the terminal tests, which
+  stay behind `IDXR_E2E=1`. One of them runs every command in the README
+  section and compares the documented JSON keys with the program's.
+- **`llmtest.Server` gained `BlockEmbed`**, test support for interrupting a
+  run in its embedding phase at a known point.
+
 ## Risks / Trade-offs
 
 - The setup extraction touches the interactive path: the recorded screens and

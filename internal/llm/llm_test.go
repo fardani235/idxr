@@ -515,3 +515,37 @@ func TestModelNames(t *testing.T) {
 		t.Fatalf("models %+v err %v", models, err)
 	}
 }
+
+// A backend that quotes the Authorization header in an error body or in a
+// streamed event does not get the key into the error message.
+func TestStatusErrorDoesNotCarryTheKey(t *testing.T) {
+	srv := llmtest.NewServer()
+	defer srv.Close()
+	srv.Key = "sk-right"
+	srv.EchoAuth = true
+	remote, err := llm.NewRemote(srv.URL+"/v1", "sk-wrong-SECRET")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = remote.Chat("gpt-test").Stream(context.Background(), []llm.Message{{Role: "user", Content: "hi"}}, func(string) {})
+	if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "[API key removed]") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The same holds when the failure arrives inside a streamed event: the key
+// in the backend's own words is removed before anyone shows or logs it.
+func TestStreamErrorDoesNotCarryTheKey(t *testing.T) {
+	srv := llmtest.NewServer()
+	defer srv.Close()
+	srv.Key = "sk-right-SECRET"
+	srv.StreamError = true
+	remote, err := llm.NewRemote(srv.URL+"/v1", "sk-right-SECRET")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = remote.Chat("gpt-test").Stream(context.Background(), []llm.Message{{Role: "user", Content: "hi"}}, func(string) {})
+	if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "[API key removed]") {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -1,8 +1,10 @@
 package safetext
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDisplayStripsTerminalControl(t *testing.T) {
@@ -136,4 +138,46 @@ func FuzzStyled(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestJSONEscapesWhatATerminalActsOn(t *testing.T) {
+	// DEL, a C1 control sequence introducer, a bidirectional override, a
+	// byte order mark, an invisible tag character, and a line separator.
+	in := "a\x7fb\u009b2Jc\u202ed\ufeffe\U000e0041f\u2028g"
+	doc, err := json.Marshal(map[string]string{"k": in, "plain": "naïve ☂ text"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := JSON(doc)
+	for i := 0; i < len(out); {
+		r, size := utf8.DecodeRune(out[i:])
+		if r == 0x7f || (r >= 0x80 && dropped(r)) || r == 0x2028 || (r == utf8.RuneError && size == 1) {
+			t.Fatalf("%q still holds %U", out, r)
+		}
+		i += size
+	}
+	// Nothing is lost: a parser reads the same text back.
+	var back map[string]string
+	if err := json.Unmarshal(out, &back); err != nil {
+		t.Fatalf("%v in %q", err, out)
+	}
+	if back["k"] != in || back["plain"] != "naïve ☂ text" {
+		t.Fatalf("got %q", back)
+	}
+	if !strings.Contains(string(out), "naïve ☂ text") {
+		t.Fatalf("ordinary text was escaped: %s", out)
+	}
+	// A clean document is returned as it is.
+	clean := []byte(`{"a":"b\u001b[2J","n":1}`)
+	if got := JSON(clean); string(got) != string(clean) {
+		t.Fatalf("got %s", got)
+	}
+	// An encoder that writes the line and paragraph separators as they are.
+	if got := JSON([]byte("\"a\u2028b\u2029c\"")); string(got) != `"a\u2028b\u2029c"` {
+		t.Fatalf("got %s", got)
+	}
+	// Invalid UTF-8 cannot come from an encoder, and is still made harmless.
+	if got := JSON([]byte("\"\xff\"")); string(got) != `"\ufffd"` {
+		t.Fatalf("got %s", got)
+	}
 }

@@ -1,4 +1,4 @@
-# Spec Delta
+# headless-commands Specification
 
 ## Purpose
 
@@ -6,7 +6,7 @@ Runs indexing and questions without a terminal, with output and an exit status
 a script can rely on, while keeping the safety rules of the interactive
 interface.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Non-interactive entry points
 
@@ -89,6 +89,41 @@ and SHALL fail when no index exists for the folder.
 - **WHEN** the folder was never indexed and `--no-index` is given
 - **THEN** the command exits 1 and says that no index exists
 
+### Requirement: Question input is bounded and clean
+
+The `ask` command SHALL accept a question of 1 to 2000 characters. Control
+characters other than newline and tab, and invisible direction marks, SHALL be
+removed before the question is searched for, sent to the model, or written. An
+empty question, or one longer than the limit, SHALL be a usage error. Standard
+input SHALL be read to at most 64 KiB.
+
+#### Scenario: Empty or too long
+
+- **WHEN** the question is empty, or holds more than 2000 characters
+- **THEN** the status is 2 and no question is asked
+
+#### Scenario: Control characters are removed
+
+- **WHEN** the question holds a control character or a direction override
+- **THEN** the question that is searched for, sent, and written holds neither
+
+#### Scenario: Standard input is bounded
+
+- **WHEN** standard input holds more than 64 KiB
+- **THEN** the status is 2 and no question is asked
+
+### Requirement: A broken stream is a failure
+
+An answer stream that ends with an error after some text SHALL be reported as
+a failure with status 1. The partial answer SHALL be written only in the JSON
+document; in the text form standard output SHALL stay empty.
+
+#### Scenario: The stream breaks after some text
+
+- **WHEN** the answer stream ends with an error after two sentences
+- **THEN** the status is 1, standard output is empty, and the JSON document
+  holds the partial answer
+
 ### Requirement: Machine-readable output
 
 With `--json`, each command SHALL write exactly one JSON document to standard
@@ -115,6 +150,48 @@ non-zero status.
 
 - **WHEN** a command fails and `--json` is given
 - **THEN** the document carries `error` and the status is non-zero
+
+#### Scenario: Success has an empty error field
+
+- **WHEN** a command succeeds
+- **THEN** `error` is empty
+
+#### Scenario: Failure names the cause
+
+- **WHEN** the status is not 0
+- **THEN** `error` names the cause
+
+### Requirement: Two runs on one folder do not damage each other
+
+A run that writes the index SHALL be serialised with any other writer, a run
+that only reads SHALL NOT wait for a writer, and a rebuild SHALL wait for a
+writer before it removes the index. A run that waits SHALL be interruptible.
+
+#### Scenario: Writers overlap
+
+- **WHEN** two index runs start on one folder together
+- **THEN** both finish and the final index is consistent
+
+#### Scenario: A reader does not wait
+
+- **WHEN** `ask --no-index` reads while an index run writes
+- **THEN** it answers from the index as it was
+
+#### Scenario: A rebuild waits
+
+- **WHEN** a rebuild is needed while an index run writes
+- **THEN** it waits for that run and then replaces the index
+
+### Requirement: An error never carries the API key
+
+An error from a backend SHALL NOT contain the configured API key, whether the
+error arrives as an HTTP status or inside a streamed event.
+
+#### Scenario: The backend quotes the key
+
+- **WHEN** a backend quotes the Authorization header in an error body or a
+  streamed event
+- **THEN** the message says the key was removed and never holds the key
 
 ### Requirement: Standard output stays machine-readable
 
@@ -170,8 +247,9 @@ not confirmed on this machine, naming the setup screen in the message.
 ### Requirement: Interruption
 
 An interruption SHALL cancel the work in progress and leave the previous index
-usable. A cancelled `index` run SHALL report `cancelled` in its summary and in
-its JSON document, and the status SHALL be 128 plus the signal number.
+usable. A cancelled `index` run SHALL write the cancellation to standard error,
+SHALL carry `cancelled` true in its JSON document, and SHALL exit with 128 plus
+the signal number.
 
 #### Scenario: Cancelled index is still usable
 

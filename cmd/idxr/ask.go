@@ -1,0 +1,361 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"unicode/utf8"
+
+	"idxr/internal/ask"
+	"idxr/internal/safetext"
+	"idxr/internal/search"
+)
+
+const askHelp = `idxr ask answers one question about the folder, with numbered citations.
+
+Usage:
+  idxr ask [flags] [question]
+  echo "question" | idxr ask [flags]
+
+The question is one argument, so quote it. With no argument it is read from
+standard input, which must not be a terminal. Put -- before a question that
+starts with a dash. The index is brought up to date first unless --no-index
+is given. The answer and its citations go to standard output, and only when
+the status is 0; progress and warnings go to standard error. Run idxr --setup
+in a terminal once before the first use.
+
+Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found, 130 or
+143 interrupted.
+
+Flags:
+`
+
+// Limits on a question. The interactive input takes 2000 characters; the
+// same holds here, counted after the surrounding space is trimmed. Standard
+// input is read up to a bound so a mistaken pipe cannot fill memory.
+const (
+	maxQuestionChars = 2000
+	maxStdinBytes    = 64 << 10
+)
+
+// Outcomes of the ask command, as written in the JSON document.
+const (
+	outcomeAnswered     = "answered"
+	outcomeTooLong      = "too_long"
+	outcomeNoPassages   = "no_passages"
+	outcomeNoModel      = "no_model"
+	outcomeModelFailed  = "model_failed"
+	outcomeModelEmpty   = "model_empty"
+	outcomeSearchFailed = "search_failed"
+	outcomeInterrupted  = "interrupted"
+	// outcomeError: the command failed before the question was asked.
+	outcomeError = "error"
+)
+
+// askDocument is the --json output of the ask command. Its keys are a
+// contract; see documentVersion.
+type askDocument struct {
+	Version   int                `json:"version"`
+	Command   string             `json:"command"`
+	Question  string             `json:"question"`
+	Outcome   string             `json:"outcome"`
+	Mode      string             `json:"mode"`
+	Answer    string             `json:"answer"`
+	Model     string             `json:"model"`
+	Citations []citationDocument `json:"citations"`
+	Warnings  []string           `json:"warnings"`
+	Error     string             `json:"error"`
+}
+
+type citationDocument struct {
+	Number    int    `json:"number"`
+	Path      string `json:"path"`
+	Locator   string `json:"locator"`
+	FirstLine int    `json:"first_line"`
+	LastLine  int    `json:"last_line"`
+	Page      int    `json:"page"`
+	Heading   string `json:"heading"`
+	Text      string `json:"text"`
+}
+
+// citation describes source number n of a search result.
+func citation(n int, h search.Hit) citationDocument {
+	return citationDocument{Number: n, Path: h.Path, Locator: h.Locator(), FirstLine: h.FirstLine, LastLine: h.LastLine,
+		Page: h.Page, Heading: h.HeadingPath, Text: h.Text}
+}
+
+// citationLine is one source in the text form:
+// [1] notes/pricing.md lines 14-38 Pricing > Floor
+func citationLine(c citationDocument) string {
+	line := fmt.Sprintf("[%d] %s %s", c.Number, safetext.Line(c.Path), c.Locator)
+	if c.Heading != "" {
+		line += " " + safetext.Line(c.Heading)
+	}
+	return line
+}
+
+const noModelText = "No chat model is configured, so no answer was written. Run idxr --setup in a terminal to choose one."
+
+var errQuestionTooLong = fmt.Errorf("The question is longer than %d characters", maxQuestionChars)
+
+// readQuestion reads the question from standard input. It gives up when the
+// run is interrupted, so a pipe that never closes does not hold the command.
+func (e *cmdEnv) readQuestion() (string, error) {
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		data, err := io.ReadAll(io.LimitReader(e.stdin, maxStdinBytes+1))
+		done <- result{data, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return "", fmt.Errorf("The question could not be read from standard input: %v", r.err)
+		}
+		if len(r.data) > maxStdinBytes {
+			return "", fmt.Errorf("Standard input holds more than %d bytes, which is not a question", maxStdinBytes)
+		}
+		return string(r.data), nil
+	case <-e.ctx.Done():
+		return "", e.ctx.Err()
+	}
+}
+
+// cleanQuestion checks a question and removes what is not text: control
+// characters and invisible direction marks. The result is what is searched
+// for, sent to the model, and echoed.
+func cleanQuestion(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", errors.New("The question is not valid UTF-8 text")
+	}
+	q := strings.TrimSpace(safetext.Display(raw))
+	switch {
+	case q == "":
+		return "", errors.New("The question is empty")
+	case utf8.RuneCountInString(q) > maxQuestionChars:
+		return "", errQuestionTooLong
+	}
+	return q, nil
+}
+
+func runAsk(e *cmdEnv, args []string) int {
+	c := newFlags("ask")
+	noIndex := c.flags.Bool("no-index", false, "use the index as it is; fail when the folder was never indexed")
+	doc := askDocument{Version: documentVersion, Command: "ask", Outcome: outcomeError,
+		Citations: []citationDocument{}, Warnings: []string{}}
+	// warn reports something a person should know that is not a failure.
+	warn := func(text string) {
+		e.say(text)
+		doc.Warnings = append(doc.Warnings, text)
+	}
+	// end reports a failure, if any, writes the document, and returns status.
+	// Text output is written by the caller, and only for status 0.
+	end := func(status int, failure string) int {
+		if failure != "" {
+			e.say(failure)
+		}
+		if c.json {
+			doc.Error = failure
+			if err := e.writeDocument(doc); err != nil {
+				e.say("The result could not be written: " + err.Error())
+				return exitFailure
+			}
+		}
+		return status
+	}
+
+	switch err := c.parse(e, args, askHelp); {
+	case err == errHelp:
+		return exitOK
+	case err != nil:
+		return end(exitUsage, c.usage(sentence(err.Error())))
+	}
+	var raw string
+	switch {
+	case c.flags.NArg() > 1:
+		c.json = c.json || wantsJSON(c.flags.Args())
+		return end(exitUsage, c.usage("Give the question as one quoted argument, and flags before it"))
+	case c.folderGiven() && strings.TrimSpace(c.folder) == "":
+		return end(exitUsage, c.usage("The folder given with --folder is empty"))
+	case c.flags.NArg() == 1:
+		raw = c.flags.Arg(0)
+	case e.stdinIsTerminal:
+		return end(exitUsage, c.usage("Give a question as an argument, or write it to standard input"))
+	default:
+		var err error
+		if raw, err = e.readQuestion(); err != nil {
+			if e.ctx.Err() != nil {
+				doc.Outcome = outcomeInterrupted
+				return end(e.interrupted(), "Interrupted.")
+			}
+			return end(exitUsage, c.usage(err.Error()))
+		}
+	}
+	question, err := cleanQuestion(raw)
+	if err != nil {
+		return end(exitUsage, c.usage(err.Error()))
+	}
+	doc.Question = question
+
+	sess, err := e.open(c.folder, *noIndex)
+	if err != nil {
+		if e.ctx.Err() != nil {
+			doc.Outcome = outcomeInterrupted
+			return end(e.interrupted(), "Interrupted.")
+		}
+		return end(exitFailure, openFailure(err))
+	}
+	defer sess.Close()
+	for _, n := range sess.Notes {
+		warn(noteText(n))
+	}
+
+	if !*noIndex {
+		if !c.quiet {
+			e.say("indexing " + sess.RootPath)
+		}
+		sum, runErr := sess.Indexer(e.progressLines(c.quiet)).Run(e.ctx)
+		switch {
+		case sum.Cancelled || e.ctx.Err() != nil:
+			doc.Outcome = outcomeInterrupted
+			return end(e.interrupted(), fmt.Sprintf(cancelledText, plural(sum.Indexed, "file", "files")))
+		case runErr != nil:
+			// As in the interface: the question is still answered from the
+			// index as it was.
+			warn("Indexing stopped: " + sentence(runErr.Error()) + ". The previous index is still in use.")
+		default:
+			if !c.quiet {
+				e.say(indexSummary(sess.RootPath, sum))
+			}
+			if sum.EmbedError != "" {
+				warn("Keyword search only for now: " + sum.EmbedError + ".")
+			}
+			if sum.Warning != "" {
+				warn(sentence(sum.Warning) + ".")
+			}
+		}
+	}
+
+	var hits []search.Hit
+	out := ask.New(sess.Engine, sess.Chat).Answer(e.ctx, ask.Request{Question: question}, func(ev ask.Event) {
+		if ev.Kind != ask.Retrieved {
+			return // the answer is written whole, and only when it succeeded
+		}
+		hits = ev.Result.Hits
+		doc.Mode = string(ev.Result.Mode)
+		if ev.Result.Notice != "" {
+			warn(ev.Result.Notice)
+		}
+		if len(hits) > 0 && sess.Chat != nil {
+			doc.Model = sess.Chat.Model()
+			if !c.quiet {
+				e.say(fmt.Sprintf("asking %s (%s) with %s", sess.Chat.Model(), sess.Chat.Origin(), plural(len(hits), "passage", "passages")))
+			}
+		}
+	})
+
+	// cite fills the document's citations with the given source numbers.
+	cite := func(numbers []int) {
+		for _, n := range numbers {
+			if n >= 1 && n <= len(hits) {
+				doc.Citations = append(doc.Citations, citation(n, hits[n-1]))
+			}
+		}
+	}
+	all := make([]int, len(hits))
+	for i := range all {
+		all[i] = i + 1
+	}
+
+	if out.Stopped || e.ctx.Err() != nil {
+		// The partial answer is in the document only; it is never printed.
+		doc.Outcome = outcomeInterrupted
+		doc.Answer = out.Citations.Text
+		cite(out.Citations.Cited)
+		return end(e.interrupted(), "Interrupted.")
+	}
+
+	switch out.Kind {
+	case ask.SearchFailed:
+		doc.Outcome = outcomeSearchFailed
+		return end(exitFailure, "The search failed: "+sentence(errText(out.Err))+".")
+	case ask.NoPassages:
+		if sess.Chat == nil {
+			// Without a chat model no question can be answered, whatever
+			// the search finds. That is the failure to report.
+			doc.Outcome = outcomeNoModel
+			return end(exitFailure, noModelText)
+		}
+		doc.Outcome = outcomeNoPassages
+		return end(exitNoPassage, "Nothing relevant to that question was found in this folder.")
+	case ask.NoModel:
+		// The passages are a result a script can still use; they are in the
+		// document.
+		doc.Outcome = outcomeNoModel
+		cite(all)
+		return end(exitFailure, noModelText)
+	case ask.ModelFailed:
+		doc.Outcome = outcomeModelFailed
+		cite(all)
+		return end(exitFailure, "The chat model failed: "+safetext.Truncate(sentence(errText(out.Err)), 300)+".")
+	case ask.ModelEmpty:
+		doc.Outcome = outcomeModelEmpty
+		cite(all)
+		return end(exitFailure, "The chat model returned no text.")
+	case ask.Answered:
+	default:
+		return end(exitFailure, "The question ended in a way this version does not know.")
+	}
+
+	doc.Answer = strings.TrimSpace(out.Citations.Text)
+	cited := out.Citations.Cited
+	if out.Citations.Unsupported {
+		warn("Unsupported reference: the model cited a source that was not among the passages it was given. That marker was removed.")
+	}
+	if len(cited) == 0 {
+		cited = all
+		warn("This answer cites no source. The passages the model was given are listed instead.")
+	}
+	cite(cited)
+	switch {
+	case out.Err != nil:
+		// The stream broke part way. An incomplete answer is not a result:
+		// it is kept in the document and not printed.
+		doc.Outcome = outcomeModelFailed
+		return end(exitFailure, "The answer stopped early: "+safetext.Truncate(sentence(out.Err.Error()), 300)+".")
+	case out.TooLong:
+		doc.Outcome = outcomeTooLong
+		warn("The answer was cut off because it passed the size limit.")
+	default:
+		doc.Outcome = outcomeAnswered
+	}
+
+	if !c.json {
+		var b strings.Builder
+		b.WriteString(safetext.Display(doc.Answer))
+		b.WriteString("\n")
+		for i, cit := range doc.Citations {
+			if i == 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(citationLine(cit))
+			b.WriteString("\n")
+		}
+		if _, err := io.WriteString(e.stdout, b.String()); err != nil {
+			e.say("The answer could not be written: " + err.Error())
+			return exitFailure
+		}
+	}
+	return end(exitOK, "")
+}
+
+func errText(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	return err.Error()
+}

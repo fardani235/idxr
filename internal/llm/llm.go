@@ -200,7 +200,28 @@ func postJSON(ctx context.Context, client *http.Client, method, endpoint, key st
 	}
 	defer resp.Body.Close()
 	excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-	return nil, statusError(resp.StatusCode, excerpt)
+	return nil, withoutKey(statusError(resp.StatusCode, []byte(scrubKey(string(excerpt), key))), key)
+}
+
+// keyRemoved stands in for the API key in an error message.
+const keyRemoved = "[API key removed]"
+
+// scrubKey removes the API key from text a backend sent back. A backend can
+// quote the request's Authorization header in its error body, and that text
+// is shown on screen, printed by the commands, and may end up in a log.
+func scrubKey(text, key string) string {
+	if key == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, key, keyRemoved)
+}
+
+// withoutKey is err with the API key removed from its message.
+func withoutKey(err error, key string) error {
+	if err == nil || key == "" || !strings.Contains(err.Error(), key) {
+		return err
+	}
+	return errors.New(scrubKey(err.Error(), key))
 }
 
 // idleBody is a response body that gives up when the backend sends nothing

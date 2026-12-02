@@ -1,6 +1,7 @@
 // Command idxr indexes a local folder of Markdown notes and PDF files and
-// answers questions about it in a terminal chat, with numbered citations
-// back to the note lines or PDF pages.
+// answers questions about it, with numbered citations back to the note lines
+// or PDF pages: in a terminal chat, or without a terminal through the index
+// and ask commands.
 package main
 
 import (
@@ -24,16 +25,28 @@ func main() {
 }
 
 func run() int {
+	if command, rest := dispatch(os.Args[1:]); command != "" {
+		env, stop := osEnv()
+		defer stop()
+		return runCommand(env, command, rest)
+	}
 	flags := flag.NewFlagSet("idxr", flag.ContinueOnError)
 	flags.Usage = func() {
 		fmt.Fprint(flags.Output(), `idxr indexes a folder of Markdown and PDF files and answers questions about
 it in a terminal chat, with citations.
 
 Usage:
-  idxr [flags] [folder]
+  idxr [flags] [folder]      open the terminal chat
+  idxr index [flags] [folder]  update the index and print a summary
+  idxr ask [flags] [question]  answer one question and exit
 
 With no configuration, idxr opens a setup screen and indexes nothing until
 you confirm. A folder given here is offered in that screen.
+
+index and ask run without a terminal and are commands only as the first
+argument; a folder with one of those names is given as ./index or ./ask.
+They need the configuration the setup screen saves. See idxr index --help
+and idxr ask --help.
 
 Flags:
 `)

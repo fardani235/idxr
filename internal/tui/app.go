@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
+	"idxr/internal/session"
 )
 
 // Env is everything the interface takes from outside, so tests can replace
@@ -42,18 +42,10 @@ type Env struct {
 	PDF extract.PDFExtractor
 }
 
-// secrets returns the keyring entry for the configured endpoint. The entry
-// is named after the endpoint's host, so a key is only ever found for the
-// host it was entered for. It is nil when the endpoint address is unusable.
+// secrets returns the keyring entry for the configured endpoint, or nil when
+// the endpoint address is unusable.
 func (e Env) secrets(cfg config.Config) llm.SecretStore {
-	account := cfg.KeyringAccount()
-	if account == "" {
-		return nil
-	}
-	if e.SecretsFor != nil {
-		return e.SecretsFor(account)
-	}
-	return llm.NewOSKeyring(cfg.Credential.KeyringService, account)
+	return session.Secrets(cfg, e.SecretsFor)
 }
 
 // backends are the model clients a configuration asks for. chat is nil when
@@ -62,50 +54,6 @@ type backends struct {
 	chat     llm.Chat
 	embedder index.Embedder
 	notes    []note
-}
-
-func (e Env) buildBackends(cfg config.Config) backends {
-	var b backends
-	var local *llm.Local
-	var remote *llm.Remote
-	needLocal := cfg.Chat.Backend == config.ChatLocal ||
-		(cfg.Search.Mode == config.SearchHybrid && cfg.Search.EmbeddingBackend == config.EmbedLocal)
-	if needLocal {
-		var err error
-		if local, err = llm.NewLocal(cfg.Local.URL); err != nil {
-			b.notes = append(b.notes, note{noteWarn, "The local model service cannot be used: " + err.Error() + "."})
-		}
-	}
-	if cfg.UsesRemote() {
-		key, _ := llm.ResolveKey(e.secrets(cfg), e.Getenv, cfg.Credential.Env)
-		var err error
-		if remote, err = llm.NewRemote(cfg.Remote.URL, key); err != nil {
-			b.notes = append(b.notes, note{noteWarn, "The API endpoint cannot be used: " + err.Error() + ". Open settings with ctrl+s."})
-		}
-	}
-	switch cfg.Chat.Backend {
-	case config.ChatLocal:
-		if local != nil && cfg.Chat.LocalModel != "" {
-			b.chat = local.Chat(cfg.Chat.LocalModel)
-		}
-	case config.ChatRemote:
-		if remote != nil && cfg.Chat.RemoteModel != "" {
-			b.chat = remote.Chat(cfg.Chat.RemoteModel)
-		}
-	}
-	if cfg.Search.Mode == config.SearchHybrid {
-		switch cfg.Search.EmbeddingBackend {
-		case config.EmbedLocal:
-			if local != nil {
-				b.embedder = local.Embedder(cfg.Search.EmbeddingModel)
-			}
-		case config.EmbedRemote:
-			if remote != nil && cfg.Search.RemoteEmbeddingModel != "" {
-				b.embedder = remote.Embedder(cfg.Search.RemoteEmbeddingModel)
-			}
-		}
-	}
-	return b
 }
 
 // localURLFromEnv returns the local service address a first run starts from.
@@ -164,7 +112,9 @@ type App struct {
 	configured bool
 	setup      setupModel
 
-	// The open index.
+	// The open index. sess owns it; the fields below are what the screens
+	// read.
+	sess     *session.Session
 	rootPath string
 	root     *os.Root
 	store    *index.Store
@@ -267,63 +217,66 @@ func (a *App) Close() {
 }
 
 func (a *App) closeIndex() {
-	if a.store != nil {
-		a.store.Close()
-		a.store = nil
-	}
-	if a.root != nil {
-		a.root.Close()
-		a.root = nil
-	}
-	a.engine = nil
+	a.sess.Close()
+	a.sess, a.store, a.root, a.engine = nil, nil, nil, nil
+	a.be = backends{}
 }
 
 // checkFolder validates a folder choice: it must exist, and it must not
 // contain idxr's own cache or configuration directory, because the tool
 // never writes inside the indexed folder.
 func (a *App) checkFolder(folder string) (string, error) {
-	root, err := index.ResolveRoot(folder)
-	if err != nil {
-		return "", err
-	}
-	cacheBase, err := index.CacheBase(a.env.CacheBase)
-	if err != nil {
-		return "", err
-	}
-	if err := index.CheckOutside(root, cacheBase, filepath.Dir(a.env.ConfigPath)); err != nil {
-		return "", err
-	}
-	return root, nil
+	return session.CheckFolder(folder, a.env.CacheBase, a.env.ConfigPath)
 }
 
-// openIndex opens the index for the configured folder.
+// openIndex opens a session for the configured folder: the index, the model
+// clients, and the egress rule. A confirmation the user has just given in the
+// setup screen is recorded by the session.
 func (a *App) openIndex() (rebuilt bool, err error) {
 	a.closeIndex()
-	root, err := a.checkFolder(a.cfg.Folder)
+	cfg := a.cfg
+	sess, err := session.Open(session.Options{
+		ConfigPath: a.env.ConfigPath,
+		CacheBase:  a.env.CacheBase,
+		Getenv:     a.env.Getenv,
+		SecretsFor: a.env.SecretsFor,
+		PDF:        a.env.PDF,
+		Config:     &cfg,
+		Confirmed:  a.egressConfirmed,
+	})
+	var refused *session.EgressError
+	if err == nil || errors.As(err, &refused) {
+		a.egressConfirmed = false // the confirmation was used, or did not apply
+	}
 	if err != nil {
 		return false, err
 	}
-	cacheBase, _ := index.CacheBase(a.env.CacheBase)
-	_, file := index.Location(cacheBase, root)
-	if a.root, err = os.OpenRoot(root); err != nil {
-		return false, err
-	}
-	if a.store, rebuilt, err = index.OpenOrRebuild(file); err != nil {
-		a.closeIndex()
-		return false, err
-	}
-	a.rootPath = root
-	a.useBackends()
-	return rebuilt, nil
+	a.sess = sess
+	a.useSession()
+	return sess.Rebuilt, nil
 }
 
-// useBackends builds the model clients for the current configuration and
-// points the search engine at them.
-func (a *App) useBackends() {
-	a.be = a.env.buildBackends(a.cfg)
-	a.engine = &search.Engine{Store: a.store, Embedder: a.be.embedder, Options: search.DefaultOptions()}
+// useSession points the screens at the session's index and model clients.
+func (a *App) useSession() {
+	s := a.sess
+	a.root, a.store, a.rootPath, a.engine = s.Root, s.Store, s.RootPath, s.Engine
+	a.be = backends{chat: s.Chat, embedder: s.Embedder}
+	for _, n := range s.Notes {
+		switch n.Kind {
+		case session.ConfirmationNotRecorded:
+			a.pending = append(a.pending, note{noteWarn, n.Text})
+		case session.RemoteUnusable:
+			a.be.notes = append(a.be.notes, note{noteWarn, n.Text + " Open settings with ctrl+s."})
+		default:
+			a.be.notes = append(a.be.notes, note{noteWarn, n.Text})
+		}
+	}
 	a.refreshCounts()
 }
+
+// egressRefused is what the setup screen says when a configuration that
+// sends data off the machine was not confirmed here.
+const egressRefused = session.EgressUnconfirmed + " Check the choices and confirm them, or change them. Nothing has been sent."
 
 func (a *App) refreshCounts() {
 	if a.store == nil {
@@ -430,8 +383,12 @@ func (a *App) setupSaved(msg setupSavedMsg) tea.Cmd {
 	// Same folder: the index is kept and no indexing starts. A new chat
 	// backend takes effect at once. A new embedding setup cannot use the
 	// stored vectors, so the index is marked as needing a rebuild.
-	a.useBackends()
-	a.recordEgress()
+	a.egressConfirmed = false
+	err := a.sess.Apply(a.cfg, true)
+	a.useSession()
+	if err != nil {
+		return a.backToSetup(egressRefused)
+	}
 	if id := a.cfg.EmbeddingIdentity(); id != "" && id != old.EmbeddingIdentity() {
 		reason := "the embedding settings changed to " + a.cfg.ActiveEmbeddingModel()
 		if err := a.store.MarkStale(reason); err != nil {
@@ -463,22 +420,17 @@ type indexDoneMsg struct {
 // startIndexing opens the index and brings it up to date in a goroutine.
 // Progress arrives as messages; Update never blocks.
 func (a *App) startIndexing() tea.Cmd {
-	rebuilt, err := a.openIndex()
-	if err != nil {
-		return a.backToSetup(safetext.Line(err.Error()))
-	}
-	a.recordEgress()
 	// A configuration that sends data off the machine must have been
 	// confirmed in the setup screen on this machine, for this folder. One
 	// that was not (a file that was edited, copied in, or planted) is shown
 	// in setup first; nothing is sent until the user confirms.
-	if id := a.cfg.EgressIdentity(); id != "" {
-		confirmed, err := a.store.Meta(index.MetaConfirmedEgress)
-		if err != nil || confirmed != id {
-			a.closeIndex()
-			return a.backToSetup("This configuration sends data off this machine, and that has not been confirmed here. " +
-				"Check the choices and confirm them, or change them. Nothing has been sent.")
-		}
+	rebuilt, err := a.openIndex()
+	var refused *session.EgressError
+	switch {
+	case errors.As(err, &refused):
+		return a.backToSetup(egressRefused)
+	case err != nil:
+		return a.backToSetup(safetext.Line(err.Error()))
 	}
 	a.idxRun++
 	run := a.idxRun
@@ -490,16 +442,12 @@ func (a *App) startIndexing() tea.Cmd {
 	a.idxProgress = index.Progress{Phase: "files"}
 	a.screen = scrIndexing
 
-	ix := &index.Indexer{
-		Store: a.store, Root: a.root, RootPath: a.rootPath,
-		Settings: a.cfg.Settings(), PDF: a.env.PDF, Embedder: a.be.embedder,
-		OnProgress: func(p index.Progress) {
-			select {
-			case events <- indexProgressMsg{run: run, p: p}:
-			default: // the interface is behind; a later event supersedes this one
-			}
-		},
-	}
+	ix := a.sess.Indexer(func(p index.Progress) {
+		select {
+		case events <- indexProgressMsg{run: run, p: p}:
+		default: // the interface is behind; a later event supersedes this one
+		}
+	})
 	go func() {
 		sum, err := ix.Run(ctx)
 		close(done)
@@ -513,18 +461,6 @@ func (a *App) backToSetup(message string) tea.Cmd {
 	cmd := a.openSetup(!a.configured, "")
 	a.setup.errText = message
 	return cmd
-}
-
-// recordEgress stores, next to the index, what the user has just confirmed
-// may leave the machine.
-func (a *App) recordEgress() {
-	if !a.egressConfirmed || a.store == nil {
-		return
-	}
-	a.egressConfirmed = false
-	if err := a.store.SetMeta(index.MetaConfirmedEgress, a.cfg.EgressIdentity()); err != nil {
-		a.pending = append(a.pending, note{noteWarn, "The confirmation could not be recorded: " + err.Error()})
-	}
 }
 
 // waitIndex returns the newest indexing event, skipping progress that has

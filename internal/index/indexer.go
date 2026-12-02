@@ -105,6 +105,17 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 	if err := ix.Settings.Validate(); err != nil {
 		return sum, err
 	}
+	// One run writes an index at a time. A second run, from another process
+	// or a scheduled job that overlaps the last one, waits here and then
+	// finds most of the work done. Readers are not held up.
+	unlock, err := lockWrite(ctx, ix.Store.path)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ix.finish(ctx, sum, err)
+		}
+		return sum, fmt.Errorf("lock the index: %w", err)
+	}
+	defer unlock()
 	if err := ix.syncMeta(&sum); err != nil {
 		return sum, err
 	}

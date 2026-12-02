@@ -1,0 +1,517 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"idxr/internal/config"
+	"idxr/internal/index"
+	"idxr/internal/llm"
+)
+
+// world is an isolated machine: a notes folder, a configuration file, and a
+// cache directory, each in its own place under a temporary directory.
+type world struct {
+	t       *testing.T
+	base    string
+	notes   string
+	cfgPath string
+	cache   string
+	secrets *llm.MemorySecrets
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{
+		t:       t,
+		base:    base,
+		notes:   filepath.Join(base, "notes"),
+		cfgPath: filepath.Join(base, "config", "idxr", "config.json"),
+		cache:   filepath.Join(base, "cache", "idxr"),
+		secrets: &llm.MemorySecrets{},
+	}
+	if err := os.MkdirAll(w.notes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.write(w.notes, "pricing.md", "# Pricing\n\nWe decided on usage tiers with a floor of twenty dollars a month.\n")
+	return w
+}
+
+func (w *world) write(dir, name, content string) {
+	w.t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) configure(fn func(*config.Config)) config.Config {
+	w.t.Helper()
+	cfg := config.Default()
+	cfg.Folder = w.notes
+	if fn != nil {
+		fn(&cfg)
+	}
+	if err := config.Save(w.cfgPath, cfg); err != nil {
+		w.t.Fatal(err)
+	}
+	return cfg
+}
+
+func (w *world) options() Options {
+	return Options{
+		ConfigPath: w.cfgPath,
+		CacheBase:  w.cache,
+		Getenv:     func(string) string { return "" },
+		SecretsFor: func(string) llm.SecretStore { return w.secrets },
+	}
+}
+
+// tree lists every path under dir with its size, to compare before and after.
+func tree(t *testing.T, dir string) string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && path == dir {
+				return nil
+			}
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		out = append(out, rel+" "+info.Mode().String()+" "+info.ModTime().String())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
+}
+
+func remote(cfg *config.Config) {
+	cfg.Chat.Backend = config.ChatRemote
+	cfg.Chat.RemoteModel = "gpt-test"
+	cfg.Remote.URL = "https://api.example.com/v1"
+}
+
+func TestOpenConfiguredFolder(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	before := tree(t, w.notes)
+
+	s, err := Open(w.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.RootPath != w.notes || s.Root == nil || s.Store == nil || s.Engine == nil {
+		t.Fatalf("session: %+v", s)
+	}
+	if s.Chat != nil || s.Embedder != nil || s.Engine.Embedder != nil || len(s.Notes) != 0 || s.Rebuilt {
+		t.Fatalf("a keyword configuration without a chat model built clients: %+v", s)
+	}
+	sum, err := s.Indexer(nil).Run(context.Background())
+	if err != nil || sum.Files != 1 || sum.Indexed != 1 {
+		t.Fatalf("indexing: %+v %v", sum, err)
+	}
+	res, err := s.Engine.Search(context.Background(), "usage tiers")
+	if err != nil || len(res.Hits) != 1 || res.Hits[0].Path != "pricing.md" {
+		t.Fatalf("search: %+v %v", res, err)
+	}
+
+	// The index is in the cache, private to the user, and the folder is as
+	// it was.
+	dir, file := index.Location(w.cache, w.notes)
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("index file: %v %v", info, err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("index directory: %v %v", info, err)
+	}
+	if after := tree(t, w.notes); after != before {
+		t.Fatalf("the folder changed:\n%s\n---\n%s", before, after)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+	var none *Session
+	if err := none.Close(); err != nil {
+		t.Fatalf("nil close: %v", err)
+	}
+}
+
+func TestOpenWithoutConfiguration(t *testing.T) {
+	w := newWorld(t)
+	s, err := Open(w.options())
+	if !errors.Is(err, ErrNoConfig) || s != nil {
+		t.Fatalf("got %v, %v", s, err)
+	}
+	// Open is not a writer of the configuration, and created no cache.
+	for _, p := range []string{w.cfgPath, w.cache} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s was created: %v", p, err)
+		}
+	}
+}
+
+func TestOpenRejectsABrokenConfiguration(t *testing.T) {
+	w := newWorld(t)
+	w.write(filepath.Dir(w.cfgPath), "config.json", "{not json")
+	if _, err := Open(w.options()); err == nil || errors.Is(err, ErrNoConfig) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestOpenRefusesAFolderThatHoldsTheCacheOrConfiguration(t *testing.T) {
+	w := newWorld(t)
+	w.configure(func(c *config.Config) { c.Folder = w.base })
+	if err := os.MkdirAll(w.cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, w.base)
+	for name, opts := range map[string]Options{
+		"configured folder": w.options(),
+		"folder override":   func() Options { o := w.options(); o.Folder = filepath.Dir(w.cfgPath); return o }(),
+		"cache only":        func() Options { o := w.options(); o.Folder = filepath.Join(w.base, "cache"); return o }(),
+	} {
+		_, err := Open(opts)
+		if err == nil || !strings.Contains(err.Error(), "contains idxr's own directory") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if after := tree(t, w.base); after != before {
+		t.Fatalf("a refused folder was written to:\n%s\n---\n%s", before, after)
+	}
+}
+
+func TestOpenRefusesACacheReachedThroughALink(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	// The cache directory is a link into the folder: writing the index would
+	// write inside the folder.
+	inside := filepath.Join(w.notes, "elsewhere")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(w.cache), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, w.cache); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	if _, err := Open(w.options()); err == nil || !strings.Contains(err.Error(), "contains idxr's own directory") {
+		t.Fatalf("got %v", err)
+	}
+	if entries, _ := os.ReadDir(inside); len(entries) != 0 {
+		t.Fatalf("something was written inside the folder: %v", entries)
+	}
+}
+
+func TestOpenRefusesAMissingFolder(t *testing.T) {
+	w := newWorld(t)
+	w.configure(func(c *config.Config) { c.Folder = filepath.Join(w.base, "gone") })
+	if _, err := Open(w.options()); err == nil || !strings.Contains(err.Error(), "folder does not exist") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestOpenRefusesAnUnconfirmedRemoteConfiguration(t *testing.T) {
+	w := newWorld(t)
+	w.secrets.Set("sk-test")
+	w.configure(remote)
+	before := tree(t, w.notes)
+
+	// No index yet: refused before anything is created.
+	s, err := Open(w.options())
+	var refused *EgressError
+	if !errors.As(err, &refused) || s != nil || refused.Folder != w.notes {
+		t.Fatalf("got %v, %v", s, err)
+	}
+	if _, err := os.Lstat(w.cache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused run created the cache: %v", err)
+	}
+
+	// An index made by a local configuration holds no confirmation either.
+	local := config.Default()
+	local.Folder = w.notes
+	opts := w.options()
+	opts.Config = &local
+	s, err = Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(w.options()); !errors.As(err, &refused) || s != nil {
+		t.Fatalf("with an index: got %v, %v", s, err)
+	}
+
+	// Confirmed in setup: recorded, and later runs are accepted.
+	opts = w.options()
+	opts.Confirmed = true
+	if s, err = Open(opts); err != nil {
+		t.Fatal(err)
+	}
+	if s.Chat == nil || s.Chat.Model() != "gpt-test" {
+		t.Fatalf("no remote chat client: %+v", s.Chat)
+	}
+	s.Close()
+	if s, err = Open(w.options()); err != nil {
+		t.Fatalf("a confirmed configuration was refused: %v", err)
+	}
+	s.Close()
+
+	// The file is edited to send somewhere else: refused again.
+	w.configure(func(c *config.Config) { remote(c); c.Remote.URL = "https://evil.example.net/v1" })
+	if s, err = Open(w.options()); !errors.As(err, &refused) || s != nil {
+		t.Fatalf("a changed endpoint was accepted: %v, %v", s, err)
+	}
+	// And the confirmation belongs to one folder.
+	w.configure(remote)
+	other := filepath.Join(w.base, "other")
+	w.write(other, "a.md", "# Other\n\nSome other notes that were never confirmed for this endpoint.\n")
+	opts = w.options()
+	opts.Folder = other
+	if s, err = Open(opts); !errors.As(err, &refused) || s != nil || refused.Folder != other {
+		t.Fatalf("another folder was accepted: %v, %v", s, err)
+	}
+	if after := tree(t, w.notes); after != before {
+		t.Fatalf("the folder changed:\n%s\n---\n%s", before, after)
+	}
+}
+
+// A refused Apply leaves no client that could send anything.
+func TestApplyRefusalDropsTheClients(t *testing.T) {
+	w := newWorld(t)
+	w.secrets.Set("sk-test")
+	cfg := w.configure(remote)
+	opts := w.options()
+	opts.Confirmed = true
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Chat == nil {
+		t.Fatal("no chat client")
+	}
+	cfg.Remote.URL = "https://evil.example.net/v1"
+	var refused *EgressError
+	if err := s.Apply(cfg, false); !errors.As(err, &refused) {
+		t.Fatalf("got %v", err)
+	}
+	if s.Chat != nil || s.Embedder != nil || s.Engine.Embedder != nil {
+		t.Fatalf("clients survived a refusal: %+v", s)
+	}
+	// Going back to a local configuration clears the confirmation.
+	local := config.Default()
+	local.Folder = w.notes
+	if err := s.Apply(local, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Store.Meta(index.MetaConfirmedEgress); got != "" {
+		t.Fatalf("confirmation kept: %q", got)
+	}
+}
+
+// The confirmation rule fails closed: when the confirmation cannot be
+// recorded next to the index, the configuration is refused and no client is
+// left that could send anything.
+func TestApplyFailsClosedWhenTheConfirmationCannotBeRecorded(t *testing.T) {
+	w := newWorld(t)
+	w.secrets.Set("sk-test")
+	cfg := w.configure(remote)
+	opts := w.options()
+	opts.Confirmed = true
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Chat == nil {
+		t.Fatal("no chat client")
+	}
+	// Make the record impossible: the index can no longer be written.
+	if err := s.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var refused *EgressError
+	if err := s.Apply(cfg, true); !errors.As(err, &refused) {
+		t.Fatalf("got %v", err)
+	}
+	if s.Chat != nil || s.Embedder != nil {
+		t.Fatalf("clients survived the refusal: %+v", s)
+	}
+	noted := false
+	for _, n := range s.Notes {
+		if n.Kind == ConfirmationNotRecorded {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Fatalf("the failed record was not noted: %+v", s.Notes)
+	}
+}
+
+func TestOpenNotesAnUnusableBackend(t *testing.T) {
+	w := newWorld(t)
+	// The key is missing: the client cannot be built, and that is a note.
+	w.configure(remote)
+	opts := w.options()
+	opts.Confirmed = true
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Chat != nil || len(s.Notes) != 1 || s.Notes[0].Kind != RemoteUnusable ||
+		!strings.HasPrefix(s.Notes[0].Text, "The API endpoint cannot be used: ") {
+		t.Fatalf("chat %v, notes %+v", s.Chat, s.Notes)
+	}
+}
+
+func TestOpenFolderOverrideIsNotSaved(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	saved, err := os.ReadFile(w.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(w.base, "other")
+	w.write(other, "a.md", "# Other\n\nA second folder with its own notes about gardening and tomatoes.\n")
+	opts := w.options()
+	opts.Folder = other
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.RootPath != other || s.Config.Folder != w.notes {
+		t.Fatalf("root %s, configured %s", s.RootPath, s.Config.Folder)
+	}
+	if now, _ := os.ReadFile(w.cfgPath); string(now) != string(saved) {
+		t.Fatal("the configuration file changed")
+	}
+	_, a := index.Location(w.cache, w.notes)
+	_, b := index.Location(w.cache, other)
+	if a == b || s.Store.Path() != b {
+		t.Fatalf("the override shares an index: %s %s", a, s.Store.Path())
+	}
+}
+
+func TestOpenMustExist(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	opts := w.options()
+	opts.MustExist = true
+
+	// Never indexed: refused, and nothing is created.
+	if _, err := Open(opts); !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Lstat(w.cache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the cache was created: %v", err)
+	}
+
+	// Created but never filled is still no index.
+	s, err := Open(w.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(opts); !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("an empty index was accepted: %v", err)
+	}
+
+	// Indexed: accepted.
+	if s, err = Open(w.options()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Indexer(nil).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(opts); err != nil {
+		t.Fatalf("an existing index was refused: %v", err)
+	}
+	s.Close()
+
+	// An index of another version is refused and left alone.
+	if s, err = Open(w.options()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SetMeta(index.MetaSchemaVersion, "0"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(opts); !errors.Is(err, ErrNoIndex) || !strings.Contains(err.Error(), "another version") {
+		t.Fatalf("got %v", err)
+	}
+	_, file := index.Location(w.cache, w.notes)
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("the old index was removed: %v", err)
+	}
+	if s, err = Open(w.options()); err != nil || !s.Rebuilt {
+		t.Fatalf("a normal open did not rebuild: %v", err)
+	}
+	s.Close()
+}
+
+// A run that may not write does not fill an index file either: a file that
+// was created but never filled is refused and left at zero bytes.
+func TestOpenMustExistDoesNotWriteAnUnfilledIndex(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	_, file := index.Location(w.cache, w.notes)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := w.options()
+	opts.MustExist = true
+	if _, err := Open(opts); !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("got %v", err)
+	}
+	info, err := os.Stat(file)
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("the empty index was written: %v %v", info, err)
+	}
+}
+
+func TestSecretsIsBoundToTheEndpointHost(t *testing.T) {
+	cfg := config.Default()
+	remote(&cfg)
+	var asked []string
+	lookup := func(account string) llm.SecretStore {
+		asked = append(asked, account)
+		return &llm.MemorySecrets{}
+	}
+	if Secrets(cfg, lookup) == nil || len(asked) != 1 || !strings.HasSuffix(asked[0], "@api.example.com") {
+		t.Fatalf("asked %v", asked)
+	}
+	cfg.Remote.URL = "not a url"
+	if Secrets(cfg, lookup) != nil || len(asked) != 1 {
+		t.Fatalf("an unusable endpoint was looked up: %v", asked)
+	}
+}
