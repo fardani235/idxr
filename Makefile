@@ -1,0 +1,82 @@
+# idxr build, test, and check targets.
+#
+# The build needs Go 1.26 or newer. Every build here sets CGO_ENABLED=0, so
+# the result is a static binary. Three targets need something extra:
+#   e2e    needs tmux and pdftotext
+#   live   needs a running Ollama with the chat and embedding models
+#   spec-* need the openspec command
+#
+#   make                 show the targets
+
+SHELL := /bin/sh
+
+GO      ?= go
+BINARY  ?= idxr
+DIST    ?= dist
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
+# The version the binary reports, and the flags for a release build.
+BUILD_LDFLAGS   := -X main.version=$(VERSION)
+RELEASE_LDFLAGS := $(BUILD_LDFLAGS) -s -w
+
+# Fuzzing defaults; override on the command line.
+PKG      ?= ./internal/chunk
+FUZZ     ?= FuzzMarkdownLocators
+FUZZTIME ?= 30s
+
+.DEFAULT_GOAL := help
+.PHONY: help build release install test test-short test-race e2e live fuzz \
+	fmt fmt-check vet spec-validate check version clean
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+build: ## Build the static binary at ./idxr
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(BUILD_LDFLAGS)' -o $(BINARY) ./cmd/idxr
+
+release: ## Build a stripped, versioned binary in dist/
+	@mkdir -p $(DIST)
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(RELEASE_LDFLAGS)' -o $(DIST)/$(BINARY)-$(VERSION) ./cmd/idxr
+
+install: ## Install the binary with go install
+	CGO_ENABLED=0 $(GO) install -trimpath -ldflags '$(BUILD_LDFLAGS)' ./cmd/idxr
+
+test: ## Run every test, including the process tests
+	$(GO) test ./...
+
+test-short: ## Run the unit tests only, without building the binary
+	$(GO) test -short ./...
+
+test-race: ## Run the internal packages under the race detector
+	$(GO) test -race ./internal/...
+
+e2e: ## Run the terminal tests (needs tmux and pdftotext)
+	IDXR_E2E=1 $(GO) test ./cmd/idxr
+
+live: ## Run the tests that talk to a running Ollama
+	IDXR_LIVE_OLLAMA=1 $(GO) test ./internal/llm ./internal/search
+
+fuzz: ## Fuzz one target: make fuzz PKG=./internal/search FUZZ=FuzzBuildMatchIsAlwaysValid
+	$(GO) test $(PKG) -run '^$$' -fuzz $(FUZZ) -fuzztime $(FUZZTIME)
+
+fmt: ## Rewrite the Go files with gofmt
+	gofmt -w cmd internal
+
+fmt-check: ## Fail when a Go file is not formatted
+	@out="$$(gofmt -l cmd internal)"; if [ -n "$$out" ]; then \
+		echo "not gofmt'd:"; echo "$$out"; exit 1; fi
+
+vet: ## Run go vet
+	$(GO) vet ./...
+
+spec-validate: ## Validate the specifications and changes strictly
+	openspec validate --all --strict
+	openspec validate --archived --strict
+
+check: fmt-check vet test spec-validate ## Local gate: format, vet, tests, specs
+
+version: ## Print the version this build will report
+	@echo $(VERSION)
+
+clean: ## Remove the build output
+	rm -rf $(BINARY) $(BINARY).exe $(DIST)
