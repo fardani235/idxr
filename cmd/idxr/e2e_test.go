@@ -29,11 +29,14 @@ var update = flag.Bool("update", false, "rewrite the recorded screens")
 
 // session is one terminal session running the binary.
 type session struct {
-	t      *testing.T
-	socket string
-	base   string
-	notes  string
-	record []string
+	t          *testing.T
+	socket     string
+	base       string
+	notes      string
+	bin        string
+	env        []string
+	cols, rows int
+	record     []string
 }
 
 func buildBinary(t *testing.T, args ...string) string {
@@ -67,13 +70,13 @@ func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(
 		t.Skip("pdftotext is not installed")
 	}
 	base := t.TempDir()
-	tm := &session{t: t, base: base, notes: filepath.Join(base, "home", "notes"),
+	tm := &session{t: t, base: base, notes: filepath.Join(base, "home", "notes"), bin: bin, cols: cols, rows: rows,
 		socket: fmt.Sprintf("idxr-e2e-%d-%d", os.Getpid(), time.Now().UnixNano())}
 	if err := os.MkdirAll(tm.notes, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	notes(tm.notes)
-	env := []string{
+	tm.env = []string{
 		"HOME=" + filepath.Join(base, "home"),
 		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"),
 		"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
@@ -82,18 +85,32 @@ func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(
 		"LANG=C.UTF-8",
 		"OLLAMA_HOST=" + ollamaHost,
 	}
+	t.Cleanup(func() { exec.Command("tmux", "-L", tm.socket, "kill-server").Run() })
 	// The folder is given as ~/notes, which idxr expands itself, so the
 	// recorded screens hold no temporary path.
-	script := fmt.Sprintf("%s %s; echo $? > %s", shellQuote(bin), shellQuote("~/notes"), shellQuote(filepath.Join(base, "exit")))
-	args := []string{"-L", tm.socket, "-f", "/dev/null", "new-session", "-d", "-x", fmt.Sprint(cols), "-y", fmt.Sprint(rows),
-		"env", "-i"}
-	args = append(args, env...)
-	args = append(args, "sh", "-c", script)
-	if out, err := exec.Command("tmux", args...).CombinedOutput(); err != nil {
-		t.Fatalf("tmux: %v\n%s", err, out)
-	}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.socket, "kill-server").Run() })
+	tm.launch("~/notes")
 	return tm
+}
+
+// launch starts the binary with args in the session's terminal, home, and
+// directories. It is called again after the previous run has exited, to
+// start the program a second time on the same configuration and index.
+func (tm *session) launch(args ...string) {
+	tm.t.Helper()
+	exitFile := filepath.Join(tm.base, "exit")
+	os.Remove(exitFile)
+	words := []string{shellQuote(tm.bin)}
+	for _, a := range args {
+		words = append(words, shellQuote(a))
+	}
+	script := fmt.Sprintf("%s; echo $? > %s", strings.Join(words, " "), shellQuote(exitFile))
+	cmd := []string{"-L", tm.socket, "-f", "/dev/null", "new-session", "-d", "-x", fmt.Sprint(tm.cols), "-y", fmt.Sprint(tm.rows),
+		"env", "-i"}
+	cmd = append(cmd, tm.env...)
+	cmd = append(cmd, "sh", "-c", script)
+	if out, err := exec.Command("tmux", cmd...).CombinedOutput(); err != nil {
+		tm.t.Fatalf("tmux: %v\n%s", err, out)
+	}
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -128,11 +145,21 @@ func (tm *session) wait(text string) string {
 	}
 }
 
+// escPause is how long to wait after a lone Escape. The terminal input
+// decoder reads an escape byte followed within 50 ms by another byte as one
+// key (Escape then C-c arrives as alt+ctrl+c), so the next key must come
+// after that window, as it does from a person at a keyboard.
+const escPause = 150 * time.Millisecond
+
 // keys sends named keys (Enter, Tab, Escape, Down, C-c, ...).
 func (tm *session) keys(names ...string) {
 	for _, n := range names {
 		tm.tmux("send-keys", n)
-		time.Sleep(40 * time.Millisecond)
+		if n == "Escape" {
+			time.Sleep(escPause)
+		} else {
+			time.Sleep(40 * time.Millisecond)
+		}
 	}
 }
 
@@ -280,6 +307,55 @@ func TestEndToEndKeywordOnly(t *testing.T) {
 	}
 }
 
+// Task 8.3: the README's three interactive starts, in a real terminal. The
+// first run with a folder opens the first-run setup; a later run with no
+// argument goes straight to the chat and checks the folder for changes; a
+// run with --setup opens the settings screen before anything else.
+func TestEndToEndReadmeStarts(t *testing.T) {
+	bin := buildBinary(t)
+	tm := startTerm(t, bin, deadPort, 80, 30, copyFixtures(t))
+
+	// idxr ~/notes
+	s := tm.wait("[ Start indexing ]")
+	if !strings.Contains(s, "idxr · first-run setup") || !strings.Contains(s, "~/notes") {
+		t.Fatalf("first run:\n%s", s)
+	}
+	tm.wait("not reachable at 127.0.0.1:9")
+	tm.keys("Down", "Down", "Down", "Enter")
+	tm.wait("Indexed ~/notes: 4 files with text, 12 passages")
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("first run: exit status %s", code)
+	}
+
+	// idxr
+	tm.launch()
+	s = tm.wait("Indexed ~/notes: 4 files with text, 12 passages (")
+	if strings.Contains(s, "idxr · first-run setup") || strings.Contains(s, "idxr · settings") {
+		t.Fatalf("a later run showed the setup screen:\n%s", s)
+	}
+	// The summary wraps at this width, so it is read with the breaks taken out.
+	if !strings.Contains(strings.Join(strings.Fields(s), " "), "(0 read, 6 unchanged, 0 removed)") {
+		t.Fatalf("a later run did not find the folder unchanged:\n%s", s)
+	}
+	tm.wait("enter ask · ctrl+s settings") // the chat, with focus on the input
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("later run: exit status %s", code)
+	}
+
+	// idxr --setup
+	tm.launch("--setup")
+	s = tm.wait("idxr · settings")
+	if strings.Contains(s, "Indexed ~/notes") {
+		t.Fatalf("--setup indexed before the settings were confirmed:\n%s", s)
+	}
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("--setup run: exit status %s", code)
+	}
+}
+
 // Task 8.2: the same flow against a fake local backend serving chat and
 // embeddings: a merged result list and a rendered answer with processed
 // citations.
@@ -316,7 +392,6 @@ func TestEndToEndLocalBackend(t *testing.T) {
 	for _, want := range []string{
 		"The benchmark finished in nine milliseconds [1].",
 		"Accounts pay a floor of twenty dollars [2].",
-		"This claim has no source.",
 		"Unsupported reference:",
 		"floor := 20 // dollars a month",
 		"paper.pdf  page 3",
@@ -325,6 +400,11 @@ func TestEndToEndLocalBackend(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("answer screen lacks %q:\n%s", want, s)
 		}
+	}
+	// The sentence whose marker was removed wraps at this width, so it is
+	// looked for with the line breaks taken out.
+	if !strings.Contains(strings.Join(strings.Fields(s), " "), "This claim has no source.") {
+		t.Errorf("answer screen lacks the sentence whose marker was removed:\n%s", s)
 	}
 	if regexp.MustCompile(`no source \[\d+\]`).MatchString(s) || strings.Contains(s, "```") {
 		t.Errorf("the invented marker or the fence is still shown:\n%s", s)
@@ -376,6 +456,12 @@ func TestReleaseBinaryWithNothingInstalled(t *testing.T) {
 	if strings.Contains(s, "could not be fully indexed") || strings.Contains(s, "photo.jpg") {
 		t.Errorf("an unsupported file was reported:\n%s", s)
 	}
+	// The unrelated question comes first: a later question is searched
+	// together with the one before it (the conversation memory in the
+	// cited-chat spec), so asked second it would still find the bread note.
+	tm.typeText("quantum chromodynamics")
+	tm.keys("Enter")
+	tm.wait("Nothing relevant to that question was found in this folder.")
 	tm.typeText("how long does sourdough ferment")
 	tm.keys("Enter")
 	s = tm.wait("Sources")
@@ -390,9 +476,6 @@ func TestReleaseBinaryWithNothingInstalled(t *testing.T) {
 			t.Errorf("screen lacks %q:\n%s", want, s)
 		}
 	}
-	tm.typeText("quantum chromodynamics")
-	tm.keys("Enter")
-	tm.wait("Nothing relevant to that question was found in this folder.")
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("exit status %s", code)

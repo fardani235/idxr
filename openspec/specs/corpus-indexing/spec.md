@@ -1,11 +1,11 @@
-# Spec Delta
+# corpus-indexing Specification
 
 ## Purpose
 
 Turns a local folder of Markdown notes and PDF files into a searchable index of
 citable passages, kept current as files change, without modifying the folder.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Source discovery
 
@@ -89,9 +89,10 @@ sections.
 ### Requirement: A file that exceeds the chunk limit is refused while it is read
 
 The tool SHALL refuse a file that would produce more than the per-file chunk
-limit, and SHALL name that limit in the reported reason. The memory the tool
-uses for one file SHALL follow the limit and not the size of the file, so a
-crafted file cannot exhaust memory before the refusal.
+limit, and SHALL name that limit in the reported reason. The sections and
+chunks the tool builds for one file SHALL be bounded by the limit and not by
+the number of headings in the file, so a crafted file cannot exhaust memory
+before the refusal.
 
 #### Scenario: Crafted file of minimal headings is refused
 

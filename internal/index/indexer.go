@@ -30,7 +30,9 @@ const (
 
 // MaxChunksPerFile bounds what one file can add to the index. Dense text at
 // the size limit produces about 13,000 chunks; a file crafted to be nothing
-// but headings would produce millions of tiny ones.
+// but headings would produce millions of tiny ones. The limit is applied
+// while the file is parsed and chunked, not to the finished chunk list, so
+// such a file is refused before its chunks exist.
 const MaxChunksPerFile = 50_000
 
 // ChunkCeiling is the corpus size above which the brute-force vector scan is
@@ -247,6 +249,11 @@ func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error)
 		res.rec.Status, res.rec.Reason, res.chunks = status, reason, nil
 		return res, nil
 	}
+	tooManyChunks := func() (fileResult, error) {
+		// Parsing and chunking stop one past the limit, so the full count is
+		// never known; the reason states the least it would have been.
+		return fail(StatusTooLarge, fmt.Sprintf("splits into at least %d passages, more than the limit of %d", MaxChunksPerFile+1, MaxChunksPerFile))
+	}
 
 	limit := int64(MaxMarkdownBytes)
 	if f.Kind == extract.KindPDF {
@@ -275,7 +282,13 @@ func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error)
 		if n := chunk.Letters(src); n < ix.Settings.MinFileLetters {
 			return fail(StatusNoText, fmt.Sprintf("too little text: %d letters, the minimum is %d", n, ix.Settings.MinFileLetters))
 		}
-		res.chunks = chunk.Markdown(src, extract.ParseMarkdown(src), ix.Settings)
+		sections, more := extract.ParseMarkdownLimit(src, MaxChunksPerFile)
+		if more {
+			return tooManyChunks()
+		}
+		if res.chunks, more = chunk.MarkdownLimit(src, sections, ix.Settings, MaxChunksPerFile); more {
+			return tooManyChunks()
+		}
 
 	case extract.KindPDF:
 		pages, err := ix.PDF.Pages(ctx, data)
@@ -294,16 +307,16 @@ func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error)
 			return fail(StatusNoText, "no text layer: the pages hold no extractable text, and OCR is not supported")
 		}
 		var empty []int
-		res.chunks, empty = chunk.PDF(pages, ix.Settings)
+		var more bool
+		if res.chunks, empty, more = chunk.PDFLimit(pages, ix.Settings, MaxChunksPerFile); more {
+			return tooManyChunks()
+		}
 		if len(empty) > 0 {
 			res.rec.Reason = fmt.Sprintf("%d of %d pages have no text layer (%s)", len(empty), len(pages), pageList(empty))
 		}
 	}
 	if len(res.chunks) == 0 {
 		return fail(StatusNoText, "no usable text")
-	}
-	if len(res.chunks) > MaxChunksPerFile {
-		return fail(StatusTooLarge, fmt.Sprintf("splits into %d passages, more than the limit of %d", len(res.chunks), MaxChunksPerFile))
 	}
 	return res, nil
 }

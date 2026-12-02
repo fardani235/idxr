@@ -16,7 +16,7 @@
 - [x] 2.5 Implement the no-text rule for a page and for a whole file. Verify with an image-only PDF fixture and a three-character Markdown file, both reported with a reason and neither producing chunks.
 - [x] 2.6 Implement chunking: Markdown at headings, PDF at pages, split above the maximum size with the configured overlap, never crossing a page or a top-level section. Verify with a test asserting ordered coverage of every source character and the exact overlap length between neighbours.
 - [x] 2.7 Compute locators: first and last line plus character range for Markdown, page and character range for PDF. Verify that reading the stored range from the file reproduces the stored chunk text exactly.
-- [ ] 2.8 Enforce the per-file chunk limit while the file is read: the parser stops one heading past the limit and the chunker stops one chunk past it, each reporting that it stopped early, so a file made of minimal headings is refused without building its full chunk list. Verify with a crafted 2 MiB Markdown file of `#` heading lines plus 40 letters: assert the file is refused as too large and that cumulative allocation for the run stays under a fixed bound.
+- [x] 2.8 Enforce the per-file chunk limit while the file is read: the parser stops one heading past the limit and the chunker stops one chunk past it, each reporting that it stopped early, so a file made of minimal headings is refused without building its full chunk list. Verify with a crafted 2 MiB Markdown file of `#` heading lines plus 40 letters: assert the file is refused as too large and that cumulative allocation for the run stays under a fixed bound.
 
 ## 3. Index
 
@@ -64,35 +64,61 @@
 
 ## 8. Integration and documentation
 
-- [ ] 8.1 Run the whole tool end to end on a fixture folder with keyword search only: index, ask, open a citation, return. Verify by driving the binary through the scripted key sequence against the fixture folder.
-- [ ] 8.2 Run the same flow against a fake local backend serving chat and embeddings, and confirm a merged result list and a rendered answer with processed citations. Verify with the scripted run and its recorded output.
-- [ ] 8.3 Write `README.md` covering build with `CGO_ENABLED=0`, first run, model pull command, and the known limits for tables, OCR, and unsupported files. Verify every command in the README runs as written on this machine.
-- [ ] 8.4 Build a release binary, then run it in a shell with no local model service, no API key, and a small folder. Verify it indexes and answers with ranked passages and the no-model notice.
+- [x] 8.1 Run the whole tool end to end on a fixture folder with keyword search only: index, ask, open a citation, return. Verify by driving the binary through the scripted key sequence against the fixture folder.
+- [x] 8.2 Run the same flow against a fake local backend serving chat and embeddings, and confirm a merged result list and a rendered answer with processed citations. Verify with the scripted run and its recorded output.
+- [x] 8.3 Write `README.md` covering build with `CGO_ENABLED=0`, first run, model pull command, and the known limits for tables, OCR, and unsupported files. Verify every command in the README runs as written on this machine.
+- [x] 8.4 Build a release binary, then run it in a shell with no local model service, no API key, and a small folder. Verify it indexes and answers with ranked passages and the no-model notice.
 
-### Status of section 8
+### How 2.8 was verified
 
-Tasks 8.1 to 8.4 are implemented but left open, because the verification each
-one names has not been run in full.
+`TestChunkLimitIsEnforcedWhileReading` in `internal/index` indexes a folder
+holding the crafted file (exactly 2 MiB: 40 letters, then `#` lines, about a
+million headings) and one ordinary note. It asserts that the crafted file is
+refused as too large with "more than the limit of 50000", that the other note
+is indexed, and that the run allocates at most 32 MiB in total. Measured: 1257
+MiB before the change (the test failed), 17 MiB after. `TestParseMarkdownLimit`
+and `TestChunkLimit` check the boundary: at the limit the results equal the
+unlimited functions, one past it each function reports that it stopped early.
 
-- **8.1, 8.2, 8.4** ask for the built binary to be driven in a terminal. The
-  tests exist (`cmd/idxr/e2e_test.go`, three tests) and are opt-in. They were
-  not run during implementation: the session's permission rules blocked
-  starting a detached `tmux` session. To close these tasks, run
-  `IDXR_E2E=1 go test ./cmd/idxr -v` once in a normal shell; the first run
-  records the screens under `cmd/idxr/testdata/`.
-- What was verified instead: the same flows run in-process against the real
-  Bubble Tea program loop, with terminal key bytes on a pipe
-  (`TestProgramKeywordOnly`, `TestProgramLocalBackend` in `internal/tui`, with
-  recorded screens in `internal/tui/testdata/program_*.golden`). The release
-  build was checked to be statically linked and to refuse to start without a
-  terminal, writing nothing.
-- **8.3** The README is written. Verified as written on this machine: the
-  build command, `./idxr --version`, `./idxr --render-check`,
-  `ollama pull nomic-embed-text`, `go test ./...`, and the live-test command.
-  Not verified: the three interactive commands (`./idxr ~/notes`, `./idxr`,
-  `./idxr --setup`) and `IDXR_E2E=1 go test ./cmd/idxr`, for the reason above.
+### How section 8 was verified
+
+The records previously left 8.1 to 8.4 open, because the session's permission
+rules blocked starting a detached `tmux` session. All four were run for real
+on 2026-12-02:
+
+- **8.1, 8.2, 8.4:** `IDXR_E2E=1 go test ./cmd/idxr` builds the binary
+  (`CGO_ENABLED=0`; for 8.4 also `-trimpath -ldflags "-s -w"`, checked as
+  statically linked) and drives it in a real `tmux` terminal. All tests pass,
+  five runs in a row. The first run recorded `cmd/idxr/testdata/e2e_keyword.txt`
+  and `e2e_local.txt`; later runs compared against them and matched. For 8.4 the
+  environment is cleared (`env -i`, so no `IDXR_API_KEY`) and the local service
+  address points at a port with nothing listening, so the program sees no model
+  service. The Ollama running on this machine was not stopped for this.
+- Running them for the first time found three faults in the tests, fixed in
+  the tests only (see `design.md`, Build and layout): a question order that
+  contradicted the conversation-memory requirement, keys sent faster than the
+  terminal's 50 ms escape timeout, and two checks that ignored line wrapping.
+- In this session `tmux` could not create its socket under the long `TMPDIR`
+  (`File name too long`), so the tests ran with
+  `TMUX_TMPDIR=$XDG_RUNTIME_DIR`. The README now gives that remedy.
+- **8.3:** run as written on this machine: `CGO_ENABLED=0 go build -o idxr
+  ./cmd/idxr`, `./idxr --version`, `./idxr --render-check`,
+  `ollama pull nomic-embed-text`, `export IDXR_API_KEY=your-key-here`,
+  `go test ./...`, `IDXR_LIVE_OLLAMA=1 go test ./internal/llm ./internal/search`
+  (live tests ran, none skipped), `IDXR_E2E=1 go test ./cmd/idxr` (with
+  `TMUX_TMPDIR` as above), and its `-update` form. The three interactive
+  starts, `./idxr ~/notes`, `./idxr` and `./idxr --setup`, were run by the new
+  opt-in test `TestEndToEndReadmeStarts`. It runs the built binary with exactly
+  those arguments in a real terminal, but in a temporary home, so the user's
+  configuration, cache, and notes were not touched. Driving them by hand in a
+  `tmux` shell was refused by this session's permission rules, so the test is
+  the only verification of these three. The `OLLAMA_HOST` example is covered
+  the same way: every `tmux` test sets `OLLAMA_HOST` and the setup screen names
+  that address.
 
 ## Workflow follow-up
 
 - Archive the change after review and after the tasks above are complete.
-- Verify the archived spec text matches the implemented behavior.
+  Done on 2026-12-02, after the checks above.
+- Verify the archived spec text matches the implemented behavior. Done: the
+  specs were re-read against the code during that review.

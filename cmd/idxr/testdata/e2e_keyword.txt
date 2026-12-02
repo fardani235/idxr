@@ -1,0 +1,159 @@
+=== first run: setup, nothing indexed yet ===
+idxr · first-run setup
+
+▸ Folder to index
+    ~/notes
+    Markdown and PDF files in it are indexed into a local cache. Nothing in the
+    folder is created, changed, or deleted.
+
+  Chat backend
+    (•) None                      always available · ranked passages
+    ( ) Local model (Ollama)      not reachable at 127.0.0.1:9
+    ( ) API key                   needs an API key · remote model answers
+        A question is answered with the best-matching passages and their
+        citations. No model writes prose.
+
+  Search mode
+    (•) Keyword                   always available · exact words
+    ( ) Keyword + meaning, local  not reachable at 127.0.0.1:9
+    ( ) Keyword + meaning, remote needs an API key · remote embeddings
+        Finds passages that share words with the question. Needs no model and no
+        network.
+
+  [ Start indexing ]
+
+
+
+
+
+
+
+ ↑/↓ move · ←/→ choose · enter next/confirm · ctrl+r check again · ctrl+c quit
+
+=== after indexing ===
+  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
+  removed).
+  2 files could not be fully indexed:
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+      not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+  No chat model is configured. Questions are answered with ranked passages.
+  Press ctrl+s for settings.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+> Ask about your notes
+ enter ask · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ ~/notes · 4 files · 12 passages · keyword                        no chat model
+
+=== answer: ranked passages ===
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+      not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+  No chat model is configured. Questions are answered with ranked passages.
+  Press ctrl+s for settings.
+
+▌ what did we decide about pricing
+
+  [1] ## Decision We decided on usage tiers with a floor. Every account pays a
+      minimum of twenty dollars a month, and usage above the included volume is
+      billed per thousand requests.
+  [2] # Pricing Notes from the third quarter pricing review.
+  [3] ## Open questions - Annual discount is undecided. - Enterprise contracts
+      stay custom.
+  [4] ## Floor The floor exists because small accounts cost more to support than
+      they pay. Finance modelled three floors and the twenty dollar floor lost
+      the fewest accounts.
+  · No chat model is configured. Showing search results instead of a written
+    answer.
+
+  Sources
+    [1] pricing.md  lines 5–10
+    [2] pricing.md  lines 1–4
+    [3] pricing.md  lines 17–20
+    [4] pricing.md  lines 11–16
+
+────────────────────────────────────────────────────────────────────────────────
+> Ask about your notes
+ tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ ~/notes · 4 files · 12 passages · keyword             search results, no model
+
+=== source view ===
+ pricing.md · lines 5–10 · citation [1]
+────────────────────────────────────────────────────────────────────────────────
+   3 │ Notes from the third quarter pricing review.
+   4 │
+▌  5 │ ## Decision
+▌  6 │
+▌  7 │ We decided on usage tiers with a floor. Every account pays a minimum of
+▌  8 │ twenty dollars a month, and usage above the included volume is billed per
+▌  9 │ thousand requests.
+▌ 10 │
+  11 │ ## Floor
+  12 │
+  13 │ The floor exists because small accounts cost more to support than they
+     │ pay.
+  14 │ Finance modelled three floors and the twenty dollar floor lost the fewest
+  15 │ accounts.
+  16 │
+  17 │ ## Open questions
+  18 │
+  19 │ - Annual discount is undecided.
+  20 │ - Enterprise contracts stay custom.
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back
+
+=== back in the transcript ===
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+      not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+  No chat model is configured. Questions are answered with ranked passages.
+  Press ctrl+s for settings.
+
+▌ what did we decide about pricing
+
+  [1] ## Decision We decided on usage tiers with a floor. Every account pays a
+      minimum of twenty dollars a month, and usage above the included volume is
+      billed per thousand requests.
+  [2] # Pricing Notes from the third quarter pricing review.
+  [3] ## Open questions - Annual discount is undecided. - Enterprise contracts
+      stay custom.
+  [4] ## Floor The floor exists because small accounts cost more to support than
+      they pay. Finance modelled three floors and the twenty dollar floor lost
+      the fewest accounts.
+  · No chat model is configured. Showing search results instead of a written
+    answer.
+
+  Sources
+  ▸ [1] pricing.md  lines 5–10
+    [2] pricing.md  lines 1–4
+    [3] pricing.md  lines 17–20
+    [4] pricing.md  lines 11–16
+
+────────────────────────────────────────────────────────────────────────────────
+> Ask about your notes
+ j/k source · [/] answer · enter open · esc back to input
+ ~/notes · 4 files · 12 passages · keyword             search results, no model

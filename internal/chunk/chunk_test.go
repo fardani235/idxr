@@ -2,6 +2,7 @@ package chunk
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -190,7 +191,7 @@ func TestPDFChunksStayOnOnePage(t *testing.T) {
 func TestWindowsBoundaries(t *testing.T) {
 	for _, n := range []int{0, 1, 299, 300, 301, 349, 350, 351, 550, 551, 1000} {
 		text := strings.Repeat("é", n)
-		ws := windows(text, 300, 50)
+		ws := windows(text, 300, 50, -1)
 		if n <= 300 {
 			if len(ws) != 1 || ws[0].runeEnd != n {
 				t.Fatalf("n=%d: %v", n, ws)
@@ -228,5 +229,44 @@ func TestSliceChars(t *testing.T) {
 		if got != c.want || ok != c.ok {
 			t.Errorf("SliceChars(%d,%d) = %q,%v want %q,%v", c.a, c.b, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+// Task 2.8: the chunkers stop one chunk past the limit and say so, also in
+// the middle of a section or page cut into windows; at the limit they return
+// exactly what the unlimited functions return.
+func TestChunkLimit(t *testing.T) {
+	s := small()
+	src := longMarkdown()
+	secs := extract.ParseMarkdown(src)
+	all := Markdown(src, secs, s)
+	pages := []string{strings.Repeat("page one words ", 60), "tiny", strings.Repeat("page three ", 80)}
+	allPDF, emptyPDF := PDF(pages, s)
+	if len(all) < 4 || len(allPDF) < 4 {
+		t.Fatalf("fixtures too small: %d and %d chunks", len(all), len(allPDF))
+	}
+	for _, max := range []int{-1, 0, 1, len(all) - 1, len(all), len(all) + 5} {
+		got, more := MarkdownLimit(src, secs, s, max)
+		if wantMore := max >= 0 && len(all) > max; more != wantMore {
+			t.Fatalf("markdown max %d: more = %v", max, more)
+		} else if more && got != nil {
+			t.Fatalf("markdown max %d: stopped early but returned %d chunks", max, len(got))
+		} else if !more && !reflect.DeepEqual(got, all) {
+			t.Fatalf("markdown max %d: chunks differ from Markdown", max)
+		}
+	}
+	for _, max := range []int{-1, 0, 1, len(allPDF) - 1, len(allPDF), len(allPDF) + 5} {
+		got, empty, more := PDFLimit(pages, s, max)
+		if wantMore := max >= 0 && len(allPDF) > max; more != wantMore {
+			t.Fatalf("pdf max %d: more = %v", max, more)
+		} else if more && (got != nil || empty != nil) {
+			t.Fatalf("pdf max %d: stopped early but returned results", max)
+		} else if !more && (!reflect.DeepEqual(got, allPDF) || !reflect.DeepEqual(empty, emptyPDF)) {
+			t.Fatalf("pdf max %d: results differ from PDF", max)
+		}
+	}
+	// One section cut into many windows stops cutting at the limit.
+	if ws := windows(strings.Repeat("x", 10000), 300, 50, 3); len(ws) != 3 {
+		t.Fatalf("%d windows, want 3", len(ws))
 	}
 }

@@ -231,8 +231,12 @@ IDXR_E2E=1 go test ./cmd/idxr
 ```
 
 builds the binary and drives it with a scripted key sequence in a `tmux`
-session on a private socket. The first run records the screens under
-`cmd/idxr/testdata/`; later runs compare against them.
+session on a private socket. The screens are recorded under
+`cmd/idxr/testdata/`, and each run compares against them; add `-update` to
+record them again after an intended change. If `tmux` reports
+`File name too long`, the temporary directory path is too long for a socket;
+point `tmux` at a short one, for example
+`TMUX_TMPDIR=$XDG_RUNTIME_DIR IDXR_E2E=1 go test ./cmd/idxr`.
 
 To check rendering at the current terminal width without starting the chat:
 
@@ -240,4 +244,5 @@ To check rendering at the current terminal width without starting the chat:
 ./idxr --render-check
 ```
 
-The behavior is specified in `openspec/changes/local-notes-chat/`.
+The behavior is specified in `openspec/specs/`; the change that introduced it,
+with its design and tasks, is in `openspec/changes/archive/2026-12-02-local-notes-chat/`.

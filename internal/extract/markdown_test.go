@@ -174,3 +174,29 @@ func TestHeadingAndLanguageAreBounded(t *testing.T) {
 		}
 	}
 }
+
+// Task 2.8: the parser stops at the first heading past the limit and says
+// so; at the limit it returns exactly what ParseMarkdown returns. Setext
+// headings and headings inside a fence count the same way as in parsing.
+func TestParseMarkdownLimit(t *testing.T) {
+	src := "intro\n# a\ntext\nB\n---\n```\n# not a heading\n```\n## c\n"
+	all := ParseMarkdown(src)
+	for _, c := range []struct {
+		max  int
+		more bool
+	}{{-1, false}, {3, false}, {10, false}, {2, true}, {0, true}} {
+		got, more := ParseMarkdownLimit(src, c.max)
+		if more != c.more {
+			t.Fatalf("max %d: more = %v", c.max, more)
+		}
+		if more && got != nil {
+			t.Fatalf("max %d: stopped early but returned %d sections", c.max, len(got))
+		}
+		if !more && !reflect.DeepEqual(got, all) {
+			t.Fatalf("max %d: %+v, want %+v", c.max, got, all)
+		}
+	}
+	if _, more := ParseMarkdownLimit("no headings at all\n", 0); more {
+		t.Fatal("a file with no heading stopped early")
+	}
+}

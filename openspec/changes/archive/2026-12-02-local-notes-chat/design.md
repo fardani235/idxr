@@ -260,10 +260,38 @@ and is recorded here so it can be revisited.
 - **The 50,000-chunk limit is enforced while the file is chunked, not after.**
   The parser stops one heading past the limit and the chunker stops one chunk
   past it, and each reports that it stopped early, so the file is refused with
-  the same reason. Memory for one file then follows the limit and not the file
-  size. Checking the count after the whole chunk list exists does not bound
+  the same reason. The sections and chunks built for one file follow the limit.
+  Two tables still follow the file size, eight bytes per line and eight bytes
+  per character of the section being cut, and both stay inside the 16 MiB size
+  limit. Checking the count after the whole chunk list exists does not bound
   memory: a 16 MiB file of minimal headings holds about 8.4 million sections,
-  which reaches roughly 4 GB at the rate measured on a 4 MiB file.
+  which reaches roughly 4 GB at the rate measured on a 4 MiB file (968 MB).
+  - Measured with the test's crafted file (2 MiB of `#` lines plus 40
+    letters, about a million headings), as total allocation for the run: 1257
+    MiB when every chunk was built first, 17 MiB now. The same file at 16 MiB
+    now allocates 75 MiB, almost all of it reading the file itself, which is
+    bounded by the 16 MiB size limit. The test fails above 32 MiB.
+  - The parser can stop at headings because every heading opens a section
+    that holds at least the heading line, and such a section always gives a
+    chunk. More headings than the limit therefore always means more chunks
+    than the limit, and stopping there refuses no file that would have fit.
+  - The chunker's limit also bounds the size windows inside one section or
+    page, so a small chunk size set in the configuration file cannot make one
+    long section produce millions of windows. The limit applies to PDF pages
+    the same way.
+  - A function that stops early returns no partial result, only the report,
+    so a caller cannot index a truncated file by mistake. `ParseMarkdown`,
+    `chunk.Markdown` and `chunk.PDF` keep their signatures and run without a
+    limit; the indexer calls the `...Limit` forms.
+  - The reason keeps "more than the limit of 50000" but now reads "splits
+    into at least 50001 passages, more than the limit of 50000". The full count
+    is no longer known, because nothing past the limit is computed, and
+    stating the old exact count would mean computing it.
+  - Not changed: per-line offsets and the window offset table still grow with
+    the file, not the chunk count: eight bytes per line of the file, and
+    eight bytes per character of the one section being cut. They are bounded
+    by the 16 MiB size limit, are not amplified by headings, and changing them
+    was outside this fix.
 - **Heading titles are cut at 200 characters, heading paths at 500, language
   labels at 40.** They are copied into every chunk of their section; without
   a limit one very long heading line multiplied the index several hundred
@@ -375,6 +403,29 @@ and is recorded here so it can be revisited.
   program loop with terminal key bytes on a pipe, in-process. `cmd/idxr`
   builds the binary and drives it in a `tmux` session; those are opt-in
   (`IDXR_E2E=1`) because they start a detached terminal session.
+- **The first real run of the `tmux` tests found three faults in the tests,
+  none in the program**, fixed in the tests only:
+  - The release test asked an unrelated question after a related one and
+    expected nothing to be found. The spec searches a question together with
+    the previous one, so the bread note was correctly found again. The
+    unrelated question is now asked first.
+  - The script sent keys 40 ms apart, but the terminal input decoder waits
+    50 ms after a lone escape byte before deciding it is the Escape key, so
+    Escape followed by `ctrl+c` was read as one alt+ctrl+c key and the
+    program did not quit. The script now waits 150 ms after Escape, as a
+    person's keystrokes would.
+  - Two checks looked for a sentence on one screen line where the program
+    wraps it. They now compare the screen with its line breaks removed.
+- **The README's three interactive starts are checked by an opt-in test**
+  (`TestEndToEndReadmeStarts`): `idxr ~/notes`, then `idxr`, then
+  `idxr --setup`, in one terminal with the same configuration and index. They
+  run in a temporary home, not the real one, so the check reads, writes, and
+  indexes nothing of the user's.
+- **`tmux` needs a short socket directory.** It puts its socket under
+  `TMUX_TMPDIR`, else `TMPDIR`, and a Unix socket path is limited to 108
+  bytes. With a long `TMPDIR` the tests cannot start a session; setting
+  `TMUX_TMPDIR` to a short directory (`$XDG_RUNTIME_DIR` was used) fixes it.
+  The README says so.
 
 ## Risks / Trade-offs
 

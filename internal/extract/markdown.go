@@ -67,6 +67,17 @@ type heading struct {
 // are contiguous and cover src exactly. Headings inside fenced code blocks and
 // inside a leading front matter block are text, not headings.
 func ParseMarkdown(src string) []Section {
+	sections, _ := ParseMarkdownLimit(src, -1)
+	return sections
+}
+
+// ParseMarkdownLimit is ParseMarkdown with a bound on the number of headings.
+// It stops reading at the first heading past maxHeadings and reports that it
+// stopped early with more set; the sections are then incomplete and must not
+// be indexed. Every heading starts a section that holds at least the heading
+// line, so more headings than a chunk limit means more chunks than that limit
+// too. A negative maxHeadings means no limit.
+func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more bool) {
 	var (
 		heads      []heading
 		blocks     []CodeBlock
@@ -118,6 +129,9 @@ func ParseMarkdown(src string) []Section {
 			}
 			if level, title, ok := atxHeading(rest); ok {
 				heads = append(heads, heading{offset: pos, level: level, title: title})
+				if overLimit(heads, maxHeadings) {
+					return nil, true
+				}
 				prevStart = -1
 				pos = next
 				continue
@@ -125,6 +139,9 @@ func ParseMarkdown(src string) []Section {
 			if prevStart >= 0 {
 				if level, ok := setextUnderline(rest); ok {
 					heads = append(heads, heading{offset: prevStart, level: level, title: clip(strings.TrimSpace(prevText), MaxHeadingChars)})
+					if overLimit(heads, maxHeadings) {
+						return nil, true
+					}
 					prevStart = -1
 					pos = next
 					continue
@@ -143,7 +160,6 @@ func ParseMarkdown(src string) []Section {
 		blocks = append(blocks, CodeBlock{Lang: blockLang, Start: blockStart, End: len(src)})
 	}
 
-	var sections []Section
 	var stack []heading
 	// Sections and blocks are both in file order, and a block never spans a
 	// heading, so one cursor hands each block to its section in a single pass.
@@ -171,7 +187,7 @@ func ParseMarkdown(src string) []Section {
 	}
 	if len(heads) == 0 {
 		add(0, len(src), nil)
-		return sections
+		return sections, false
 	}
 	add(0, heads[0].offset, nil)
 	for i := range heads {
@@ -181,7 +197,11 @@ func ParseMarkdown(src string) []Section {
 		}
 		add(heads[i].offset, end, &heads[i])
 	}
-	return sections
+	return sections, false
+}
+
+func overLimit(heads []heading, max int) bool {
+	return max >= 0 && len(heads) > max
 }
 
 // cutLine returns the line starting at pos without its newline, and the

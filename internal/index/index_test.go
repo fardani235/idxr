@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -718,5 +719,49 @@ func TestOneFileCannotBloatTheIndex(t *testing.T) {
 	t.Logf("source %d bytes, index %d bytes (x%.1f), %d chunks", source, info.Size(), float64(info.Size())/float64(source), sum.Chunks)
 	if info.Size() > 6*source {
 		t.Fatalf("a %d byte file produced a %d byte index", source, info.Size())
+	}
+}
+
+// chunkLimitAllocBound is the most a run over the crafted file below may
+// allocate in total. It is fixed, not a multiple of the file size: the file
+// is refused once the parser has seen one heading more than the chunk limit.
+// Measured: 17 MiB. Building every chunk first, as the indexer once did,
+// allocated 1257 MiB for this 2 MiB file.
+const chunkLimitAllocBound = 32 << 20
+
+// A file of minimal headings is refused while it is read. The parser stops
+// one heading past the limit, so what the run allocates follows the limit and
+// not the number of headings in the file.
+func TestChunkLimitIsEnforcedWhileReading(t *testing.T) {
+	const size = 2 << 20
+	// 40 letters, so the file passes the no-text check and reaches the parser.
+	src := strings.Repeat("abcd", 10) + "\n"
+	src += strings.Repeat("#\n", (size-len(src))/2)
+	src += strings.Repeat("\n", size-len(src))
+	if len(src) != size || strings.Count(src, "#\n") <= 20*MaxChunksPerFile {
+		t.Fatalf("fixture is %d bytes with %d headings", len(src), strings.Count(src, "#\n"))
+	}
+	dir := t.TempDir()
+	write(t, dir, "headings.md", src)
+	write(t, dir, "good.md", note(1))
+	ix := newIndexer(t, dir)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	sum := mustRun(t, ix)
+	runtime.ReadMemStats(&after)
+
+	p, ok := problemMap(sum)["headings.md"]
+	if !ok || p.Status != StatusTooLarge || !strings.Contains(p.Reason, "more than the limit of 50000") {
+		t.Fatalf("headings.md: %+v", p)
+	}
+	if _, bad := problemMap(sum)["good.md"]; bad || sum.Files != 1 {
+		t.Fatalf("the other file was not indexed: %+v", sum)
+	}
+	alloc := after.TotalAlloc - before.TotalAlloc
+	t.Logf("run allocated %.1f MiB for a %d MiB file", float64(alloc)/(1<<20), size>>20)
+	if alloc > chunkLimitAllocBound {
+		t.Fatalf("run allocated %d bytes, the bound is %d", alloc, chunkLimitAllocBound)
 	}
 }
