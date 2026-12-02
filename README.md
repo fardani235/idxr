@@ -41,11 +41,20 @@ server, no daemon, no database service, and no upload.
 
 ## Build
 
+With `make`:
+
+```sh
+make build
+```
+
+or directly:
+
 ```sh
 CGO_ENABLED=0 go build -o idxr ./cmd/idxr
 ```
 
 The result is one statically linked binary with no runtime to install.
+`make release` writes a stripped binary named for the version into `dist/`.
 
 ```sh
 ./idxr --version
@@ -369,8 +378,15 @@ go test ./...
 runs the unit tests, the scripted interface tests, and the program-level
 end-to-end tests. It also builds the binary and runs `idxr index` and
 `idxr ask` as processes without a terminal, including interruption by a
-signal; `go test -short ./...` skips those. Two groups of tests are opt-in
-because of what they need:
+signal; `go test -short ./...` skips those.
+
+The `Makefile` names the same commands: `make test`, `make test-short`,
+`make test-race`, `make e2e`, `make live`, and `make check` for the local
+gate (formatting, vet, the full suite, and strict specification validation).
+`make fuzz` runs one fuzz target, and `make release` builds the stripped
+binary. Run `make help` for the full list.
+
+Two groups of tests are opt-in because of what they need:
 
 ```sh
 IDXR_LIVE_OLLAMA=1 go test ./internal/llm ./internal/search
@@ -399,4 +415,4 @@ To check rendering at the current terminal width without starting the chat:
 The behavior is specified in `openspec/specs/`; the change that introduced it,
 with its design and tasks, is in `openspec/changes/archive/2026-12-02-local-notes-chat/`.
 The non-interactive commands are specified in
-`openspec/changes/headless-commands/`.
+`openspec/changes/archive/2026-12-03-headless-commands/`.
