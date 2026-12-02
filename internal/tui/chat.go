@@ -2,12 +2,12 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
+	"idxr/internal/ask"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
@@ -154,9 +154,8 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 // that searches and calls the model.
 type streamEvent struct {
 	retrieved *search.Result
-	err       error
 	token     string
-	done      bool
+	outcome   *ask.Outcome
 }
 
 type streamMsg struct {
@@ -192,19 +191,9 @@ func waitStream(ch chan streamEvent, gen int) tea.Cmd {
 	}
 }
 
-// sources numbers the retrieved chunks for the prompt. Citation n in the
-// answer is hits[n-1], and nothing else is shown to the model.
-func sources(hits []search.Hit) []llm.Source {
-	out := make([]llm.Source, len(hits))
-	for i, h := range hits {
-		out[i] = llm.Source{Number: i + 1, Path: h.Path, Locator: strings.ReplaceAll(locator(h), "–", "-"),
-			Heading: h.HeadingPath, Text: h.Text}
-	}
-	return out
-}
-
-// ask starts answering a question: retrieval first, then generation over
-// only the retrieved chunks, streamed back as events.
+// ask starts answering a question. The pipeline itself is the ask package;
+// this builds its request from the transcript, runs it in a goroutine, and
+// forwards its events and its outcome into the stream channel.
 func (a *App) ask(question string) tea.Cmd {
 	if a.engine == nil {
 		return nil
@@ -236,7 +225,8 @@ func (a *App) ask(question string) tea.Cmd {
 	a.cancelAsk = cancel
 	ch := make(chan streamEvent, 64)
 	a.stream = ch
-	engine, chat := a.engine, a.be.chat
+	svc := ask.New(a.engine, a.be.chat)
+	req := ask.Request{Question: question, Previous: previous, History: history}
 
 	go func() {
 		defer close(ch)
@@ -246,15 +236,15 @@ func (a *App) ask(question string) tea.Cmd {
 			case <-ctx.Done():
 			}
 		}
-		res, err := engine.Search(ctx, llm.RetrievalQuery(question, previous))
-		send(streamEvent{retrieved: &res, err: err})
-		if err != nil || len(res.Hits) == 0 || chat == nil {
-			return
-		}
-		err = chat.Stream(ctx, llm.BuildMessages(history, sources(res.Hits), question), func(tok string) {
-			send(streamEvent{token: tok})
+		out := svc.Answer(ctx, req, func(ev ask.Event) {
+			switch ev.Kind {
+			case ask.Retrieved:
+				send(streamEvent{retrieved: &ev.Result})
+			case ask.Token:
+				send(streamEvent{token: ev.Token})
+			}
 		})
-		send(streamEvent{done: true, err: err})
+		send(streamEvent{outcome: &out})
 	}()
 	return waitStream(ch, gen)
 }
@@ -267,9 +257,9 @@ func (a *App) onStream(msg streamMsg) tea.Cmd {
 	for _, ev := range msg.events {
 		switch {
 		case ev.retrieved != nil:
-			a.onRetrieved(ex, *ev.retrieved, ev.err)
-		case ev.done:
-			a.finish(ex, ev.err)
+			a.onRetrieved(ex, *ev.retrieved)
+		case ev.outcome != nil:
+			a.conclude(ex, *ev.outcome)
 		default:
 			ex.raw += ev.token
 			ex.touch()
@@ -289,29 +279,17 @@ func allCitations(n int) []int {
 	return out
 }
 
-func (a *App) onRetrieved(ex *exchange, res search.Result, err error) {
+// onRetrieved records the search result. When a model is about to answer,
+// the exchange shows as streaming; every other case is settled by the outcome
+// that follows.
+func (a *App) onRetrieved(ex *exchange, res search.Result) {
 	ex.touch()
-	if err != nil {
-		ex.body = bodyNothing
-		ex.notes = append(ex.notes, note{noteWarn, "The search failed: " + safetext.Line(err.Error())})
-		a.settle(ex)
-		return
-	}
 	a.mode = res.Mode
 	if res.Notice != "" {
 		ex.notes = append(ex.notes, note{noteWarn, res.Notice})
 	}
 	ex.hits = res.Hits
-	switch {
-	case len(res.Hits) == 0:
-		// Nothing reached the relevance floor: say so, cite nothing, and do
-		// not call the model.
-		ex.body = bodyNothing
-		a.settle(ex)
-	case a.be.chat == nil:
-		a.showPassages(ex, "No chat model is configured. Showing search results instead of a written answer.", noteInfo)
-		a.settle(ex)
-	default:
+	if len(res.Hits) > 0 && a.be.chat != nil {
 		ex.state = stStreaming
 		ex.model, ex.origin = a.be.chat.Model(), a.be.chat.Origin()
 	}
@@ -325,40 +303,53 @@ func (a *App) showPassages(ex *exchange, why string, level noteLevel) {
 	ex.notes = append(ex.notes, note{level, why})
 }
 
-// finish ends generation: the answer's citation markers are checked against
-// the chunks that were in the prompt, and the plain streamed text is
-// replaced by the rendered answer.
-func (a *App) finish(ex *exchange, err error) {
+// conclude ends a question: it maps the pipeline's outcome to the body and
+// the notes of the exchange. For an answer, the plain streamed text is
+// replaced by the rendered answer, whose citation markers were checked
+// against the chunks that were in the prompt.
+func (a *App) conclude(ex *exchange, out ask.Outcome) {
 	ex.touch()
-	stopped := errors.Is(err, context.Canceled)
-	if err != nil && !stopped && strings.TrimSpace(ex.raw) == "" {
-		a.showPassages(ex, "The chat model failed ("+safetext.Truncate(safetext.Line(err.Error()), 160)+"). Showing search results instead.", noteWarn)
-		a.settle(ex)
-		return
-	}
-	if err == nil && strings.TrimSpace(ex.raw) == "" {
+	switch out.Kind {
+	case ask.SearchFailed:
+		ex.body = bodyNothing
+		ex.notes = append(ex.notes, note{noteWarn, "The search failed: " + safetext.Line(cause(out.Err))})
+	case ask.NoPassages:
+		// Nothing reached the relevance floor: say so and cite nothing.
+		ex.body = bodyNothing
+	case ask.NoModel:
+		a.showPassages(ex, "No chat model is configured. Showing search results instead of a written answer.", noteInfo)
+	case ask.ModelFailed:
+		a.showPassages(ex, "The chat model failed ("+safetext.Truncate(safetext.Line(cause(out.Err)), 160)+"). Showing search results instead.", noteWarn)
+	case ask.ModelEmpty:
 		a.showPassages(ex, "The chat model returned no text. Showing search results instead.", noteWarn)
-		a.settle(ex)
-		return
-	}
-	c := llm.ProcessCitations(ex.raw, len(ex.hits))
-	ex.body, ex.text, ex.cited = bodyProse, c.Text, c.Cited
-	switch {
-	case stopped:
-		ex.notes = append(ex.notes, note{noteWarn, "Stopped. The text above is partial."})
-	case errors.Is(err, llm.ErrAnswerTooLong):
-		ex.notes = append(ex.notes, note{noteWarn, "The answer was cut off because it passed the size limit."})
-	case err != nil:
-		ex.notes = append(ex.notes, note{noteWarn, "The answer stopped early: " + safetext.Truncate(safetext.Line(err.Error()), 160)})
-	}
-	if c.Unsupported {
-		ex.notes = append(ex.notes, note{noteWarn, "Unsupported reference: the model cited a source that was not among the passages it was given. That marker was removed."})
-	}
-	if len(ex.cited) == 0 && len(ex.hits) > 0 {
-		ex.cited = allCitations(len(ex.hits))
-		ex.notes = append(ex.notes, note{noteInfo, "This answer cites no source. The passages the model was given are listed below."})
+	case ask.Answered:
+		c := out.Citations
+		ex.body, ex.text, ex.cited = bodyProse, c.Text, c.Cited
+		switch {
+		case out.Stopped:
+			ex.notes = append(ex.notes, note{noteWarn, "Stopped. The text above is partial."})
+		case out.TooLong:
+			ex.notes = append(ex.notes, note{noteWarn, "The answer was cut off because it passed the size limit."})
+		case out.Err != nil:
+			ex.notes = append(ex.notes, note{noteWarn, "The answer stopped early: " + safetext.Truncate(safetext.Line(out.Err.Error()), 160)})
+		}
+		if c.Unsupported {
+			ex.notes = append(ex.notes, note{noteWarn, "Unsupported reference: the model cited a source that was not among the passages it was given. That marker was removed."})
+		}
+		if len(ex.cited) == 0 && len(ex.hits) > 0 {
+			ex.cited = allCitations(len(ex.hits))
+			ex.notes = append(ex.notes, note{noteInfo, "This answer cites no source. The passages the model was given are listed below."})
+		}
 	}
 	a.settle(ex)
+}
+
+// cause is the message of err, and empty for a nil error.
+func cause(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // settle marks the exchange finished and selects it.
@@ -387,7 +378,7 @@ func (a *App) stop() {
 	ex := a.current
 	a.cancelAsk()
 	a.gen++ // events still in flight belong to a stopped question
-	a.finish(ex, context.Canceled)
+	a.conclude(ex, ask.Interrupted(ex.raw, len(ex.hits)))
 	a.focus = focusInput
 	a.input.Focus()
 }

@@ -89,16 +89,10 @@ func (ex *exchange) source() string {
 	}
 }
 
-// locator names where a chunk sits in its file: lines for Markdown, a page
-// for PDF. No line numbers are invented for a PDF.
+// locator is the chunk's place in its file as the screen shows it: the
+// index's locator, with an en dash in a line range.
 func locator(h search.Hit) string {
-	if h.Page > 0 {
-		return fmt.Sprintf("page %d", h.Page)
-	}
-	if h.FirstLine == h.LastLine {
-		return fmt.Sprintf("line %d", h.FirstLine)
-	}
-	return fmt.Sprintf("lines %d–%d", h.FirstLine, h.LastLine)
+	return strings.Replace(h.Locator(), "-", "–", 1)
 }
 
 // lines renders the exchange at width w. selected says this is the selected

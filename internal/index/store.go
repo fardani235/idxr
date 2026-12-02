@@ -339,6 +339,20 @@ type Hit struct {
 	Pages       int
 }
 
+// Locator names where the chunk sits in its file: "line 14" or "lines 14-38"
+// for Markdown, "page 12" for PDF. No line numbers are invented for a PDF.
+// The range is written with a plain hyphen; a caller that wants another dash
+// on screen replaces it for display.
+func (h Hit) Locator() string {
+	if h.Page > 0 {
+		return fmt.Sprintf("page %d", h.Page)
+	}
+	if h.FirstLine == h.LastLine {
+		return fmt.Sprintf("line %d", h.FirstLine)
+	}
+	return fmt.Sprintf("lines %d-%d", h.FirstLine, h.LastLine)
+}
+
 const hitColumns = `c.id, c.path, f.kind, c.text, c.heading_path, c.code_langs,
 	c.first_line, c.last_line, c.page, c.char_start, c.char_end, f.content_hash, f.pages`
 

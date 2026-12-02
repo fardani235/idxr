@@ -124,6 +124,55 @@ callback. After cancellation no token is emitted and the stream returns the
 context error. The terminal keeps owning the cancel function and the "partial
 text stays" rule.
 
+### Decisions made during implementation
+
+These were settled while applying the change, where the design left a choice
+open or the code showed a case the design did not name.
+
+- **No `Retrieved` event after a failed search.** The design says the service
+  emits exactly one `Retrieved` event. It does, once the search has succeeded.
+  A failed search has no result to announce, and the terminal must not take
+  the search mode from one, as it does not today. The failure is the
+  `SearchFailed` outcome alone.
+- **`ask.Interrupted(text, n)` for the terminal's stop.** The terminal settles
+  a stopped question at once from the text it already shows and drops the
+  service's own outcome by generation, as before. So that the "stopped" case
+  is still decided in one place, the terminal asks the service package for
+  that outcome instead of building it. `Answer` uses the same function.
+- **`Err` is nil when `Stopped` or `TooLong` is set.** The flag is the cause.
+  `Err` is set for `SearchFailed`, `ModelFailed`, and an answer that ended
+  early for any other reason.
+- **Stopped means cancelled, not timed out.** Only `context.Canceled` gives
+  `Stopped`, which is today's rule. A deadline that ends the context is the
+  failure of the phase it interrupts. The terminal sets no deadline, so
+  nothing changes there; a network timeout must not read as a stop.
+- **A clean stream end after a cancellation is still `Stopped`.** Tokens that
+  arrive after the cancellation are dropped, so the text may be partial even
+  when the chat reports no error. The terminal never sees this outcome,
+  because it has already dropped the question.
+- **The answer size limit is enforced in the service as well.** Both backends
+  stop at `llm.MaxAnswerBytes`. The service is written against the `Chat`
+  interface, so it applies the same rule to the text it accumulates: a token
+  that would pass the limit is dropped, the stream is cancelled, and the
+  outcome is `TooLong`. With the real backends the check never fires.
+- **`New` instead of an exported struct literal.** The searcher and the chat
+  are unexported fields. A nil chat means no model; a nil searcher is a
+  `SearchFailed` outcome, not a panic.
+- **The terminal settles on the outcome, not on the `Retrieved` event.** For
+  no passage and no model, the exchange used to settle in the same step that
+  received the search result. It now settles on the outcome, which the service
+  returns immediately after. Pressing `esc` between the two gives "Stopped",
+  which is what pressing it a moment earlier, during the search, already gave.
+  The terminal still switches to the streaming state on `Retrieved` when a
+  model will answer; that is display state, and the decision to call the model
+  is the service's.
+- **`ask` does not import `index`.** The locator is reached through the hit
+  embedded in `search.Hit`, so the package imports only `llm` and `search`.
+- **New tests in `internal/tui`.** No existing test or recorded screen was
+  edited. `outcome_test.go` was added because three note sentences (search
+  failed, size limit, stopped early) were reached by no existing terminal
+  test; it pins the wording for every row of the outcome table.
+
 ## Risks / Trade-offs
 
 - A subtle change in an edge case: the outcome table is tested one case at a
