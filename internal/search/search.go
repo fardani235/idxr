@@ -1,0 +1,260 @@
+package search
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+
+	"idxr/internal/index"
+	"idxr/internal/safetext"
+	"idxr/internal/vec"
+)
+
+// Mode is the search mode that produced a result.
+type Mode string
+
+const (
+	ModeKeyword Mode = "keyword"
+	ModeHybrid  Mode = "hybrid"
+)
+
+// Options tune retrieval.
+type Options struct {
+	// TopK bounds the chunks returned for one question, and so the chunks
+	// placed in the prompt.
+	TopK int
+	// Candidates is how many results each ranking contributes to the merge.
+	Candidates int
+	// MinCosine is the relevance floor for meaning-based results. A chunk
+	// below it is not returned even when it is the closest one.
+	MinCosine float32
+	// RRFK is the reciprocal rank fusion constant.
+	RRFK int
+}
+
+// DefaultOptions returns the starting values. The keyword floor is a match on
+// at least one question word that is not a stop word.
+func DefaultOptions() Options {
+	return Options{TopK: 6, Candidates: 20, MinCosine: 0.5, RRFK: 60}
+}
+
+// Hit is a retrieved chunk and how it was found.
+type Hit struct {
+	index.Hit
+	InKeyword bool
+	InVector  bool
+	Score     float64
+}
+
+// Result is the outcome of one search. Hits is empty when nothing reached the
+// relevance floor.
+type Result struct {
+	Hits []Hit
+	// Mode is the mode that actually ran, which is keyword when
+	// meaning-based search was unavailable.
+	Mode Mode
+	// Notice explains a degraded search. It is set at most once per cause.
+	Notice string
+}
+
+// Engine searches one index. It is safe for use by one question at a time.
+type Engine struct {
+	Store *index.Store
+	// Embedder is nil for keyword-only search.
+	Embedder index.Embedder
+	Options  Options
+
+	mu       sync.Mutex
+	vectors  *vec.Set
+	disabled bool            // meaning-based search is off for this run
+	noticed  map[string]bool // causes already reported
+}
+
+// Invalidate drops cached vectors and re-enables meaning-based search. Call
+// it after the index was rebuilt.
+func (e *Engine) Invalidate() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.vectors, e.disabled, e.noticed = nil, false, nil
+}
+
+// VectorState reports whether meaning-based search can run against the
+// index, and if not, a sentence saying why. It names the recorded model when
+// the configured one differs.
+func VectorState(store *index.Store, e index.Embedder) (usable bool, why string, err error) {
+	if e == nil {
+		return false, "", nil
+	}
+	st, err := store.Embedding()
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case st.Model == "" || st.Vectors == 0:
+		return false, "Meaning-based search is unavailable: the index holds no embeddings yet. Re-index to compute them.", nil
+	case st.Model != e.Model() || st.Backend != e.Backend():
+		return false, fmt.Sprintf("Meaning-based search is unavailable: the index was embedded with %s (%s) and the configured model is %s (%s). Re-index to re-embed.",
+			safetext.Line(st.Model), safetext.Line(st.Backend), safetext.Line(e.Model()), safetext.Line(e.Backend())), nil
+	case st.Vectors < st.Chunks:
+		return true, fmt.Sprintf("Meaning-based search covers %d of %d chunks. Re-index to embed the rest.", st.Vectors, st.Chunks), nil
+	}
+	return true, "", nil
+}
+
+// Search retrieves the chunks for a question.
+func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
+	opts := e.Options
+	if opts.TopK <= 0 {
+		opts = DefaultOptions()
+	}
+	res := Result{Mode: ModeKeyword}
+
+	var keyword []index.Hit
+	if match, ok := BuildMatch(question); ok {
+		var err error
+		if keyword, err = e.Store.SearchKeyword(ctx, match, opts.Candidates); err != nil {
+			return res, err
+		}
+	}
+
+	var scored []vec.Scored
+	if e.Embedder != nil && !e.isDisabled() {
+		var (
+			notice string
+			ran    bool
+			err    error
+		)
+		scored, notice, ran, err = e.vectorSearch(ctx, question, opts)
+		if err != nil {
+			return res, err
+		}
+		if ran {
+			res.Mode = ModeHybrid
+		}
+		if notice != "" {
+			res.Notice = e.once(notice)
+		}
+	}
+
+	ids := make([]int64, len(scored))
+	for i, s := range scored {
+		ids[i] = s.ID
+	}
+	vector, err := e.Store.HitsByID(ctx, ids)
+	if err != nil {
+		return res, err
+	}
+	res.Hits = Fuse(keyword, vector, opts.RRFK)
+	if len(res.Hits) > opts.TopK {
+		res.Hits = res.Hits[:opts.TopK]
+	}
+	return res, nil
+}
+
+func (e *Engine) isDisabled() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.disabled
+}
+
+// once returns notice the first time it is seen and "" afterwards.
+func (e *Engine) once(notice string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.noticed[notice] {
+		return ""
+	}
+	if e.noticed == nil {
+		e.noticed = map[string]bool{}
+	}
+	e.noticed[notice] = true
+	return notice
+}
+
+// vectorSearch returns the meaning-based ranking. ran is false when it could
+// not run, and notice then says why. A backend failure turns meaning-based
+// search off for the rest of the run, so the failure is reported once and
+// later questions do not wait on a dead backend.
+func (e *Engine) vectorSearch(ctx context.Context, question string, opts Options) (scored []vec.Scored, notice string, ran bool, err error) {
+	usable, why, err := VectorState(e.Store, e.Embedder)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if !usable {
+		return nil, why, false, nil
+	}
+	set, err := e.loadVectors(ctx)
+	if err != nil {
+		return nil, "", false, err
+	}
+	vectors, err := e.Embedder.Embed(ctx, []string{question})
+	if err == nil && (len(vectors) != 1 || vec.Validate(vectors[0], set.Dims) != nil) {
+		err = fmt.Errorf("the backend returned an unusable embedding")
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", false, ctx.Err()
+		}
+		e.mu.Lock()
+		e.disabled = true
+		e.mu.Unlock()
+		return nil, fmt.Sprintf("Embedding backend %s failed (%s). Using keyword search for the rest of this run.",
+			safetext.Line(e.Embedder.Address()), safetext.Truncate(safetext.Line(err.Error()), 160)), false, nil
+	}
+	scored, err = set.TopK(ctx, vectors[0], opts.Candidates, opts.MinCosine)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return scored, why, true, nil
+}
+
+func (e *Engine) loadVectors(ctx context.Context) (*vec.Set, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.vectors != nil {
+		return e.vectors, nil
+	}
+	set, err := e.Store.Vectors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.vectors = set
+	return set, nil
+}
+
+// Fuse merges two rankings with reciprocal rank fusion: each list adds
+// 1/(k+rank) to a chunk's score. Ranks need no calibration between BM25 and
+// cosine. A chunk in both lists outranks a chunk at the same rank in one.
+func Fuse(keyword, vector []index.Hit, k int) []Hit {
+	if k <= 0 {
+		k = 60
+	}
+	byID := map[int64]*Hit{}
+	var order []int64
+	get := func(h index.Hit) *Hit {
+		if m, ok := byID[h.ChunkID]; ok {
+			return m
+		}
+		m := &Hit{Hit: h}
+		byID[h.ChunkID] = m
+		order = append(order, h.ChunkID)
+		return m
+	}
+	for rank, h := range keyword {
+		m := get(h)
+		m.InKeyword = true
+		m.Score += 1 / float64(k+rank+1)
+	}
+	for rank, h := range vector {
+		m := get(h)
+		m.InVector = true
+		m.Score += 1 / float64(k+rank+1)
+	}
+	out := make([]Hit, 0, len(order))
+	for _, id := range order {
+		out = append(out, *byID[id])
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	return out
+}

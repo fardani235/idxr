@@ -1,0 +1,167 @@
+=== first run: setup with a local service ===
+idxr · first-run setup
+
+▸ Folder to index
+    ~/notes
+    Markdown and PDF files in it are indexed into a local cache. Nothing in the
+    folder is created, changed, or deleted.
+
+  Chat backend
+    (•) None                      always available · ranked passages
+    ( ) Local model (Ollama)      available · qwen2.5-coder:3b answers
+    ( ) API key                   needs an API key · remote model answers
+        A question is answered with the best-matching passages and their citations. No model writes
+        prose.
+
+  Search mode
+    (•) Keyword                   always available · exact words
+    ( ) Keyword + meaning, local  available · nomic-embed-text
+    ( ) Keyword + meaning, remote needs an API key · remote embeddings
+        Finds passages that share words with the question. Needs no model and no network.
+
+  [ Start indexing ]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑/↓ move · ←/→ choose · enter next/confirm · ctrl+r check again · ctrl+c quit
+
+=== after indexing and embedding ===
+  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
+  Embedded 12 passages with nomic-embed-text.
+  2 files could not be fully indexed:
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+> Ask about your notes
+ enter ask · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ ~/notes · 4 files · 12 passages · keyword + meaning                       qwen2.5-coder:3b (local)
+
+=== answer: merged results, rendered, citations processed ===
+  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
+  Embedded 12 passages with nomic-embed-text.
+  2 files could not be fully indexed:
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+
+▌ zeppelin and how much money do we charge
+
+  The benchmark finished in nine milliseconds [1]. Accounts pay a floor of twenty dollars [2]. This
+  claim has no source.
+
+  floor := 20 // dollars a month
+  ! Unsupported reference: the model cited a source that was not among the passages it was given.
+    That marker was removed.
+
+  Sources
+    [1] paper.pdf  page 3
+    [2] pricing.md  lines 5–10
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+> Ask about your notes
+ tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ ~/notes · 4 files · 12 passages · keyword + meaning                       qwen2.5-coder:3b (local)
+
+=== source view of citation 2 ===
+ pricing.md · lines 5–10 · citation [2]
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   3 │ Notes from the third quarter pricing review.
+   4 │
+▌  5 │ ## Decision
+▌  6 │
+▌  7 │ We decided on usage tiers with a floor. Every account pays a minimum of
+▌  8 │ twenty dollars a month, and usage above the included volume is billed per
+▌  9 │ thousand requests.
+▌ 10 │
+  11 │ ## Floor
+  12 │
+  13 │ The floor exists because small accounts cost more to support than they pay.
+  14 │ Finance modelled three floors and the twenty dollar floor lost the fewest
+  15 │ accounts.
+  16 │
+  17 │ ## Open questions
+  18 │
+  19 │ - Annual discount is undecided.
+  20 │ - Enterprise contracts stay custom.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back

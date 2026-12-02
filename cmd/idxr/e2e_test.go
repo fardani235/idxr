@@ -1,0 +1,400 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"idxr/internal/extract"
+	"idxr/internal/llm/llmtest"
+)
+
+var update = flag.Bool("update", false, "rewrite the recorded screens")
+
+// These tests build the real binary and drive it through a real terminal with
+// a scripted key sequence. The terminal is a tmux session on a private socket
+// that exists only for the test and is removed when the test ends; the user's
+// own tmux server, if any, is never touched.
+//
+// They start a detached terminal session, so they are opt-in: set IDXR_E2E=1
+// to run them. A plain "go test ./..." skips them. The same flows are covered
+// without a terminal by the program-level tests in internal/tui. They are
+// also skipped where tmux or pdftotext is missing.
+
+// session is one terminal session running the binary.
+type session struct {
+	t      *testing.T
+	socket string
+	base   string
+	notes  string
+	record []string
+}
+
+func buildBinary(t *testing.T, args ...string) string {
+	t.Helper()
+	if os.Getenv("IDXR_E2E") != "1" {
+		t.Skip("set IDXR_E2E=1 to drive the built binary in a tmux session")
+	}
+	bin := filepath.Join(t.TempDir(), "idxr")
+	cmd := exec.Command("go", append(append([]string{"build"}, args...), "-o", bin, ".")...)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// startTerm runs the binary with its own home, configuration, and cache
+// directories under the test's temporary directory, so the run reads and
+// writes nothing of the user's. The environment is reduced to what the
+// program needs, which also means no API key reaches it. ollamaHost is the
+// local model service address the program should look at.
+func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(dir string)) *session {
+	t.Helper()
+	if os.Getenv("IDXR_E2E") != "1" {
+		t.Skip("set IDXR_E2E=1 to drive the built binary in a tmux session")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	if _, err := extract.FindPdftotext(); err != nil {
+		t.Skip("pdftotext is not installed")
+	}
+	base := t.TempDir()
+	tm := &session{t: t, base: base, notes: filepath.Join(base, "home", "notes"),
+		socket: fmt.Sprintf("idxr-e2e-%d-%d", os.Getpid(), time.Now().UnixNano())}
+	if err := os.MkdirAll(tm.notes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes(tm.notes)
+	env := []string{
+		"HOME=" + filepath.Join(base, "home"),
+		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"),
+		"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
+		"PATH=" + os.Getenv("PATH"),
+		"TERM=xterm-256color",
+		"LANG=C.UTF-8",
+		"OLLAMA_HOST=" + ollamaHost,
+	}
+	// The folder is given as ~/notes, which idxr expands itself, so the
+	// recorded screens hold no temporary path.
+	script := fmt.Sprintf("%s %s; echo $? > %s", shellQuote(bin), shellQuote("~/notes"), shellQuote(filepath.Join(base, "exit")))
+	args := []string{"-L", tm.socket, "-f", "/dev/null", "new-session", "-d", "-x", fmt.Sprint(cols), "-y", fmt.Sprint(rows),
+		"env", "-i"}
+	args = append(args, env...)
+	args = append(args, "sh", "-c", script)
+	if out, err := exec.Command("tmux", args...).CombinedOutput(); err != nil {
+		t.Fatalf("tmux: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("tmux", "-L", tm.socket, "kill-server").Run() })
+	return tm
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func (tm *session) tmux(args ...string) string {
+	out, _ := exec.Command("tmux", append([]string{"-L", tm.socket}, args...)...).CombinedOutput()
+	return string(out)
+}
+
+// screen captures the terminal as text.
+func (tm *session) screen() string {
+	lines := strings.Split(tm.tmux("capture-pane", "-p"), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " ")
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+// wait polls the terminal until it shows text.
+func (tm *session) wait(text string) string {
+	tm.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		s := tm.screen()
+		if strings.Contains(s, text) {
+			return s
+		}
+		if time.Now().After(deadline) {
+			tm.t.Fatalf("the terminal never showed %q; it shows:\n%s", text, s)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// keys sends named keys (Enter, Tab, Escape, Down, C-c, ...).
+func (tm *session) keys(names ...string) {
+	for _, n := range names {
+		tm.tmux("send-keys", n)
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+
+// typeText sends literal text.
+func (tm *session) typeText(text string) {
+	tm.tmux("send-keys", "-l", text)
+	time.Sleep(60 * time.Millisecond)
+}
+
+// snap adds a screen to the recording under a title.
+func (tm *session) snap(title, screen string) {
+	tm.record = append(tm.record, "=== "+title+" ===\n"+screen+"\n")
+}
+
+// exitCode waits for the program to end and returns its exit status.
+func (tm *session) exitCode() string {
+	tm.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(filepath.Join(tm.base, "exit")); err == nil && len(data) > 0 {
+			return strings.TrimSpace(string(data))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	tm.t.Fatalf("the program did not exit; the terminal shows:\n%s", tm.screen())
+	return ""
+}
+
+// recorded compares the run's screens with the recorded file, or rewrites it.
+func (tm *session) recorded(name string) {
+	tm.t.Helper()
+	got := strings.Join(tm.record, "\n")
+	path := filepath.Join("testdata", name)
+	if *update {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			tm.t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		// The first run records; later runs compare.
+		tm.t.Logf("recording %s", path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			tm.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			tm.t.Fatal(err)
+		}
+		return
+	}
+	if err != nil {
+		tm.t.Fatal(err)
+	}
+	if got != string(want) {
+		tm.t.Errorf("the run differs from %s.\n--- got ---\n%s\n--- recorded ---\n%s", name, got, want)
+	}
+}
+
+func copyFixtures(t *testing.T) func(string) {
+	return func(dir string) {
+		if err := os.CopyFS(dir, os.DirFS("../../testdata/notes")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// deadPort is a loopback address nothing listens on: a machine without a
+// local model service.
+const deadPort = "127.0.0.1:9"
+
+// Task 8.1: the whole tool end to end with keyword search only: first-run
+// setup, index, ask, open a citation, return, quit.
+func TestEndToEndKeywordOnly(t *testing.T) {
+	bin := buildBinary(t)
+	tm := startTerm(t, bin, deadPort, 80, 30, copyFixtures(t))
+
+	tm.wait("[ Start indexing ]")
+	s := tm.wait("not reachable at 127.0.0.1:9")
+	tm.snap("first run: setup, nothing indexed yet", s)
+	if !strings.Contains(s, "first-run setup") || !strings.Contains(s, "(•) None") || !strings.Contains(s, "(•) Keyword") {
+		t.Fatalf("setup screen:\n%s", s)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(tm.base, "cache")); len(entries) != 0 {
+		t.Fatal("something was indexed before setup was confirmed")
+	}
+
+	// Defaults are None and Keyword: move to the button and confirm.
+	tm.keys("Down", "Down", "Down", "Enter")
+	s = tm.wait("Indexed ~/notes: 4 files with text, 12 passages")
+	tm.snap("after indexing", s)
+	for _, want := range []string{"scan.pdf — no text layer", "tiny.md — too little text", "No chat model is configured", "· keyword"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("after indexing, the screen lacks %q:\n%s", want, s)
+		}
+	}
+
+	tm.typeText("what did we decide about pricing")
+	tm.keys("Enter")
+	s = tm.wait("Sources")
+	tm.snap("answer: ranked passages", s)
+	for _, want := range []string{
+		"[1] ## Decision We decided on usage tiers with a floor.",
+		"Showing search results instead of a written",
+		"[1] pricing.md  lines 5–10",
+		"search results, no model",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("answer screen lacks %q:\n%s", want, s)
+		}
+	}
+
+	// Focus the transcript and open citation 1.
+	tm.keys("Tab")
+	tm.wait("▸ [1] pricing.md")
+	tm.keys("Enter")
+	s = tm.wait("pricing.md · lines 5–10 · citation [1]")
+	tm.snap("source view", s)
+	if !strings.Contains(s, "▌  5 │ ## Decision") || !strings.Contains(s, "▌  7 │ We decided on usage tiers with a floor.") {
+		t.Errorf("source view:\n%s", s)
+	}
+
+	// Return to the same citation.
+	tm.keys("Escape")
+	s = tm.wait("▸ [1] pricing.md")
+	tm.snap("back in the transcript", s)
+
+	// Quit: the program exits cleanly and wrote only outside the folder.
+	tm.keys("Escape", "C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("exit status %s", code)
+	}
+	tm.recorded("e2e_keyword.txt")
+
+	if info, err := os.Stat(filepath.Join(tm.base, "config", "idxr", "config.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("configuration file: %v %v", info, err)
+	}
+	entries, _ := os.ReadDir(tm.notes)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
+		t.Fatalf("the notes folder changed: %s", got)
+	}
+}
+
+// Task 8.2: the same flow against a fake local backend serving chat and
+// embeddings: a merged result list and a rendered answer with processed
+// citations.
+func TestEndToEndLocalBackend(t *testing.T) {
+	bin := buildBinary(t)
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen2.5-coder:3b", 10), llmtest.EmbedModel("nomic-embed-text:latest"))
+	defer srv.Close()
+	srv.Answer = func(msgs []llmtest.ChatMessage) []string {
+		n := strings.Count(msgs[len(msgs)-1].Content, "<source number=")
+		return strings.SplitAfter(fmt.Sprintf(
+			"The benchmark finished in nine milliseconds [1]. Accounts pay a floor of twenty dollars [2]. This claim has no source [%d].\n\n"+
+				"```go\nfloor := 20 // dollars a month\n```\n", n+7), " ")
+	}
+	tm := startTerm(t, bin, strings.TrimPrefix(srv.URL, "http://"), 100, 40, copyFixtures(t))
+
+	tm.wait("available · qwen2.5-coder:3b answers")
+	s := tm.wait("Keyword + meaning, local  available · nomic-embed-text")
+	tm.snap("first run: setup with a local service", s)
+
+	// Chat backend: local. Search mode: keyword + meaning, local. Confirm.
+	tm.keys("Down", "Right", "Down", "Right", "Down", "Enter")
+	s = tm.wait("Embedded 12 passages with nomic-embed-text.")
+	tm.snap("after indexing and embedding", s)
+	if !strings.Contains(s, "keyword + meaning") || !strings.Contains(s, "qwen2.5-coder:3b (local)") {
+		t.Errorf("status line:\n%s", s)
+	}
+
+	// "zeppelin" is an exact term in the paper; "how much money do we
+	// charge" shares no word with the pricing note and reaches it by meaning.
+	tm.typeText("zeppelin and how much money do we charge")
+	tm.keys("Enter")
+	s = tm.wait("Sources")
+	tm.snap("answer: merged results, rendered, citations processed", s)
+	for _, want := range []string{
+		"The benchmark finished in nine milliseconds [1].",
+		"Accounts pay a floor of twenty dollars [2].",
+		"This claim has no source.",
+		"Unsupported reference:",
+		"floor := 20 // dollars a month",
+		"paper.pdf  page 3",
+		"pricing.md  lines",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("answer screen lacks %q:\n%s", want, s)
+		}
+	}
+	if regexp.MustCompile(`no source \[\d+\]`).MatchString(s) || strings.Contains(s, "```") {
+		t.Errorf("the invented marker or the fence is still shown:\n%s", s)
+	}
+	// The embedding route was used for the corpus and for the question, and
+	// the prompt held both kinds of match.
+	if srv.Count("/api/embed") < 2 || srv.Count("/api/chat") != 1 {
+		t.Errorf("requests: %d embed, %d chat", srv.Count("/api/embed"), srv.Count("/api/chat"))
+	}
+	var prompt string
+	for _, r := range srv.Requests() {
+		if r.Path == "/api/chat" {
+			prompt = r.Body
+		}
+	}
+	if !strings.Contains(prompt, `file=\"paper.pdf\" location=\"page 3\"`) || !strings.Contains(prompt, `file=\"pricing.md\"`) {
+		t.Errorf("the prompt does not hold both matches:\n%s", prompt)
+	}
+
+	// Open citation 2 and return.
+	tm.keys("Tab", "j", "Enter")
+	s = tm.wait("citation [2]")
+	tm.snap("source view of citation 2", s)
+	tm.keys("Escape")
+	tm.wait("▸ [2]")
+	tm.keys("Escape", "C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("exit status %s", code)
+	}
+	tm.recorded("e2e_local.txt")
+}
+
+// Task 8.4: a release binary on a machine with no local model service and no
+// API key, on a small folder: it indexes and answers with ranked passages and
+// the no-model notice.
+func TestReleaseBinaryWithNothingInstalled(t *testing.T) {
+	bin := buildBinary(t, "-trimpath", "-ldflags", "-s -w")
+	if out, err := exec.Command("file", bin).CombinedOutput(); err == nil && !strings.Contains(string(out), "statically linked") {
+		t.Fatalf("the release binary is not static: %s", out)
+	}
+	tm := startTerm(t, bin, deadPort, 80, 24, func(dir string) {
+		os.WriteFile(filepath.Join(dir, "garden.md"), []byte("# Garden\n\nTomatoes need six hours of sun and regular watering through the summer.\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "bread.md"), []byte("# Bread\n\nSourdough needs a long cold ferment overnight in the fridge.\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "photo.jpg"), []byte("not indexed"), 0o644)
+	})
+	tm.wait("not reachable at 127.0.0.1:9")
+	tm.keys("Down", "Down", "Down", "Enter")
+	s := tm.wait("Indexed ~/notes: 2 files with text, 2 passages")
+	if strings.Contains(s, "could not be fully indexed") || strings.Contains(s, "photo.jpg") {
+		t.Errorf("an unsupported file was reported:\n%s", s)
+	}
+	tm.typeText("how long does sourdough ferment")
+	tm.keys("Enter")
+	s = tm.wait("Sources")
+	for _, want := range []string{
+		"[1] # Bread Sourdough needs a long cold ferment overnight in the fridge.",
+		"No chat model is configured. Showing search results instead of a written",
+		"[1] bread.md  lines 1–3",
+		"2 files · 2 passages · keyword",
+		"search results, no model",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("screen lacks %q:\n%s", want, s)
+		}
+	}
+	tm.typeText("quantum chromodynamics")
+	tm.keys("Enter")
+	tm.wait("Nothing relevant to that question was found in this folder.")
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("exit status %s", code)
+	}
+}

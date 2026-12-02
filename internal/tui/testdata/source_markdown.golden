@@ -1,0 +1,16 @@
+ projects/deploy.md · lines 5–15 · citation [1]
+────────────────────────────────────────────────────────────────────────────────
+   3 │ Steps for a production deploy of the billing service.
+   4 │
+▌  5 │ ## Health check
+▌  6 │
+▌  7 │ The service exposes a health endpoint. The handler is small:
+▌  8 │
+▌  9 │ ```go
+▌ 10 │ func healthz(w http.ResponseWriter, r *http.Request) {
+▌ 11 │     w.WriteHeader(http.StatusOK)
+▌ 12 │     fmt.Fprintln(w, "ok")
+▌ 13 │ }
+▌ 14 │ ```
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back

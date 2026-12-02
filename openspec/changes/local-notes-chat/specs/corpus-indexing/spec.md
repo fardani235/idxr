@@ -86,6 +86,20 @@ sections.
 - **THEN** it produces several chunks, adjacent chunks share the configured
   overlap, and every chunk stays inside that section
 
+### Requirement: A file that exceeds the chunk limit is refused while it is read
+
+The tool SHALL refuse a file that would produce more than the per-file chunk
+limit, and SHALL name that limit in the reported reason. The memory the tool
+uses for one file SHALL follow the limit and not the size of the file, so a
+crafted file cannot exhaust memory before the refusal.
+
+#### Scenario: Crafted file of minimal headings is refused
+
+- **WHEN** a Markdown file within the size limit holds far more headings than
+  the per-file chunk limit
+- **THEN** indexing refuses the file as too large, the reason names the limit,
+  and the run completes with the other files indexed
+
 ### Requirement: Every chunk carries an exact locator
 
 Each chunk SHALL record the absolute file path, the character range, and the

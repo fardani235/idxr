@@ -1,0 +1,545 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"idxr/internal/llm"
+	"idxr/internal/safetext"
+	"idxr/internal/search"
+)
+
+// openChat shows the chat screen, placing any waiting notes in the
+// transcript first.
+func (a *App) openChat() tea.Cmd {
+	a.screen = scrChat
+	a.focus = focusInput
+	a.refreshCounts()
+	if len(a.pending) > 0 {
+		a.tr.items = append(a.tr.items, &exchange{notice: true, notes: a.pending})
+		a.pending = nil
+		a.tr.follow = true
+	}
+	return a.input.Focus()
+}
+
+// transcriptHeight is the number of lines left for the transcript: the rule,
+// the input, the hints, and the status line take four.
+func (a *App) transcriptHeight() int {
+	if h := a.h - 4; h > 1 {
+		return h
+	}
+	return 1
+}
+
+// frame is the transcript's drawing area and styling.
+func (a *App) frame() frame {
+	return frame{w: a.w, h: a.transcriptHeight(), focused: a.focus == focusTranscript, th: a.th, md: a.md}
+}
+
+func (a *App) scroll(n int) { a.tr.scroll(n, a.frame()) }
+
+func (a *App) reveal(i int) { a.tr.reveal(i, a.frame()) }
+
+func (a *App) updateChat(msg tea.Msg) tea.Cmd {
+	key, isKey := msg.(tea.KeyPressMsg)
+	if !isKey {
+		if a.focus == focusInput {
+			var cmd tea.Cmd
+			a.input, cmd = a.input.Update(msg)
+			return cmd
+		}
+		return nil
+	}
+	page := a.transcriptHeight() - 2
+	if page < 1 {
+		page = 1
+	}
+	// Keys that mean the same in both focus states.
+	switch key.String() {
+	case "ctrl+c":
+		if a.asking {
+			a.stop()
+			return nil
+		}
+		return tea.Quit
+	case "pgup":
+		a.scroll(-page)
+		return nil
+	case "pgdown":
+		a.scroll(page)
+		return nil
+	case "ctrl+s":
+		if !a.asking {
+			return a.openSetup(false, "")
+		}
+		return nil
+	case "ctrl+r":
+		if !a.asking {
+			return a.startIndexing()
+		}
+		return nil
+	}
+
+	if a.focus == focusTranscript {
+		ex := a.tr.selectedExchange()
+		switch key.String() {
+		case "esc":
+			a.focus = focusInput
+			return a.input.Focus()
+		case "j", "down":
+			if ex != nil && ex.selCit < len(ex.cited)-1 {
+				ex.selCit++
+				a.reveal(a.tr.selected)
+			}
+		case "k", "up":
+			if ex != nil && ex.selCit > 0 {
+				ex.selCit--
+				a.reveal(a.tr.selected)
+			}
+		case "[":
+			if a.tr.step(-1) {
+				a.reveal(a.tr.selected)
+			}
+		case "]":
+			if a.tr.step(1) {
+				a.reveal(a.tr.selected)
+			}
+		case "enter", "tab":
+			return a.openSource()
+		}
+		return nil
+	}
+
+	switch key.String() {
+	case "esc":
+		if a.asking {
+			a.stop()
+		}
+		return nil
+	case "tab":
+		if a.tr.selectedExchange() != nil {
+			a.focus = focusTranscript
+			a.input.Blur()
+			a.reveal(a.tr.selected)
+		}
+		return nil
+	case "up":
+		a.scroll(-1)
+		return nil
+	case "down":
+		a.scroll(1)
+		return nil
+	case "enter":
+		if a.asking {
+			return nil
+		}
+		q := strings.TrimSpace(a.input.Value())
+		if q == "" {
+			return nil
+		}
+		a.input.Reset()
+		return a.ask(q)
+	}
+	var cmd tea.Cmd
+	a.input, cmd = a.input.Update(msg)
+	return cmd
+}
+
+// streamEvent is one step of answering a question, sent from the goroutine
+// that searches and calls the model.
+type streamEvent struct {
+	retrieved *search.Result
+	err       error
+	token     string
+	done      bool
+}
+
+type streamMsg struct {
+	gen    int
+	events []streamEvent
+	closed bool
+}
+
+// waitStream returns the events that are ready, so a burst of tokens is one
+// update instead of many.
+func waitStream(ch chan streamEvent, gen int) tea.Cmd {
+	return func() tea.Msg {
+		msg := streamMsg{gen: gen}
+		ev, ok := <-ch
+		if !ok {
+			msg.closed = true
+			return msg
+		}
+		msg.events = append(msg.events, ev)
+		for len(msg.events) < 256 {
+			select {
+			case ev, ok := <-ch:
+				if !ok {
+					msg.closed = true
+					return msg
+				}
+				msg.events = append(msg.events, ev)
+			default:
+				return msg
+			}
+		}
+		return msg
+	}
+}
+
+// sources numbers the retrieved chunks for the prompt. Citation n in the
+// answer is hits[n-1], and nothing else is shown to the model.
+func sources(hits []search.Hit) []llm.Source {
+	out := make([]llm.Source, len(hits))
+	for i, h := range hits {
+		out[i] = llm.Source{Number: i + 1, Path: h.Path, Locator: strings.ReplaceAll(locator(h), "–", "-"),
+			Heading: h.HeadingPath, Text: h.Text}
+	}
+	return out
+}
+
+// ask starts answering a question: retrieval first, then generation over
+// only the retrieved chunks, streamed back as events.
+func (a *App) ask(question string) tea.Cmd {
+	if a.engine == nil {
+		return nil
+	}
+	previous := ""
+	for i := len(a.tr.items) - 1; i >= 0; i-- {
+		if !a.tr.items[i].notice {
+			previous = a.tr.items[i].question
+			break
+		}
+	}
+	var history []llm.Exchange
+	for _, ex := range a.tr.lastAnswered(8) {
+		switch ex.body {
+		case bodyProse:
+			history = append(history, llm.Exchange{Question: ex.question, Answer: ex.text})
+		case bodyNothing:
+			history = append(history, llm.Exchange{Question: ex.question, Answer: "The notes do not cover that."})
+		}
+	}
+
+	ex := &exchange{question: question, state: stRetrieving}
+	a.tr.items = append(a.tr.items, ex)
+	a.tr.follow = true
+	a.current, a.asking = ex, true
+	a.gen++
+	gen := a.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelAsk = cancel
+	ch := make(chan streamEvent, 64)
+	a.stream = ch
+	engine, chat := a.engine, a.be.chat
+
+	go func() {
+		defer close(ch)
+		send := func(ev streamEvent) {
+			select {
+			case ch <- ev:
+			case <-ctx.Done():
+			}
+		}
+		res, err := engine.Search(ctx, llm.RetrievalQuery(question, previous))
+		send(streamEvent{retrieved: &res, err: err})
+		if err != nil || len(res.Hits) == 0 || chat == nil {
+			return
+		}
+		err = chat.Stream(ctx, llm.BuildMessages(history, sources(res.Hits), question), func(tok string) {
+			send(streamEvent{token: tok})
+		})
+		send(streamEvent{done: true, err: err})
+	}()
+	return waitStream(ch, gen)
+}
+
+func (a *App) onStream(msg streamMsg) tea.Cmd {
+	if msg.gen != a.gen || a.current == nil {
+		return nil // a stopped or replaced question
+	}
+	ex := a.current
+	for _, ev := range msg.events {
+		switch {
+		case ev.retrieved != nil:
+			a.onRetrieved(ex, *ev.retrieved, ev.err)
+		case ev.done:
+			a.finish(ex, ev.err)
+		default:
+			ex.raw += ev.token
+			ex.touch()
+		}
+	}
+	if msg.closed || !a.asking {
+		return nil
+	}
+	return waitStream(a.stream, a.gen)
+}
+
+func allCitations(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i + 1
+	}
+	return out
+}
+
+func (a *App) onRetrieved(ex *exchange, res search.Result, err error) {
+	ex.touch()
+	if err != nil {
+		ex.body = bodyNothing
+		ex.notes = append(ex.notes, note{noteWarn, "The search failed: " + safetext.Line(err.Error())})
+		a.settle(ex)
+		return
+	}
+	a.mode = res.Mode
+	if res.Notice != "" {
+		ex.notes = append(ex.notes, note{noteWarn, res.Notice})
+	}
+	ex.hits = res.Hits
+	switch {
+	case len(res.Hits) == 0:
+		// Nothing reached the relevance floor: say so, cite nothing, and do
+		// not call the model.
+		ex.body = bodyNothing
+		a.settle(ex)
+	case a.be.chat == nil:
+		a.showPassages(ex, "No chat model is configured. Showing search results instead of a written answer.", noteInfo)
+		a.settle(ex)
+	default:
+		ex.state = stStreaming
+		ex.model, ex.origin = a.be.chat.Model(), a.be.chat.Origin()
+	}
+}
+
+// showPassages turns an exchange into the ranked list of cited passages.
+func (a *App) showPassages(ex *exchange, why string, level noteLevel) {
+	ex.body = bodyPassages
+	ex.model, ex.origin = "", ""
+	ex.cited = allCitations(len(ex.hits))
+	ex.notes = append(ex.notes, note{level, why})
+}
+
+// finish ends generation: the answer's citation markers are checked against
+// the chunks that were in the prompt, and the plain streamed text is
+// replaced by the rendered answer.
+func (a *App) finish(ex *exchange, err error) {
+	ex.touch()
+	stopped := errors.Is(err, context.Canceled)
+	if err != nil && !stopped && strings.TrimSpace(ex.raw) == "" {
+		a.showPassages(ex, "The chat model failed ("+safetext.Truncate(safetext.Line(err.Error()), 160)+"). Showing search results instead.", noteWarn)
+		a.settle(ex)
+		return
+	}
+	if err == nil && strings.TrimSpace(ex.raw) == "" {
+		a.showPassages(ex, "The chat model returned no text. Showing search results instead.", noteWarn)
+		a.settle(ex)
+		return
+	}
+	c := llm.ProcessCitations(ex.raw, len(ex.hits))
+	ex.body, ex.text, ex.cited = bodyProse, c.Text, c.Cited
+	switch {
+	case stopped:
+		ex.notes = append(ex.notes, note{noteWarn, "Stopped. The text above is partial."})
+	case errors.Is(err, llm.ErrAnswerTooLong):
+		ex.notes = append(ex.notes, note{noteWarn, "The answer was cut off because it passed the size limit."})
+	case err != nil:
+		ex.notes = append(ex.notes, note{noteWarn, "The answer stopped early: " + safetext.Truncate(safetext.Line(err.Error()), 160)})
+	}
+	if c.Unsupported {
+		ex.notes = append(ex.notes, note{noteWarn, "Unsupported reference: the model cited a source that was not among the passages it was given. That marker was removed."})
+	}
+	if len(ex.cited) == 0 && len(ex.hits) > 0 {
+		ex.cited = allCitations(len(ex.hits))
+		ex.notes = append(ex.notes, note{noteInfo, "This answer cites no source. The passages the model was given are listed below."})
+	}
+	a.settle(ex)
+}
+
+// settle marks the exchange finished and selects it.
+func (a *App) settle(ex *exchange) {
+	ex.state = stDone
+	ex.selCit = 0
+	ex.touch()
+	a.asking, a.current = false, nil
+	if a.cancelAsk != nil {
+		a.cancelAsk()
+		a.cancelAsk = nil
+	}
+	for i, item := range a.tr.items {
+		if item == ex {
+			a.tr.selected = i
+		}
+	}
+}
+
+// stop cancels generation. The text already shown stays in the transcript and
+// the input takes the next question.
+func (a *App) stop() {
+	if !a.asking || a.current == nil {
+		return
+	}
+	ex := a.current
+	a.cancelAsk()
+	a.gen++ // events still in flight belong to a stopped question
+	a.finish(ex, context.Canceled)
+	a.focus = focusInput
+	a.input.Focus()
+}
+
+// --- source view ---
+
+func (a *App) openSource() tea.Cmd {
+	ex := a.tr.selectedExchange()
+	if ex == nil || len(ex.cited) == 0 || a.root == nil {
+		return nil
+	}
+	n := ex.cited[ex.selCit]
+	a.srcSeq++
+	a.src = sourceView{id: a.srcSeq, hit: ex.hits[n-1], number: n, loading: true}
+	a.screen = scrSource
+	// Leaving the view, or opening another citation, stops a page
+	// extraction that is still running.
+	a.stopSourceLoad()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.srcCancel = cancel
+	return loadSource(ctx, a.root, a.env.PDF, a.src.hit, a.src.id)
+}
+
+func (a *App) stopSourceLoad() {
+	if a.srcCancel != nil {
+		a.srcCancel()
+		a.srcCancel = nil
+	}
+}
+
+func (a *App) updateSource(msg tea.Msg) tea.Cmd {
+	key, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return nil
+	}
+	page := a.h - 6
+	if page < 1 {
+		page = 1
+	}
+	switch key.String() {
+	case "esc", "q":
+		// Back to the transcript, on the same citation.
+		a.stopSourceLoad()
+		a.screen = scrChat
+		a.focus = focusTranscript
+	case "ctrl+c":
+		return tea.Quit
+	case "j", "down":
+		a.src.scroll(1)
+	case "k", "up":
+		a.src.scroll(-1)
+	case "pgdown", "space", "ctrl+d":
+		a.src.scroll(page)
+	case "pgup", "ctrl+u":
+		a.src.scroll(-page)
+	case "g", "home":
+		a.src.toMark()
+	case "G", "end":
+		a.src.scroll(len(a.src.doc().lines))
+	case "c":
+		if a.src.data.stale && a.src.data.current != nil {
+			a.src.current = !a.src.current
+			a.src.toMark()
+		}
+	case "r":
+		if a.src.data.stale && !a.asking {
+			a.stopSourceLoad()
+			return a.startIndexing()
+		}
+	}
+	return nil
+}
+
+// --- chat view ---
+
+func (a *App) modeLabel() string {
+	if a.mode == search.ModeHybrid {
+		return "keyword + meaning"
+	}
+	return "keyword"
+}
+
+// answerSource names what produced the selected answer; before any answer it
+// names what would.
+func (a *App) answerSource() string {
+	if ex := a.tr.selectedExchange(); ex != nil {
+		return ex.source()
+	}
+	if a.be.chat != nil {
+		return fmt.Sprintf("%s (%s)", safetext.Line(a.be.chat.Model()), safetext.Line(a.be.chat.Origin()))
+	}
+	return "no chat model"
+}
+
+// statusLine shows the folder, the file and chunk counts, the search mode,
+// and the model behind the selected answer. When the terminal is narrow the
+// folder is shortened first and then dropped; the counts, the mode, and the
+// model identity stay.
+func (a *App) statusLine() string {
+	rest := fmt.Sprintf("%s · %s · %s", plural(a.files, "file", "files"), plural(a.chunks, "passage", "passages"), a.modeLabel())
+	right := a.answerSource() + " "
+	const minFolder = 8
+	left := " " + rest
+	if room := a.w - width(" · "+rest) - width(right) - 3; room >= minFolder {
+		left = " " + elideMiddle(displayPath(a.rootPath), room) + " · " + rest
+	}
+	gap := a.w - width(left) - width(right)
+	if gap < 2 {
+		return a.th.status.Render(fit(left+"  "+right, a.w))
+	}
+	return a.th.status.Render(left + strings.Repeat(" ", gap) + right)
+}
+
+func (a *App) hints() string {
+	switch {
+	case a.asking:
+		return " esc stop"
+	case a.focus == focusTranscript:
+		return " j/k source · [/] answer · enter open · esc back to input"
+	case a.tr.selectedExchange() != nil:
+		return " tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
+	}
+	return " enter ask · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
+}
+
+func (a *App) chatView() string {
+	lines := a.tr.view(a.frame())
+	a.input.SetWidth(a.w - 4)
+	rule := strings.Repeat("─", a.w)
+	if !a.tr.follow {
+		label := " ↓ more "
+		rule = strings.Repeat("─", a.w-width(label)-2) + label + "──"
+	}
+	out := append(lines,
+		a.th.dim.Render(rule),
+		a.input.View(),
+		a.th.dim.Render(fit(a.hints(), a.w)),
+		a.statusLine(),
+	)
+	return strings.Join(out, "\n")
+}
+
+// RenderDemo draws a static screen with a heading, a fenced Go block, and a
+// paragraph. It exists to check the rendering stack at a given width.
+func RenderDemo(w int, dark bool) string {
+	th := newTheme(dark)
+	md := &markdown{dark: dark}
+	doc := "# Rendering check\n\n" +
+		"```go\nfunc healthz(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(http.StatusOK)\n\tfmt.Fprintln(w, \"ok\")\n}\n```\n\n" +
+		"This paragraph is long enough to wrap at eighty columns, so the layout can be checked at more than one terminal width without any line running past the edge [1].\n"
+	out := []string{th.title.Render(fit(" idxr · rendering check at "+itoa(w)+" columns", w)), th.dim.Render(strings.Repeat("─", w))}
+	out = append(out, indent(md.render(doc, w-2), "  ")...)
+	out = append(out, th.dim.Render(strings.Repeat("─", w)), th.status.Render(fit(" ~/notes · 4 files · 14 passages · keyword", w)))
+	return strings.Join(out, "\n") + "\n"
+}

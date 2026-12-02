@@ -1,0 +1,292 @@
+package llmtest
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+)
+
+// Model is one model the fake service lists.
+type Model struct {
+	Name         string   `json:"name"`
+	Size         int64    `json:"size"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// ChatMessage is a chat turn as received by the fake service.
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Request records one request the fake service received.
+type Request struct {
+	Method string
+	Path   string
+	Auth   string
+	Body   string
+}
+
+// Server is a fake model service. It speaks the Ollama protocol under /api
+// and the OpenAI-compatible protocol under /v1.
+type Server struct {
+	*httptest.Server
+
+	mu sync.Mutex
+	// Models is the installed model list.
+	Models []Model
+	// Answer returns the tokens to stream for a chat request. The default
+	// answers with a sentence that cites source 1.
+	Answer func(messages []ChatMessage) []string
+	// BlockAfter, when positive, makes a chat stream stop after that many
+	// tokens and wait until the client goes away or Release is closed.
+	BlockAfter int
+	Release    chan struct{}
+	// Key, when set, is the bearer token the /v1 routes require.
+	Key string
+	// FailEmbed makes the embedding routes answer HTTP 500.
+	FailEmbed bool
+	// SplitAt is the size of the pieces an event stream is written in, to
+	// split events across reads. Zero writes whole events.
+	SplitAt int
+
+	requests []Request
+}
+
+// ChatModel and EmbedModel are convenience constructors for Models.
+func ChatModel(name string, size int64) Model {
+	return Model{Name: name, Size: size, Capabilities: []string{"completion"}}
+}
+
+func EmbedModel(name string) Model {
+	return Model{Name: name, Size: 1, Capabilities: []string{"embedding"}}
+}
+
+// NewServer starts a fake service on a loopback port.
+func NewServer(models ...Model) *Server {
+	s := &Server{Models: models, Release: make(chan struct{})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/tags", s.tags)
+	mux.HandleFunc("POST /api/chat", s.ollamaChat)
+	mux.HandleFunc("POST /api/embed", s.ollamaEmbed)
+	mux.HandleFunc("GET /v1/models", s.openaiModels)
+	mux.HandleFunc("POST /v1/chat/completions", s.openaiChat)
+	mux.HandleFunc("POST /v1/embeddings", s.openaiEmbed)
+	s.Server = httptest.NewServer(mux)
+	return s
+}
+
+// Requests returns the requests received so far.
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Request(nil), s.requests...)
+}
+
+// Count returns how many requests were made to path.
+func (s *Server) Count(path string) int {
+	n := 0
+	for _, r := range s.Requests() {
+		if r.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+// Set changes the server's behaviour under its lock.
+func (s *Server) Set(fn func(*Server)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(s)
+}
+
+func (s *Server) record(r *http.Request) []byte {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Auth: r.Header.Get("Authorization"), Body: string(body)})
+	return body
+}
+
+func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
+	s.mu.Lock()
+	key := s.Key
+	s.mu.Unlock()
+	if key == "" || r.Header.Get("Authorization") == "Bearer "+key {
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	io.WriteString(w, `{"error":{"message":"Incorrect API key provided"}}`)
+	return false
+}
+
+func (s *Server) tags(w http.ResponseWriter, r *http.Request) {
+	s.record(r)
+	s.mu.Lock()
+	models := append([]Model(nil), s.Models...)
+	s.mu.Unlock()
+	json.NewEncoder(w).Encode(map[string]any{"models": models})
+}
+
+// DefaultAnswer cites the first source, and the second when there is one.
+func DefaultAnswer(messages []ChatMessage) []string {
+	last := ""
+	if len(messages) > 0 {
+		last = messages[len(messages)-1].Content
+	}
+	tokens := []string{"The ", "notes ", "cover ", "this ", "[1]."}
+	if strings.Contains(last, `<source number="2"`) {
+		tokens = append(tokens, " More ", "detail ", "is ", "in ", "[2].")
+	}
+	return tokens
+}
+
+func (s *Server) tokens(body []byte) ([]string, int) {
+	var req struct {
+		Messages []ChatMessage `json:"messages"`
+	}
+	json.Unmarshal(body, &req)
+	s.mu.Lock()
+	answer, block := s.Answer, s.BlockAfter
+	s.mu.Unlock()
+	if answer == nil {
+		answer = DefaultAnswer
+	}
+	return answer(req.Messages), block
+}
+
+// wait blocks a stream until the client disconnects or Release is closed.
+func (s *Server) wait(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-s.Release:
+	}
+}
+
+func (s *Server) ollamaChat(w http.ResponseWriter, r *http.Request) {
+	tokens, block := s.tokens(s.record(r))
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	flusher := w.(http.Flusher)
+	enc := json.NewEncoder(w)
+	for i, tok := range tokens {
+		if block > 0 && i == block {
+			s.wait(r)
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+		enc.Encode(map[string]any{"message": map[string]string{"role": "assistant", "content": tok}, "done": false})
+		flusher.Flush()
+	}
+	enc.Encode(map[string]any{"message": map[string]string{"role": "assistant", "content": ""}, "done": true})
+}
+
+func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
+	body := s.record(r)
+	if !s.authorized(w, r) {
+		return
+	}
+	tokens, block := s.tokens(body)
+	s.mu.Lock()
+	split := s.SplitAt
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher := w.(http.Flusher)
+	write := func(event string) {
+		if split <= 0 {
+			io.WriteString(w, event)
+			flusher.Flush()
+			return
+		}
+		for len(event) > 0 {
+			n := min(split, len(event))
+			io.WriteString(w, event[:n])
+			flusher.Flush()
+			event = event[n:]
+		}
+	}
+	write(": keep-alive\n\n")
+	for i, tok := range tokens {
+		if block > 0 && i == block {
+			s.wait(r)
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+		data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": tok}}}})
+		write("data: " + string(data) + "\n\n")
+	}
+	write("data: [DONE]\n\n")
+}
+
+func (s *Server) openaiModels(w http.ResponseWriter, r *http.Request) {
+	s.record(r)
+	if !s.authorized(w, r) {
+		return
+	}
+	io.WriteString(w, `{"data":[]}`)
+}
+
+func (s *Server) embedFails(w http.ResponseWriter) bool {
+	s.mu.Lock()
+	fail := s.FailEmbed
+	s.mu.Unlock()
+	if fail {
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, `{"error":"embedding model crashed"}`)
+	}
+	return fail
+}
+
+func (s *Server) ollamaEmbed(w http.ResponseWriter, r *http.Request) {
+	body := s.record(r)
+	if s.embedFails(w) {
+		return
+	}
+	var req struct {
+		Model string   `json:"model"`
+		Input []string `json:"input"`
+	}
+	json.Unmarshal(body, &req)
+	s.mu.Lock()
+	known := false
+	for _, m := range s.Models {
+		if m.Name == req.Model || m.Name == req.Model+":latest" {
+			known = true
+		}
+	}
+	s.mu.Unlock()
+	if !known {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprintf(w, `{"error":"model \"%s\" not found, try pulling it first"}`, req.Model)
+		return
+	}
+	out := make([][]float32, len(req.Input))
+	for i, t := range req.Input {
+		out[i] = Embed(t)
+	}
+	json.NewEncoder(w).Encode(map[string]any{"embeddings": out})
+}
+
+func (s *Server) openaiEmbed(w http.ResponseWriter, r *http.Request) {
+	body := s.record(r)
+	if !s.authorized(w, r) || s.embedFails(w) {
+		return
+	}
+	var req struct {
+		Input []string `json:"input"`
+	}
+	json.Unmarshal(body, &req)
+	// Answer in reverse order with explicit positions, as the protocol allows.
+	data := make([]map[string]any, 0, len(req.Input))
+	for i := len(req.Input) - 1; i >= 0; i-- {
+		data = append(data, map[string]any{"index": i, "embedding": Embed(req.Input[i])})
+	}
+	json.NewEncoder(w).Encode(map[string]any{"data": data})
+}

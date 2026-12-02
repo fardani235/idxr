@@ -1,0 +1,16 @@
+ paper.pdf · page 2 of 3 · citation [1]
+────────────────────────────────────────────────────────────────────────────────
+▌  │ Method
+▌  │
+▌  │ Reciprocal rank fusion merges a keyword ranking with a vector ranking.
+▌  │ The fusion constant is sixty, which needs no score calibration.
+▌  │ Each passage keeps its page number so a reader can verify the claim.
+   │
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back

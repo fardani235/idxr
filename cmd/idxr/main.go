@@ -1,0 +1,97 @@
+// Command idxr indexes a local folder of Markdown notes and PDF files and
+// answers questions about it in a terminal chat, with numbered citations
+// back to the note lines or PDF pages.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/term"
+
+	"idxr/internal/config"
+	"idxr/internal/tui"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	flags := flag.NewFlagSet("idxr", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprint(flags.Output(), `idxr indexes a folder of Markdown and PDF files and answers questions about
+it in a terminal chat, with citations.
+
+Usage:
+  idxr [flags] [folder]
+
+With no configuration, idxr opens a setup screen and indexes nothing until
+you confirm. A folder given here is offered in that screen.
+
+Flags:
+`)
+		flags.PrintDefaults()
+	}
+	showVersion := flags.Bool("version", false, "print the version and exit")
+	setup := flags.Bool("setup", false, "open the setup screen before anything else")
+	demo := flags.Bool("render-check", false, "print a static screen to check rendering at this terminal width, and exit")
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if *showVersion {
+		fmt.Println("idxr", version)
+		return 0
+	}
+	if flags.NArg() > 1 {
+		fmt.Fprintln(os.Stderr, "idxr: give at most one folder")
+		return 2
+	}
+	if *demo {
+		fmt.Print(tui.RenderDemo(columns(), true))
+		return 0
+	}
+
+	configPath, err := config.DefaultPath()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "idxr:", err)
+		return 1
+	}
+	app := tui.New(tui.Env{
+		ConfigPath: configPath,
+		Getenv:     os.Getenv,
+		FolderArg:  flags.Arg(0),
+		ForceSetup: *setup,
+	})
+	_, err = tea.NewProgram(app).Run()
+	app.Close()
+	if err != nil {
+		if !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
+			fmt.Fprintln(os.Stderr, "idxr: this is an interactive program and needs a terminal:", err)
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, "idxr:", err)
+		return 1
+	}
+	return 0
+}
+
+// columns is the width to render at: the terminal's, else COLUMNS, else 80.
+func columns() int {
+	if w, _, err := term.GetSize(os.Stdout.Fd()); err == nil && w > 0 {
+		return w
+	}
+	if n, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && n >= 20 && n <= 1000 {
+		return n
+	}
+	return 80
+}

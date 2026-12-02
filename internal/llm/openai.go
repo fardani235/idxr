@@ -1,0 +1,190 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// DefaultRemoteURL is the OpenAI API base address.
+const DefaultRemoteURL = "https://api.openai.com/v1"
+
+// Remote is a client for an OpenAI-compatible endpoint.
+type Remote struct {
+	base *url.URL
+	key  string
+	http *http.Client
+}
+
+// CheckRemoteURL validates an endpoint address. The API key and the user's
+// passages travel in every request, so the address must use https; plain
+// http is accepted only for a service on this machine.
+func CheckRemoteURL(raw string) (*url.URL, error) {
+	u, err := parseBaseURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme != "https" && !IsLoopbackHost(u.Hostname()) {
+		return nil, errors.New("the address must use https, so the API key and your text are not sent in the clear")
+	}
+	return u, nil
+}
+
+// CheckKey rejects a key that cannot be sent as a header value.
+func CheckKey(key string) error {
+	if key == "" {
+		return errors.New("the API key is empty")
+	}
+	if len(key) > 4096 {
+		return errors.New("the API key is too long")
+	}
+	for _, r := range key {
+		if r <= 0x20 || r >= 0x7f {
+			return errors.New("the API key contains a space or a character that is not printable ASCII")
+		}
+	}
+	return nil
+}
+
+// NewRemote returns a client for the endpoint at baseURL. An empty key is
+// accepted for a service on this machine that needs none.
+func NewRemote(baseURL, key string) (*Remote, error) {
+	u, err := CheckRemoteURL(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("API endpoint: %w", err)
+	}
+	key = strings.TrimSpace(key)
+	if key != "" {
+		if err := CheckKey(key); err != nil {
+			return nil, err
+		}
+	} else if !IsLoopbackHost(u.Hostname()) {
+		return nil, errors.New("no API key is configured")
+	}
+	// Plain http is only accepted for this machine; hold the connection to it.
+	return &Remote{base: u, key: key, http: newHTTPClient(true, u.Scheme == "http")}, nil
+}
+
+// Address is the endpoint address.
+func (r *Remote) Address() string { return r.base.String() }
+
+// Host is the endpoint host, for display.
+func (r *Remote) Host() string { return r.base.Host }
+
+func (r *Remote) endpoint(path string) string { return r.base.String() + path }
+
+// Check asks the endpoint for its model list, to verify the address and key.
+func (r *Remote) Check(ctx context.Context) error {
+	resp, err := postJSON(ctx, r.http, http.MethodGet, r.endpoint("/models"), r.key, nil)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// Chat returns a Chat that answers with model.
+func (r *Remote) Chat(model string) Chat { return &remoteChat{r: r, model: model} }
+
+type remoteChat struct {
+	r     *Remote
+	model string
+}
+
+func (c *remoteChat) Model() string  { return c.model }
+func (c *remoteChat) Origin() string { return c.r.Host() }
+
+func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken func(string)) error {
+	resp, err := postJSON(ctx, c.r.http, http.MethodPost, c.r.endpoint("/chat/completions"), c.r.key, map[string]any{
+		"model":    c.model,
+		"messages": messages,
+		"stream":   true,
+	})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var b budget
+	err = readSSE(capStream(resp.Body), func(data string) (bool, error) {
+		if strings.TrimSpace(data) == "[DONE]" {
+			return true, nil
+		}
+		var ev struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			return false, errors.New("the backend sent an event that is not valid JSON")
+		}
+		if len(ev.Error) > 0 && string(ev.Error) != "null" {
+			return false, errors.New(errorMessage([]byte(data)))
+		}
+		for _, ch := range ev.Choices {
+			if err := b.emit(ch.Delta.Content, onToken); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	})
+	if err == nil || errors.Is(err, ErrAnswerTooLong) {
+		return err
+	}
+	return streamEnd(ctx, err)
+}
+
+// Embedder returns an embedder that uses model.
+func (r *Remote) Embedder(model string) *RemoteEmbedder { return &RemoteEmbedder{r: r, model: model} }
+
+// RemoteEmbedder computes embeddings with the remote endpoint. Using it
+// sends the text of every indexed chunk to that endpoint.
+type RemoteEmbedder struct {
+	r     *Remote
+	model string
+}
+
+func (e *RemoteEmbedder) Model() string   { return e.model }
+func (e *RemoteEmbedder) Backend() string { return "remote " + e.r.Host() }
+func (e *RemoteEmbedder) Address() string { return e.r.Address() }
+
+func (e *RemoteEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	resp, err := postJSON(ctx, e.r.http, http.MethodPost, e.r.endpoint("/embeddings"), e.r.key, map[string]any{
+		"model": e.model,
+		"input": texts,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Data []struct {
+			Index     *int      `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := decodeJSON(resp.Body, &body); err != nil {
+		return nil, err
+	}
+	if len(body.Data) != len(texts) {
+		return nil, fmt.Errorf("the backend returned %d embeddings for %d texts", len(body.Data), len(texts))
+	}
+	out := make([][]float32, len(texts))
+	for i, d := range body.Data {
+		at := i
+		if d.Index != nil {
+			at = *d.Index
+		}
+		if at < 0 || at >= len(out) || out[at] != nil {
+			return nil, errors.New("the backend returned embeddings with unusable positions")
+		}
+		out[at] = d.Embedding
+	}
+	return out, nil
+}

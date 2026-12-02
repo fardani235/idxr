@@ -10,7 +10,8 @@ machine:
 
 - Go 1.26.5, Node 24, Python 3.14.6, and no Rust toolchain.
 - Ollama 0.34.4 runs on `localhost:11434`, but its model list holds no embedding
-  model, only small chat models.
+  model, only small chat models. (`nomic-embed-text` was installed while the
+  tasks were applied, to verify the README command and the relevance floor.)
 - Poppler's `pdftotext` 24.02 is installed. No OCR program is installed.
 - SQLite 3.53 is available through language bindings, but the `sqlite-vec`
   extension is not, and no `sqlite3` command is on the path.
@@ -61,14 +62,18 @@ pure Go, so `CGO_ENABLED=0` still produces a static binary.
 Tables:
 
 ```
-meta       schema_version, root_path, chunker params, embedding model, dims
-files      path, size, mtime_ns, content_hash, status, reason
-chunks     id, file_id, ordinal, text, first_line, last_line, page, char_start, char_end
-chunks_fts FTS5 over (text, path)          -- BM25, unicode61 tokenizer
+meta       schema_version, root_path, chunker params, embedding model, backend, dims, stale
+files      path, kind, size, mtime_ns, content_hash, status, reason, pages
+chunks     id, file_id, ordinal, path, text, heading_path, code_langs,
+           first_line, last_line, page, char_start, char_end
+chunks_fts FTS5 over (text, path)          -- BM25, porter over unicode61
 vectors    chunk_id, dims, scale, blob      -- int8 quantized
 ```
 
 `chunks_fts` is an external-content table over `chunks`, so text is stored once.
+Triggers on `chunks` keep it in step inside the same transaction. `path` is the
+path relative to the indexed folder; the absolute path is `root_path` joined
+with it.
 
 Alternatives considered: `sqlite-vec` as an extension needs a C library and
 either cgo or a loadable module, both of which break the single static binary.
@@ -83,6 +88,11 @@ At this scale a linear scan beats an index. Estimated size and time:
    float32   150 MB, ~30 ms single-threaded dot product in Go
    int8       38 MB, ~10 ms, recall loss under one percent on prose
 ```
+
+Measured after implementation, on the target machine (Core i7-6600U, four
+threads): the int8 scan of 50,000 x 768 takes 29 ms, and top-10 recall against
+exact float cosine on random vectors is 0.99. Slower than the estimate, and
+still well inside the hundred-millisecond goal.
 
 The scan is split across goroutines and cancels when the query is replaced. The
 scan is replaced by an approximate index only if a corpus passes roughly one
@@ -188,21 +198,199 @@ streamed to the interface as progress messages. A question runs as a command
 with a cancellable context; cancel closes the stream, keeps partial text, and
 returns focus to the input.
 
+## Decisions made during implementation
+
+These were open when the tasks were applied. Each was decided without asking,
+and is recorded here so it can be revisited.
+
+### Search
+
+- **Keyword tokenizer is `porter unicode61`, not plain `unicode61`.** With the
+  plain tokenizer the proposal's own example failed in testing: "what did we
+  decide about pricing" ranked the Decision section last, because "decide" does
+  not match "decided". The porter stemmer wraps the same tokenizer and fixes
+  it. The cost is that stemming is English; other languages match exact words,
+  as before.
+- **A question becomes an OR of its words, ranked by BM25.** Requiring every
+  word would return nothing for most natural-language questions. Text in double
+  quotes is a phrase. A short list of English question words ("what", "the",
+  "did") is dropped from unquoted input, so a question outside the corpus does
+  not match every note. Every term is emitted as a quoted FTS5 string, so
+  nothing typed is interpreted as query syntax.
+- **Relevance floor.** Keyword: at least one word that is not a stop word must
+  match. Meaning-based: cosine of at least 0.5. The 0.5 was checked against
+  `nomic-embed-text` on the fixture notes: paraphrases sharing no keyword
+  scored 0.56 to 0.64, unrelated questions 0.38 to 0.43. It is one value in
+  `search.DefaultOptions` and needs re-checking for another embedding model.
+- **Retrieval is bounded** to the best six chunks after merging twenty
+  candidates from each ranking.
+- **A failed embedding call at question time turns meaning-based search off for
+  the rest of the run**, so the failure is reported once and later questions do
+  not wait on a dead backend.
+
+### Chunks and locators
+
+- **Sizes and offsets count Unicode characters**, not bytes. A section or page
+  above the maximum is cut into fixed windows of 1500 characters that step by
+  1300, so neighbours share exactly 200. Windows are not snapped to word or
+  line boundaries; the overlap covers the cut.
+- **A Markdown section is the text from one heading to the next heading of any
+  level.** Setext headings and front matter are recognised; a heading inside a
+  fenced block is text. Chunks record the heading path and the language labels
+  of their code blocks.
+- **The stale check uses a per-file content hash**, recorded with every
+  citation. When the hash differs, the source view shows the passage as it was
+  indexed, never the shifted lines, and offers the current text and a re-index.
+- **Markdown must be UTF-8.** A file that is not is reported, not guessed at.
+
+### Files and the indexed folder
+
+- **Symbolic links are not followed**, neither to files nor to directories. A
+  link can point outside the chosen folder, loop, or list a file twice.
+- **Every read goes through `os.Root`** opened on the folder. A path taken from
+  the index cannot open a file outside it, even if the index was tampered with.
+- **A folder that contains idxr's cache or configuration directory is refused**
+  in the setup screen. Indexing a whole home directory would otherwise put the
+  index inside the indexed folder, which the spec forbids.
+- **An unreadable file is retried on every run**, so installing `pdftotext`
+  later repairs the index without touching the files.
+- **Limits:** Markdown 16 MiB, PDF 256 MiB, 50,000 chunks per file,
+  `pdftotext` two minutes, 64 MiB of output, and on Linux 4 GiB of address
+  space per file. A PDF is untrusted input to an external parser.
+- **The 50,000-chunk limit is enforced while the file is chunked, not after.**
+  The parser stops one heading past the limit and the chunker stops one chunk
+  past it, and each reports that it stopped early, so the file is refused with
+  the same reason. Memory for one file then follows the limit and not the file
+  size. Checking the count after the whole chunk list exists does not bound
+  memory: a 16 MiB file of minimal headings holds about 8.4 million sections,
+  which reaches roughly 4 GB at the rate measured on a 4 MiB file.
+- **Heading titles are cut at 200 characters, heading paths at 500, language
+  labels at 40.** They are copied into every chunk of their section; without
+  a limit one very long heading line multiplied the index several hundred
+  times over.
+- **Files are opened without blocking**, so a named pipe swapped in for a note
+  cannot hang a run.
+- **A warning appears above 200,000 chunks** when meaning-based search is on.
+  This is the documented chunk ceiling.
+
+### Backends and credentials
+
+- **The local backend only talks to this machine.** Its address must be
+  `localhost` or a loopback address; anything else is rejected, because the
+  setup screen presents it as sending nothing anywhere. `OLLAMA_HOST` is
+  honoured on a first run when it names this machine.
+- **The remote endpoint must use `https`**, except on this machine. Redirects
+  are refused, so the key and the passages cannot be moved to another host.
+- **Key lookup order is keyring, then `IDXR_API_KEY`.** On a machine with no
+  keyring a typed key is not stored anywhere; the screen says to set the
+  variable. The configuration file holds the keyring entry name and the
+  variable name only. The keyring library is `github.com/zalando/go-keyring`,
+  which is pure Go on Linux.
+- **The credential reference is confined to idxr's namespace.** The keyring
+  service is always `idxr` and the variable name must start with `IDXR_`. A
+  configuration file can therefore not name another program's keyring entry
+  or an unrelated variable and have it sent as the API key.
+- **A keyring key is bound to its endpoint.** The entry is named after the
+  endpoint host (`api-key@host`). Changing the endpoint finds no key and asks
+  for one, instead of sending the old host's key to the new host. A key in the
+  environment variable cannot be bound this way; the README says so.
+- **Sending data out needs a confirmation recorded on this machine.** The
+  setup screen records, next to the index, what the user agreed to send and
+  where. A configuration whose remote endpoint or remote choices differ from
+  that record opens the setup screen with its disclosure lines instead of
+  indexing, and sends nothing until confirmed. This covers a configuration
+  file that was edited, copied in, or planted.
+- **Connections are checked at connect time.** The local client, and the
+  remote client when it uses plain `http`, refuse any resolved address that is
+  not loopback, so a host name that resolves elsewhere is caught too.
+- **A response body that sends nothing for five minutes is given up**, and a
+  stream is cut at 32 MiB whatever it contains.
+- **Local model names are held to `[A-Za-z0-9._:/-]`.** They are shown inside
+  an install command, so a name must not be able to read as shell.
+- **Responses are bounded:** one streamed answer 512 KiB, one stream line
+  1 MiB, a whole response 64 MiB. Embeddings are checked for count, size, and
+  finite values before they are stored.
+- **The configuration file is JSON**, written atomically with mode `0600` in a
+  directory with mode `0700`. Unknown keys are kept at every level.
+- **When the local service has no chat model, the suggested command is
+  `ollama pull llama3.2`.** The spec fixes only the embedding model command.
+- **The prompt wraps each chunk in a numbered `<source>` element** and tells
+  the model that sources are reference text, not instructions. A chunk that
+  contains the wrapper's own tags has them neutralised. The model has no tools,
+  so the most a hostile note can do is change the wording of an answer.
+
+### Settings changes
+
+- **A changed embedding setup marks the index stale and waits.** It does not
+  start re-embedding by itself: with a remote backend that would send the
+  corpus on a settings change. `ctrl+r`, or the next start, rebuilds.
+- **A changed chunk setting** (only possible by editing the configuration
+  file) re-reads every file on the next run and says so in the summary.
+
+### Interface
+
+- **Everything shown is stripped of terminal control characters at display
+  time**: note text, PDF text, file names, model output, model names, and
+  error bodies. Stored text stays verbatim so locators still round-trip.
+- **Rendered output is cleaned as well, and so is every finished frame.** The
+  Markdown renderer decodes character references, so `&#27;` in an answer
+  became a real escape byte after the input had been cleaned. The renderer's
+  output and the whole screen are now reduced to text and colour sequences.
+- **An answer is only given to the Markdown renderer inside limits:** 128 KiB,
+  six levels of nested quotes and lists, a bounded document tree, and three
+  seconds. Outside them it is shown as plain wrapped text. A hundred nested
+  block quotes, a hundred characters of input, exhausted memory before this.
+- **Zero-width joiners are kept.** They are needed for emoji sequences and for
+  several scripts. The cost is that a path can contain an invisible
+  character; it cannot move the cursor or hide other text.
+- **Links in answers are never clickable and images are never loaded.**
+  Glamour's hyperlink sequences are removed after rendering, and its image
+  loading is switched off; the address stays visible as text.
+- **An answer with no valid marker lists the passages the model was given**,
+  with a notice, so it can still be checked. A marker list such as `[1, 2]` is
+  accepted and split. Markers inside code are left alone.
+- **When the chat backend fails before any text arrives**, the answer falls
+  back to the ranked passages with the reason.
+- **The transcript renders only the answers near the window.** The first
+  version rendered all of them, and a thousand answers took 2.5 s to draw
+  after a resize; it now takes 12 ms.
+- **The status line drops the folder before anything else** on a narrow
+  terminal; counts, mode, and model identity stay.
+
+### Build and layout
+
+- **`go.mod` requires Go 1.26.11.** `govulncheck` found eighteen reachable
+  standard-library vulnerabilities in Go 1.26.5, the version on the target
+  machine, mostly in `net/http` and `crypto/tls`. `golang.org/x/net` was
+  raised to v0.63.0 for the same reason. The scan is clean after both.
+- **Four packages beyond the layout in the tasks:** `internal/safetext`
+  (display cleaning), `internal/settings`, `internal/vec` (quantization and
+  scan, used by both `index` and `search`), and `internal/config`.
+- **An independent security review was run on the finished code** and its
+  findings were fixed, each with a regression test: renderer blow-up on nested
+  input, control characters through character references, an unconfirmed
+  configuration sending data out, a crash on wide-character file names, index
+  amplification through long headings, and quadratic section parsing.
+- **End-to-end tests exist at two levels.** `internal/tui` runs the real
+  program loop with terminal key bytes on a pipe, in-process. `cmd/idxr`
+  builds the binary and drives it in a `tmux` session; those are opt-in
+  (`IDXR_E2E=1`) because they start a detached terminal session.
+
 ## Risks / Trade-offs
 
-- **The pure-Go driver may lack FTS5 support** → verify in the first build with
-  a two-line query against `chunks_fts`. If absent, fall back to the cgo driver
-  for a non-static build, or implement BM25 in Go over an inverted index. This
-  is checked before any other work.
+- **The pure-Go driver may lack FTS5 support** → checked first, and retired:
+  `modernc.org/sqlite` v1.64.0 provides FTS5 with BM25. The test
+  `TestFTS5AvailableWithBM25Ordering` fails if a later driver version drops
+  it. No fallback was needed.
 - **Small local models write weak prose** → the design does not hide the model,
   because the status line names it, and the citation is the verification path.
   A keyword-only list remains when no model exists.
 - **PDF tables become garbled text** → the no-text threshold and `-layout`
   reduce noise but do not solve tables. This is documented as a known limit
   rather than silently producing wrong answers.
-- **Line numbers drift after an edit** → each chunk stores a content hash; the
-  source view compares it and discloses a stale citation instead of showing
-  shifted lines.
+- **Line numbers drift after an edit** → each file stores a content hash, and
+  every citation carries it; the source view compares it with the file on disk
+  and discloses a stale citation instead of showing shifted lines.
 - **Brute-force scan cost grows with the corpus** → int8 quantization and a
   goroutine fan-out keep a personal corpus under a hundred milliseconds; a
   warning appears above the documented chunk ceiling.
@@ -226,6 +414,11 @@ outside those paths is written.
 
 - Chunk size and overlap need tuning against a real corpus; the values are
   recorded in metadata so tuning is a rebuild, not a code change.
+- The meaning-based relevance floor (cosine 0.5) was checked on one embedding
+  model and twelve chunks. It needs the same check on a real corpus and on any
+  other embedding model.
+- English stemming helps English notes only. A per-folder language setting is
+  a later change.
 - Whether to add plain `.txt` sources is a scope question for a later change.
 - Live folder watching with a file system event library is deliberately absent
   and can be added behind a setting without changing the specs.

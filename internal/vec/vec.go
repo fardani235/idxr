@@ -1,0 +1,190 @@
+// Package vec stores embeddings as int8 vectors and ranks them by cosine
+// similarity with a brute-force scan. At the size of a personal corpus a
+// linear scan is faster than an index and needs no extension.
+package vec
+
+import (
+	"context"
+	"errors"
+	"math"
+	"runtime"
+	"sort"
+	"sync"
+)
+
+// MaxDims bounds the vector size accepted from an embedding backend.
+const MaxDims = 16384
+
+// Quantize maps v onto int8 with one scale for the whole vector:
+// v[i] ≈ float32(q[i]) * scale. A zero vector has scale 0.
+func Quantize(v []float32) (q []int8, scale float32) {
+	var maxAbs float32
+	for _, x := range v {
+		if a := float32(math.Abs(float64(x))); a > maxAbs {
+			maxAbs = a
+		}
+	}
+	q = make([]int8, len(v))
+	if maxAbs == 0 {
+		return q, 0
+	}
+	scale = maxAbs / 127
+	for i, x := range v {
+		q[i] = int8(math.RoundToEven(float64(x / scale)))
+	}
+	return q, scale
+}
+
+// Dequantize reverses Quantize up to rounding.
+func Dequantize(q []int8, scale float32) []float32 {
+	v := make([]float32, len(q))
+	for i, x := range q {
+		v[i] = float32(x) * scale
+	}
+	return v
+}
+
+// Validate rejects a vector that cannot be ranked: wrong size, or a value
+// that is not a finite number.
+func Validate(v []float32, dims int) error {
+	if len(v) == 0 || len(v) > MaxDims {
+		return errors.New("embedding has an unusable number of dimensions")
+	}
+	if dims > 0 && len(v) != dims {
+		return errors.New("embedding size differs from the index")
+	}
+	for _, x := range v {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return errors.New("embedding holds a value that is not a finite number")
+		}
+	}
+	return nil
+}
+
+// Set is every stored vector in one flat block: row i is
+// Data[i*Dims:(i+1)*Dims] and belongs to chunk IDs[i].
+type Set struct {
+	Dims   int
+	IDs    []int64
+	Data   []int8
+	Scales []float32
+	norms  []float32
+}
+
+// Add appends one quantized vector. A row of the wrong size is ignored.
+func (s *Set) Add(id int64, q []int8, scale float32) {
+	if len(q) != s.Dims || s.Dims == 0 {
+		return
+	}
+	s.IDs = append(s.IDs, id)
+	s.Data = append(s.Data, q...)
+	s.Scales = append(s.Scales, scale)
+	var sum float64
+	for _, x := range q {
+		sum += float64(x) * float64(x)
+	}
+	s.norms = append(s.norms, float32(math.Sqrt(sum)))
+}
+
+// Len is the number of vectors.
+func (s *Set) Len() int { return len(s.IDs) }
+
+// Scored is a chunk and its cosine similarity to the query.
+type Scored struct {
+	ID    int64
+	Score float32
+}
+
+// TopK returns the k vectors most similar to query with a cosine of at least
+// minScore, best first. Ties are broken by chunk id so the order is stable.
+//
+// Cosine is computed on the dequantized values. The per-vector scale
+// multiplies both the dot product and the norm, so it cancels and the scan
+// reads the int8 values directly. The scan is split across goroutines and
+// stops early when ctx is cancelled.
+func (s *Set) TopK(ctx context.Context, query []float32, k int, minScore float32) ([]Scored, error) {
+	n := s.Len()
+	if n == 0 || k <= 0 {
+		return nil, nil
+	}
+	if len(query) != s.Dims {
+		return nil, errors.New("query embedding size differs from the index")
+	}
+	var qsum float64
+	for _, x := range query {
+		qsum += float64(x) * float64(x)
+	}
+	qnorm := float32(math.Sqrt(qsum))
+	if qnorm == 0 || math.IsNaN(float64(qnorm)) || math.IsInf(float64(qnorm), 0) {
+		return nil, nil
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if max := n/2048 + 1; workers > max {
+		workers = max
+	}
+	parts := make([][]Scored, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		lo, hi := w*n/workers, (w+1)*n/workers
+		wg.Add(1)
+		go func(w, lo, hi int) {
+			defer wg.Done()
+			top := make([]Scored, 0, k+1)
+			for i := lo; i < hi; i++ {
+				if i&1023 == 0 && ctx.Err() != nil {
+					return
+				}
+				if s.norms[i] == 0 {
+					continue
+				}
+				row := s.Data[i*s.Dims : (i+1)*s.Dims]
+				var dot float32
+				for j, x := range row {
+					dot += float32(x) * query[j]
+				}
+				score := dot / (qnorm * s.norms[i])
+				if score < minScore {
+					continue
+				}
+				top = insert(top, Scored{s.IDs[i], score}, k)
+			}
+			parts[w] = top
+		}(w, lo, hi)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var all []Scored
+	for _, p := range parts {
+		all = append(all, p...)
+	}
+	sort.Slice(all, func(i, j int) bool { return better(all[i], all[j]) })
+	if len(all) > k {
+		all = all[:k]
+	}
+	return all, nil
+}
+
+func better(a, b Scored) bool {
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	return a.ID < b.ID
+}
+
+// insert keeps top sorted best first and at most k long.
+func insert(top []Scored, c Scored, k int) []Scored {
+	if len(top) == k && !better(c, top[k-1]) {
+		return top
+	}
+	i := sort.Search(len(top), func(i int) bool { return better(c, top[i]) })
+	top = append(top, Scored{})
+	copy(top[i+1:], top[i:])
+	top[i] = c
+	if len(top) > k {
+		top = top[:k]
+	}
+	return top
+}

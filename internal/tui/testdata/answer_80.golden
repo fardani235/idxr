@@ -1,0 +1,16 @@
+\e[1;38;5;75m▌\e[m \e[1;38;5;255mhealth check handler and rollback of a deploy\e[m
+
+  \e[38;5;252mThe health endpoint is a small handler \e[m\e[38;5;252;1m[\e[m\e[38;5;252;1m1]\e[m\e[38;5;252m.\e[m
+  
+  \e[38;5;39mfunc\e[0m\e[38;5;251m \e[0m\e[38;5;42mhealthz\e[0m\e[38;5;187m(\e[0m\e[38;5;251mw\e[0m\e[38;5;251m \e[0m\e[38;5;251mhttp\e[0m\e[38;5;187m.\e[0m\e[38;5;251mResponseWriter\e[0m\e[38;5;187m,\e[0m\e[38;5;251m \e[0m\e[38;5;251mr\e[0m\e[38;5;251m \e[0m\e[38;5;210m*\e[0m\e[38;5;251mhttp\e[0m\e[38;5;187m.\e[0m\e[38;5;251mRequest\e[0m\e[38;5;187m)\e[0m\e[38;5;251m \e[0m\e[38;5;187m{\e[m
+  \e[38;5;251m    \e[0m\e[38;5;251mw\e[0m\e[38;5;187m.\e[0m\e[38;5;42mWriteHeader\e[0m\e[38;5;187m(\e[0m\e[38;5;251mhttp\e[0m\e[38;5;187m.\e[0m\e[38;5;251mStatusOK\e[0m\e[38;5;187m)\e[m
+  \e[38;5;251m    \e[0m\e[38;5;251mfmt\e[0m\e[38;5;187m.\e[0m\e[38;5;42mFprintln\e[0m\e[38;5;187m(\e[0m\e[38;5;251mw\e[0m\e[38;5;187m,\e[0m\e[38;5;251m \e[0m\e[38;5;173m"ok"\e[0m\e[38;5;187m)\e[m
+  \e[38;5;187m}\e[m
+  
+  \e[38;5;252mRollback is a redeploy of the previous image tag, and database migrations are\e[m
+  \e[38;5;252mforward only, so a rollback never runs a down migration \e[m\e[38;5;252;1m[\e[m\e[38;5;252;1m2]\e[m\e[38;5;252m.\e[m
+
+  \e[38;5;245mSources\e[m
+    [1] projects/deploy.md  \e[38;5;245mlines 5–15\e[m
+    [2] projects/deploy.md  \e[38;5;245mlines 16–23\e[m
+

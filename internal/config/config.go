@@ -1,0 +1,439 @@
+// Package config reads and writes idxr's configuration file. The file holds
+// choices and a reference to where the API key lives. It never holds the key.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"idxr/internal/llm"
+	"idxr/internal/settings"
+)
+
+// Chat backends.
+const (
+	ChatNone   = "none"
+	ChatLocal  = "local"
+	ChatRemote = "remote"
+)
+
+// Search modes and embedding backends.
+const (
+	SearchKeyword = "keyword"
+	SearchHybrid  = "hybrid"
+	EmbedLocal    = "local"
+	EmbedRemote   = "remote"
+)
+
+// Config is everything the setup screen decides.
+type Config struct {
+	// Folder is the absolute path of the indexed folder.
+	Folder     string     `json:"folder"`
+	Chat       Chat       `json:"chat"`
+	Search     Search     `json:"search"`
+	Local      Local      `json:"local"`
+	Remote     Remote     `json:"remote"`
+	Credential Credential `json:"credential"`
+	// Chunking overrides the chunk settings. It is absent by default and is
+	// only set by editing the file.
+	Chunking *Chunking `json:"chunking,omitempty"`
+}
+
+// Chat selects the model that writes answers.
+type Chat struct {
+	Backend     string `json:"backend"`
+	LocalModel  string `json:"local_model"`
+	RemoteModel string `json:"remote_model"`
+}
+
+// Search selects how passages are found.
+type Search struct {
+	Mode                 string `json:"mode"`
+	EmbeddingBackend     string `json:"embedding_backend"`
+	EmbeddingModel       string `json:"embedding_model"`
+	RemoteEmbeddingModel string `json:"remote_embedding_model"`
+}
+
+// Local is the local model service.
+type Local struct {
+	URL string `json:"url"`
+}
+
+// Remote is the OpenAI-compatible endpoint.
+type Remote struct {
+	URL string `json:"url"`
+}
+
+// Credential says where the API key is kept. It is a reference: the names of
+// the keyring entry and of the environment variable, never the key.
+//
+// The names are confined to idxr's own namespace. The keyring service is
+// always "idxr" and the variable name always starts with "IDXR_", so a
+// configuration file cannot point the tool at another program's keyring
+// entry or at an unrelated secret in the environment and have it sent as the
+// API key.
+type Credential struct {
+	KeyringService string `json:"keyring_service"`
+	KeyringAccount string `json:"keyring_account"`
+	Env            string `json:"env"`
+}
+
+// Chunking overrides chunk settings.
+type Chunking struct {
+	MaxChars int `json:"max_chars"`
+	Overlap  int `json:"overlap"`
+}
+
+// Default returns the configuration a first run starts from: keyword search
+// and no chat model, which work on any machine.
+func Default() Config {
+	return Config{
+		Chat:   Chat{Backend: ChatNone},
+		Search: Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel},
+		Local:  Local{URL: llm.DefaultLocalURL},
+		Remote: Remote{URL: llm.DefaultRemoteURL},
+		Credential: Credential{
+			KeyringService: llm.KeyringService,
+			KeyringAccount: llm.KeyringAccount,
+			Env:            llm.KeyEnvVar,
+		},
+	}
+}
+
+// Normalize fills empty fields with defaults and rejects values the tool
+// does not understand, so a hand-edited file fails loudly instead of
+// silently doing something else.
+func (c *Config) Normalize() error {
+	d := Default()
+	if c.Chat.Backend == "" {
+		c.Chat.Backend = d.Chat.Backend
+	}
+	if c.Search.Mode == "" {
+		c.Search.Mode = d.Search.Mode
+	}
+	if c.Search.EmbeddingBackend == "" {
+		c.Search.EmbeddingBackend = d.Search.EmbeddingBackend
+	}
+	if c.Search.EmbeddingModel == "" {
+		c.Search.EmbeddingModel = d.Search.EmbeddingModel
+	}
+	if c.Local.URL == "" {
+		c.Local.URL = d.Local.URL
+	}
+	if c.Remote.URL == "" {
+		c.Remote.URL = d.Remote.URL
+	}
+	if c.Credential.KeyringService == "" {
+		c.Credential.KeyringService = d.Credential.KeyringService
+	}
+	if c.Credential.KeyringAccount == "" {
+		c.Credential.KeyringAccount = d.Credential.KeyringAccount
+	}
+	if c.Credential.Env == "" {
+		c.Credential.Env = d.Credential.Env
+	}
+	if c.Credential.KeyringService != llm.KeyringService {
+		return fmt.Errorf("credential.keyring_service must be %q", llm.KeyringService)
+	}
+	if !accountName.MatchString(c.Credential.KeyringAccount) {
+		return errors.New("credential.keyring_account may hold letters, digits, dot, dash and underscore only")
+	}
+	if !envName.MatchString(c.Credential.Env) {
+		return errors.New("credential.env must be a variable name that starts with IDXR_")
+	}
+	for name, value := range map[string]string{
+		"chat.local_model":       c.Chat.LocalModel,
+		"search.embedding_model": c.Search.EmbeddingModel,
+	} {
+		// Local model names are shown inside an install command, so they are
+		// held to the characters a model name can have.
+		if value != "" && !llm.ValidModelName(value) {
+			return fmt.Errorf("%s is not a valid model name", name)
+		}
+	}
+	for name, value := range map[string]string{
+		"chat.local_model":              c.Chat.LocalModel,
+		"chat.remote_model":             c.Chat.RemoteModel,
+		"search.embedding_model":        c.Search.EmbeddingModel,
+		"search.remote_embedding_model": c.Search.RemoteEmbeddingModel,
+		"credential.keyring_service":    c.Credential.KeyringService,
+		"credential.keyring_account":    c.Credential.KeyringAccount,
+		"credential.env":                c.Credential.Env,
+	} {
+		if err := checkName(value); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	switch c.Chat.Backend {
+	case ChatNone, ChatLocal, ChatRemote:
+	default:
+		return fmt.Errorf("chat.backend %q is not one of none, local, remote", c.Chat.Backend)
+	}
+	switch c.Search.Mode {
+	case SearchKeyword, SearchHybrid:
+	default:
+		return fmt.Errorf("search.mode %q is not one of keyword, hybrid", c.Search.Mode)
+	}
+	switch c.Search.EmbeddingBackend {
+	case EmbedLocal, EmbedRemote:
+	default:
+		return fmt.Errorf("search.embedding_backend %q is not one of local, remote", c.Search.EmbeddingBackend)
+	}
+	if _, err := llm.NewLocal(c.Local.URL); err != nil {
+		return fmt.Errorf("local.url: %w", err)
+	}
+	if c.UsesRemote() {
+		if _, err := llm.CheckRemoteURL(c.Remote.URL); err != nil {
+			return fmt.Errorf("remote.url: %w", err)
+		}
+	}
+	return c.Settings().Validate()
+}
+
+var (
+	accountName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	envName     = regexp.MustCompile(`^IDXR_[A-Z0-9_]{1,60}$`)
+)
+
+// KeyringAccount is the keyring entry that holds the key for the configured
+// endpoint: the account name joined with the endpoint's host. A key is bound
+// to the host it was entered for. Pointing the configuration at another host
+// finds no key there, instead of sending the old host's key to the new one.
+// It is "" when the endpoint address is not usable.
+func (c Config) KeyringAccount() string {
+	u, err := llm.CheckRemoteURL(c.Remote.URL)
+	if err != nil {
+		return ""
+	}
+	return c.Credential.KeyringAccount + "@" + strings.ToLower(u.Host)
+}
+
+// EgressIdentity names what this configuration sends off the machine and
+// where. It is "" when nothing leaves the machine. The identity the user
+// confirmed in the setup screen is recorded next to the index; a
+// configuration whose identity differs is shown in setup again before any
+// data is sent.
+func (c Config) EgressIdentity() string {
+	if !c.UsesRemote() {
+		return ""
+	}
+	return fmt.Sprintf("url=%s;chat=%t;embeddings=%t", c.Remote.URL, c.Chat.Backend == ChatRemote, c.RemoteEmbeddings())
+}
+
+// checkName rejects a model or credential name that is too long or holds a
+// control character. Such a name is never legitimate, and these values are
+// shown on screen and sent in requests.
+func checkName(s string) error {
+	if len(s) > 256 {
+		return errors.New("the name is longer than 256 bytes")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return errors.New("the name contains a control character")
+		}
+	}
+	return nil
+}
+
+// UsesRemote reports whether any backend sends data to the remote endpoint.
+func (c Config) UsesRemote() bool {
+	return c.Chat.Backend == ChatRemote || c.RemoteEmbeddings()
+}
+
+// RemoteEmbeddings reports whether chunk text is sent to the remote endpoint.
+func (c Config) RemoteEmbeddings() bool {
+	return c.Search.Mode == SearchHybrid && c.Search.EmbeddingBackend == EmbedRemote
+}
+
+// ActiveEmbeddingModel is the embedding model in use, or "" for keyword
+// search.
+func (c Config) ActiveEmbeddingModel() string {
+	if c.Search.Mode != SearchHybrid {
+		return ""
+	}
+	if c.Search.EmbeddingBackend == EmbedRemote {
+		return c.Search.RemoteEmbeddingModel
+	}
+	return c.Search.EmbeddingModel
+}
+
+// EmbeddingIdentity names the embedding setup, to detect a change between
+// two configurations. It is "" for keyword search.
+func (c Config) EmbeddingIdentity() string {
+	if c.Search.Mode != SearchHybrid {
+		return ""
+	}
+	if c.Search.EmbeddingBackend == EmbedRemote {
+		return "remote " + c.Remote.URL + " " + c.Search.RemoteEmbeddingModel
+	}
+	return "local " + c.Search.EmbeddingModel
+}
+
+// Settings returns the index settings this configuration asks for.
+func (c Config) Settings() settings.Settings {
+	s := settings.Default()
+	if c.Chunking != nil {
+		if c.Chunking.MaxChars != 0 {
+			s.ChunkMaxChars = c.Chunking.MaxChars
+		}
+		s.ChunkOverlap = c.Chunking.Overlap
+	}
+	if m := c.ActiveEmbeddingModel(); m != "" {
+		s.EmbeddingModel = m
+	}
+	return s
+}
+
+// DefaultPath is the configuration file under the user configuration
+// directory.
+func DefaultPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("no user configuration directory: %w", err)
+	}
+	return filepath.Join(dir, "idxr", "config.json"), nil
+}
+
+const maxConfigBytes = 1 << 20
+
+// Load reads the configuration. exists is false, with no error, when there is
+// no file yet: that is a first run.
+func Load(path string) (cfg Config, exists bool, err error) {
+	raw, err := readRaw(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Default(), false, nil
+	}
+	if err != nil {
+		return Config{}, true, err
+	}
+	data, _ := json.Marshal(raw)
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, true, fmt.Errorf("configuration file %s: %w", path, err)
+	}
+	if err := cfg.Normalize(); err != nil {
+		return Config{}, true, fmt.Errorf("configuration file %s: %w", path, err)
+	}
+	return cfg, true, nil
+}
+
+func readRaw(path string) (map[string]any, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigBytes {
+		return nil, fmt.Errorf("configuration file %s is too large", path)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var raw map[string]any
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("configuration file %s is not valid JSON: %w", path, err)
+	}
+	return raw, nil
+}
+
+// Save writes the configuration with mode 0600 in a directory of mode 0700.
+// Keys already in the file that this version does not know are kept, at
+// every level, so a newer version's settings survive a rewrite by an older
+// one. The write is atomic: a temporary file in the same directory is
+// renamed over the old one.
+func Save(path string, cfg Config) error {
+	if err := cfg.Normalize(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create configuration directory: %w", err)
+	}
+
+	known, err := toMap(cfg)
+	if err != nil {
+		return err
+	}
+	merged := known
+	if existing, err := readRaw(path); err == nil {
+		merged = merge(existing, known)
+		if cfg.Chunking == nil {
+			delete(merged, "chunking")
+		}
+	}
+	data, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp") // created with mode 0600
+	if err != nil {
+		return fmt.Errorf("write configuration: %w", err)
+	}
+	tmpName := tmp.Name()
+	fail := func(err error) error {
+		tmp.Close()
+		os.Remove(tmpName)
+		return fmt.Errorf("write configuration: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("write configuration: %w", err)
+	}
+	return nil
+}
+
+func toMap(cfg Config) (map[string]any, error) {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// merge lays known over existing. Objects are merged key by key; any other
+// value from known replaces the existing one.
+func merge(existing, known map[string]any) map[string]any {
+	out := make(map[string]any, len(existing)+len(known))
+	for k, v := range existing {
+		out[k] = v
+	}
+	for k, v := range known {
+		if km, ok := v.(map[string]any); ok {
+			if em, ok := out[k].(map[string]any); ok {
+				out[k] = merge(em, km)
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}

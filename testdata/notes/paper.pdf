@@ -1,0 +1,73 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 315 >>
+stream
+BT /F1 11 Tf 72 720 Td 14 TL
+(Retrieval Notes for Small Corpora) Tj T*
+() Tj T*
+(This paper studies how a personal collection of notes can be searched) Tj T*
+(without a server. The first page introduces the problem and the terms.) Tj T*
+(A corpus is small when it holds fewer than fifty thousand passages.) Tj T*
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 283 >>
+stream
+BT /F1 11 Tf 72 720 Td 14 TL
+(Method) Tj T*
+() Tj T*
+(Reciprocal rank fusion merges a keyword ranking with a vector ranking.) Tj T*
+(The fusion constant is sixty, which needs no score calibration.) Tj T*
+(Each passage keeps its page number so a reader can verify the claim.) Tj T*
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 277 >>
+stream
+BT /F1 11 Tf 72 720 Td 14 TL
+(Results) Tj T*
+() Tj T*
+(Quantized vectors lose less than one percent recall on prose.) Tj T*
+(The zeppelin benchmark finished in nine milliseconds on a laptop.) Tj T*
+(A linear scan stays faster than an index below one million passages.) Tj T*
+ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000133 00000 n 
+0000000203 00000 n 
+0000000329 00000 n 
+0000000695 00000 n 
+0000000821 00000 n 
+0000001155 00000 n 
+0000001281 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1609
+%%EOF
