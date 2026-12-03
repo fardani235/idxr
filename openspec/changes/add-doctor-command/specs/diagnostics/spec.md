@@ -1,0 +1,148 @@
+# Spec Delta
+
+## Purpose
+
+Reports whether this machine can index and answer, check by check, so a
+failure is explained in one command instead of one error at a time.
+
+## ADDED Requirements
+
+### Requirement: Doctor command
+
+The tool SHALL run a `doctor` command that reports on the machine without a
+terminal and without requiring a configuration. It SHALL NOT create or change
+the index, the configuration, or any file in the indexed folder.
+
+#### Scenario: No configuration
+
+- **WHEN** doctor runs on a machine with no configuration
+- **THEN** it reports the missing configuration, still runs the checks that do
+  not need one, and exits 1
+
+#### Scenario: Read-only
+
+- **WHEN** doctor runs on an indexed folder
+- **THEN** the index file and every file in the folder are unchanged
+
+### Requirement: Report contents
+
+The report SHALL cover the runtime, the configuration, the folder,
+`pdftotext`, the index, free disk, the local model service, the chat model, and
+the embedding model. Each check SHALL carry one status, `ok`, `warn`, `fail`,
+or `skip`, a detail, and a hint when an action is needed.
+
+#### Scenario: Everything is present
+
+- **WHEN** every part is present and usable
+- **THEN** every check is `ok` or `skip` and the exit status is 0
+
+#### Scenario: pdftotext is missing
+
+- **WHEN** `pdftotext` is not installed
+- **THEN** its check is `warn`, the detail says PDF files are unreadable, and
+  Markdown is still reported as usable
+
+#### Scenario: The configuration is missing
+
+- **WHEN** a check needs the configuration and there is none
+- **THEN** that check is `skip`
+
+#### Scenario: The index is damaged
+
+- **WHEN** the integrity check on the index fails
+- **THEN** the index check is `fail` and its detail carries the integrity
+  result
+
+### Requirement: What counts as a failure
+
+A missing configuration, an unreadable folder, a damaged index, a configured
+model that is missing or unreachable, and a remote endpoint without a key
+SHALL be failures. A missing `pdftotext`, an absent index, low free disk, and a
+changed embedding model SHALL be warnings.
+
+#### Scenario: A configured model is missing
+
+- **WHEN** the configured chat model is not offered by the model service
+- **THEN** the chat check is `fail` and the exit status is 1
+
+#### Scenario: Optional parts are missing
+
+- **WHEN** `pdftotext` is missing and the folder was never indexed
+- **THEN** both checks are `warn` and the exit status is 0
+
+#### Scenario: Low disk
+
+- **WHEN** free space is below the recommended level but above the minimum
+- **THEN** the disk check is `warn`
+
+### Requirement: Exit status
+
+Doctor SHALL exit 0 when no check fails, 1 when at least one check fails, 2 on
+a usage error, and 128 plus the signal number when interrupted. A warning
+SHALL NOT change the exit status.
+
+#### Scenario: One failure
+
+- **WHEN** one check fails and the rest are ok or warn
+- **THEN** the exit status is 1
+
+#### Scenario: Usage error
+
+- **WHEN** an unknown flag is given
+- **THEN** the exit status is 2
+
+#### Scenario: Interrupted
+
+- **WHEN** doctor is interrupted while a probe runs
+- **THEN** the exit status is 130 for SIGINT or 143 for SIGTERM
+
+### Requirement: Machine-readable report
+
+With `--json`, doctor SHALL write one JSON document to standard output
+carrying `version` 1, `command`, `ok`, `error`, and `checks`. Each check SHALL
+carry `name`, `status`, `detail`, and `hint`. `error` SHALL be empty exactly
+when the exit status is 0.
+
+#### Scenario: A script reads the result
+
+- **WHEN** one check fails and `--json` is given
+- **THEN** `ok` is false, the failed check is in `checks` with its detail, and
+  `error` is not empty
+
+#### Scenario: Success
+
+- **WHEN** no check fails and `--json` is given
+- **THEN** `ok` is true and `error` is empty
+
+### Requirement: Text report and streams
+
+The text report SHALL be written to standard output, one line per check with
+its status and detail, followed by a summary. Usage errors and every other
+message for a person SHALL go to standard error.
+
+#### Scenario: The report is on standard output
+
+- **WHEN** doctor runs without `--json`
+- **THEN** standard output holds the report and standard error holds only
+  messages about failures of the command itself
+
+### Requirement: No data is sent
+
+Doctor SHALL NOT send note text, questions, or file names off the machine. A
+remote endpoint SHALL be contacted only for its model list.
+
+#### Scenario: The remote check
+
+- **WHEN** the remote endpoint is checked
+- **THEN** the only request holds no note text, no question, and no file name
+
+### Requirement: Interruption
+
+An interruption SHALL cancel any running probe, and doctor SHALL exit with 128
+plus the signal number. Doctor changes nothing, so there is no state to leave
+usable.
+
+#### Scenario: A slow model service
+
+- **WHEN** SIGINT arrives while the model service probe is waiting
+- **THEN** the command stops and exits 130
