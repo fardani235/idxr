@@ -28,6 +28,8 @@ server, no daemon, no database service, and no upload.
   an exit status for scripts.
 - Checks the machine with `idxr doctor`: one report of what is present, what
   is missing, and the command that fixes it.
+- Shows, checks, and writes its configuration with `idxr config`, from flags
+  and environment variables, for a machine with no terminal.
 - Writes its index outside the indexed folder and never modifies your notes.
 
 ## Requirements
@@ -115,9 +117,10 @@ Two commands index and answer without the chat, for a script, a scheduled
 job, an editor, or a container. They use the configuration, the index, and
 the search of the chat, and they never change the configuration.
 
-Run the setup screen once first (`./idxr ~/notes`, or `./idxr --setup`). The
-commands do not start from defaults: without a saved configuration they exit
-with status 1 and say so.
+Run the setup screen once first (`./idxr ~/notes`, or `./idxr --setup`), or
+write the configuration with `./idxr config set`; see
+[Configuration](#configuration). The commands do not start from defaults:
+without a saved configuration they exit with status 1 and say so.
 
 Update the index and print a one-line summary:
 
@@ -254,6 +257,140 @@ message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
 index.
 
+## Configuration
+
+The setup screen is the guided way to configure idxr. `config` is the way
+without a terminal: it shows the settings, checks them, and writes the file.
+
+```sh
+./idxr config
+```
+
+```text
+configuration  /home/you/.config/idxr/config.json, version 1
+folder         /home/you/notes
+chat           none
+search         keyword
+local          http://localhost:11434
+remote         https://api.openai.com/v1
+credential     keyring idxr, account api-key, env IDXR_API_KEY
+ok
+```
+
+The settings go to standard output. Each problem goes to standard error on a
+line of its own, and the last line of standard output is then `not usable`.
+The status is 0 when the settings are usable, 1 when they are not or the file
+cannot be read, and 2 for a usage error. With `--json`, standard output holds
+one document:
+
+```sh
+./idxr config --json
+```
+
+```json
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":""},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":""},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"}},"problems":[],"warning":"","error":""}
+```
+
+The document's `version` is the version of these documents, as for `index`
+and `ask`; the version of the configuration is `config.version`. `problems`
+holds one sentence per problem, and `config` is `null` when the file cannot
+be read. The `credential` names say where the API key is looked for. The key
+itself is never a setting and is never printed.
+
+### Where the settings come from
+
+The commands (`index`, `ask`, `doctor`, and `config`) build their settings
+from the defaults, then the configuration file, then the environment, then
+their flags. A variable that is empty is not set.
+
+| Variable | Flag of `config` | Setting in the file | Values |
+| --- | --- | --- | --- |
+| `IDXR_FOLDER` | `--folder` | `folder` | the folder to index |
+| `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
+| `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
+| `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
+| `IDXR_LOCAL_URL` | `--local-url` | `local.url` | an address on this machine |
+| `IDXR_REMOTE_URL` | `--remote-url` | `remote.url` | an `https` address |
+| `IDXR_SEARCH` | `--search` | `search.mode` | `keyword`, `hybrid` |
+| `IDXR_EMBED_BACKEND` | `--embed-backend` | `search.embedding_backend` | `local`, `remote` |
+| `IDXR_EMBED_MODEL` | `--embed-model` | `search.embedding_model` | a model of the local service |
+| `IDXR_REMOTE_EMBED_MODEL` | `--remote-embed-model` | `search.remote_embedding_model` | a model of the API endpoint |
+
+`index`, `ask`, and `doctor` take only `--folder`, which overrides
+`IDXR_FOLDER` for that run. A value idxr does not understand stops the
+command, and the message names the variable or flag it came from. `doctor`
+names the variables that changed the configuration, and `config` lists them
+on an `overrides` line.
+
+The terminal chat and the setup screen do not read these variables. They
+show and run what the setup screen saved, so a variable left in a shell
+cannot change what the screen shows or where it sends anything.
+
+The environment is laid over a saved configuration; it does not replace one.
+`index` and `ask` still stop when there is no file.
+
+A setting from the environment acts exactly as the same setting in the file
+would. A variable that changes the embedding model, for example, makes the
+next `index` run rebuild the embeddings, and the run says so.
+
+### Writing the file
+
+```sh
+./idxr config set --folder ~/notes --chat local --local-model llama3.2
+```
+
+`config set` starts from the current file, or from the defaults when there
+is none, lays the environment and then the flags over it, checks the result
+as `config` does, and writes it. Settings that are not given keep their
+value. An empty model flag (`--local-model ""`) clears that model; any other
+flag needs a value. The file is replaced in one step and has mode `0600`.
+
+Nothing is written, and the status is 1, when:
+
+- a value is not valid;
+- the folder does not exist, is not a folder, or contains idxr's own cache or
+  configuration directory, because idxr never writes inside the folder it
+  indexes;
+- the file is not valid, or was written by a newer idxr.
+
+The folder is written as an absolute path with symbolic links resolved, as
+the setup screen writes it.
+
+### A configuration that sends data out
+
+`config set` writes a remote backend when asked, and says:
+
+```text
+idxr: This configuration sends data off this machine to https://api.example.com/v1. Writing it confirmed nothing: index and ask refuse it until the setup screen has confirmed it for /home/you/notes. Run idxr --setup in a terminal for that.
+```
+
+Writing the file is not a confirmation, and neither is a variable. The
+confirmation is recorded with the index by the setup screen only, for one
+folder and one endpoint. Until then `index` and `ask` stop with status 1 and
+send nothing, and `doctor` does not contact the endpoint. The same holds
+when a variable or `config set` moves a confirmed configuration to another
+endpoint or makes it send more. So a machine with no terminal at all can be
+configured for the None and local backends, and not for a remote one.
+
+`config` checks the values and the folder only. It contacts no model
+service and does not read the keyring or the API key, so a remote
+configuration with no key is reported as usable here; `doctor` reports the
+missing key.
+
+### The version of the file
+
+The file records a `version`, now 1. A file from before the version is read
+as it is and migrated in memory; the next write, by the setup screen or by
+`config set`, records the version. Reading never writes, so
+`./idxr config set` with no flags is the way to migrate a file in place. The
+`configuration` line of `config` shows the version the file records, and says
+`version 0, read as 1` when an older file was migrated in memory.
+
+A file with a newer version than this idxr knows is refused, with both
+versions named, and is not written by anything: use the newer idxr. Keys
+that this idxr does not know are kept through every write, at every level,
+so an older idxr that reads the file ignores `version` and keeps it.
+
 ## Checking the machine
 
 When a run goes wrong, `doctor` shows in one place what the machine has and
@@ -294,6 +431,10 @@ line below it. The last line counts the statuses.
 | local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
 | chat model | the configured local model is not installed, the endpoint does not answer, there is no API key, or sending to the endpoint was never confirmed | the endpoint lists no models, or does not list the configured one (it may still work) |
 | embedding model | the configured local model is not installed, or the endpoint cannot be used | the endpoint lists no models or not the configured one, the index was embedded with another model, is out of date, or holds no embeddings |
+
+`doctor` examines the settings the commands run with: the file under the
+`IDXR_` variables of [Configuration](#configuration). When a variable is
+set, the configuration check names it.
 
 `doctor` runs before the first setup too. With no configuration, that is the
 failed check, the checks that need it are skipped, and the rest still run. A
@@ -383,7 +524,9 @@ from another machine, or changed by something else so that it sends data
 somewhere new, the next start shows the setup screen again and sends nothing
 until you confirm. `idxr index` and `idxr ask` cannot show that screen, so they
 stop with status 1 and send nothing. The confirmation is kept per folder: a
-run pointed at another folder with `--folder` needs its own. `idxr doctor`
+run pointed at another folder with `--folder` needs its own. Settings from
+the environment and a file written by `idxr config set` are held to the same
+rule: neither is a confirmation. `idxr doctor`
 follows the same rule: it asks a remote endpoint for its model list only
 under a confirmed configuration, and never sends text from the folder.
 
@@ -423,7 +566,7 @@ indexed; `c` shows the current file text and `r` re-indexes.
 
 | What | Where |
 | --- | --- |
-| Configuration | `config.json` in `idxr/` under the user configuration directory (`~/.config/idxr/` on Linux), mode `0600` |
+| Configuration | `config.json` in `idxr/` under the user configuration directory (`~/.config/idxr/` on Linux), mode `0600`, with a `version` |
 | Index | one directory per indexed folder in `idxr/` under the user cache directory (`~/.cache/idxr/` on Linux), mode `0700` |
 | API key | the operating system keyring |
 
@@ -544,6 +687,13 @@ without it.
   cannot name another program's keyring entry or an unrelated environment
   variable as the API key, and a change that sends data somewhere new is shown
   for confirmation first.
+- The `IDXR_` settings variables and `idxr config set` are trusted the same
+  way and no further. They cannot name the credential or carry the key, they
+  cannot point the local backend at another machine, and they cannot make a
+  command send anything the setup screen did not confirm. The terminal chat
+  ignores the variables. What `idxr config` prints is cleaned like every
+  other output, and keys in the file that idxr does not know are kept but
+  never printed.
 - An endpoint that quotes the API key back in an error message does not get
   it onto the screen or into a log: the key is removed from backend errors.
 - `idxr doctor` is read-only and holds to the rules above: it opens the index

@@ -67,10 +67,13 @@ type cmdEnv struct {
 // dispatch reports which non-interactive command the arguments name. A
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
-// like a command is given as ./index, ./ask, or ./doctor.
+// like a command is given as ./index, ./ask, ./doctor, or ./config.
 func dispatch(args []string) (command string, rest []string) {
-	if len(args) > 0 && (args[0] == "index" || args[0] == "ask" || args[0] == "doctor") {
-		return args[0], args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "index", "ask", "doctor", "config":
+			return args[0], args[1:]
+		}
 	}
 	return "", args
 }
@@ -82,6 +85,8 @@ func runCommand(e *cmdEnv, command string, args []string) int {
 		return runIndex(e, args)
 	case "doctor":
 		return runDoctor(e, args)
+	case "config":
+		return runConfig(e, args)
 	}
 	return runAsk(e, args)
 }
@@ -269,7 +274,7 @@ func openFailure(err error) string {
 	var refused *idxsession.EgressError
 	switch {
 	case errors.Is(err, idxsession.ErrNoConfig):
-		return "There is no configuration yet. Run idxr --setup in a terminal once; the commands use what it saves."
+		return "There is no configuration yet. Run idxr --setup in a terminal once, or write one with idxr config set; the commands use what is saved."
 	case errors.As(err, &refused):
 		return idxsession.EgressUnconfirmed + " Run idxr --setup in a terminal to check the choices and confirm them for " +
 			refused.Folder + ". Nothing has been sent."

@@ -785,3 +785,192 @@ func TestReadmeDoctorSection(t *testing.T) {
 	checks(t, realDoc) // checks the key set of every check
 	checks(t, shownDoc)
 }
+
+// The config command as a process, with the real environment: a machine
+// with no configuration is configured, checked, and used without a terminal.
+func TestHeadlessConfig(t *testing.T) {
+	m := newMachine(t, fixtureNotes(t), nil)
+	configFile := filepath.Join(m.base, "config", "idxr", "config.json")
+	if err := os.RemoveAll(filepath.Dir(configFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	r := m.run("", "config")
+	wantStatus(t, r, exitFailure)
+	if !strings.HasSuffix(r.stdout, "\nnot usable\n") || !strings.Contains(r.stderr, "IDXR_FOLDER") {
+		t.Fatalf("%q %q", r.stdout, r.stderr)
+	}
+	r = m.run("", "index")
+	wantStatus(t, r, exitFailure)
+	if !strings.Contains(r.stderr, "idxr config set") {
+		t.Fatalf("%s", r.stderr)
+	}
+	if _, err := os.Lstat(configFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the configuration was created: %v", err)
+	}
+
+	// The folder comes from the environment, the rest from flags.
+	plain := m.env
+	m.env = append(append([]string{}, plain...), "IDXR_FOLDER="+m.notes, "IDXR_CHAT=")
+	r = m.run("", "config", "set", "--search", "keyword", "--json")
+	wantStatus(t, r, exitOK)
+	doc, _ := document(t, r.stdout)
+	if doc["ok"] != true || doc["written"] != true || doc["path"] != configFile || r.stderr != "" {
+		t.Fatalf("%v %q", doc, r.stderr)
+	}
+	info, err := os.Stat(configFile)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", info, err)
+	}
+	m.env = plain
+	r = m.run("", "config")
+	wantStatus(t, r, exitOK)
+	if !strings.Contains(r.stdout, "folder         "+m.notes+"\n") || !strings.HasSuffix(r.stdout, "\nok\n") || r.stderr != "" {
+		t.Fatalf("%q %q", r.stdout, r.stderr)
+	}
+	wantStatus(t, m.run("", "index", "--quiet"), exitOK)
+	r = m.run("", "ask", "--json", "pricing")
+	if r.status != exitOK && r.status != exitNoPassage && r.status != exitFailure {
+		t.Fatalf("status %d: %s", r.status, r.stderr)
+	}
+	document(t, r.stdout)
+
+	// A variable changes a command and not the file.
+	saved, _ := os.ReadFile(configFile)
+	m.env = append(append([]string{}, plain...), "IDXR_FOLDER="+filepath.Join(m.base, "gone"))
+	wantStatus(t, m.run("", "index"), exitFailure)
+	wantStatus(t, m.run("", "config"), exitFailure)
+	wantStatus(t, m.run("", "config", "set"), exitFailure)
+	if now, _ := os.ReadFile(configFile); string(now) != string(saved) {
+		t.Fatalf("the file changed:\n%s", now)
+	}
+	// Usage errors and help, through main.
+	m.env = plain
+	wantStatus(t, m.run("", "config", "--bogus"), exitUsage)
+	wantStatus(t, m.run("", "config", "set", "extra"), exitUsage)
+	r = m.run("", "config", "set", "--help")
+	wantStatus(t, r, exitOK)
+	if r.stdout != "" || !strings.Contains(r.stderr, "IDXR_REMOTE_EMBED_MODEL") {
+		t.Fatalf("%q %q", r.stdout, r.stderr)
+	}
+	r = m.run("", "--help")
+	if !strings.Contains(r.stderr, "idxr config set [flags]") {
+		t.Fatalf("the main help does not list the command:\n%s", r.stderr)
+	}
+}
+
+// The configuration section of the README is held to the program: its
+// commands run, its examples have the program's lines and keys, and its
+// table lists every variable and flag.
+func TestReadmeConfigSection(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(readme), "\n## Configuration\n")
+	if !found {
+		t.Fatal("the README has no configuration section")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	blocks := func(lang string) []string {
+		var out []string
+		rest := section
+		for {
+			_, after, ok := strings.Cut(rest, "```"+lang+"\n")
+			if !ok {
+				return out
+			}
+			body, tail, _ := strings.Cut(after, "```")
+			out = append(out, strings.TrimSpace(body))
+			rest = tail
+		}
+	}
+
+	m := newMachine(t, fixtureNotes(t), nil)
+	if err := os.Symlink(m.bin, filepath.Join(m.base, "idxr")); err != nil {
+		t.Fatal(err)
+	}
+	commands := blocks("sh")
+	if len(commands) != 3 {
+		t.Fatalf("found %d commands in the section", len(commands))
+	}
+	outputs := map[string]string{}
+	for _, command := range commands {
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Env, cmd.Dir = m.env, m.base
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Errorf("%s\n  failed: %v\n%s%s", command, err, stdout.String(), stderr.String())
+		}
+		outputs[command] = stdout.String()
+	}
+
+	// The text example has the lines of the program, label for label, and
+	// the same values past the paths of this machine.
+	texts := blocks("text")
+	if len(texts) != 2 {
+		t.Fatalf("found %d text examples", len(texts))
+	}
+	shown := strings.Split(texts[0], "\n")
+	real := strings.Split(strings.TrimSpace(outputs["./idxr config"]), "\n")
+	if len(shown) != len(real) {
+		t.Fatalf("README shows %d lines, the program writes %d:\n%s", len(shown), len(real), outputs["./idxr config"])
+	}
+	for i := range real {
+		label, _, _ := strings.Cut(real[i], " ")
+		if label == "configuration" || label == "folder" {
+			if !strings.HasPrefix(shown[i], real[i][:15]) {
+				t.Errorf("line %d: README %q, program %q", i+1, shown[i], real[i])
+			}
+			continue
+		}
+		if shown[i] != real[i] {
+			t.Errorf("line %d: README %q, program %q", i+1, shown[i], real[i])
+		}
+	}
+	// The warning example is the sentence the program writes.
+	cfg := config.Default()
+	cfg.Folder, cfg.Chat.Backend, cfg.Remote.URL = "/home/you/notes", config.ChatRemote, "https://api.example.com/v1"
+	if want := "idxr: " + remoteWarning(cfg); texts[1] != want {
+		t.Errorf("README shows\n%s\nthe program writes\n%s", texts[1], want)
+	}
+
+	// The JSON example has the keys the program writes, at every level.
+	examples := blocks("json")
+	if len(examples) != 1 {
+		t.Fatalf("found %d JSON examples", len(examples))
+	}
+	var keysOf func(prefix string, v any, out *[]string)
+	keysOf = func(prefix string, v any, out *[]string) {
+		if m, ok := v.(map[string]any); ok {
+			for k, v := range m {
+				*out = append(*out, prefix+k)
+				keysOf(prefix+k+".", v, out)
+			}
+		}
+	}
+	realDoc, _ := document(t, outputs["./idxr config --json"])
+	shownDoc, _ := document(t, examples[0]+"\n")
+	var realKeys, shownKeys []string
+	keysOf("", realDoc, &realKeys)
+	keysOf("", shownDoc, &shownKeys)
+	sort.Strings(realKeys)
+	sort.Strings(shownKeys)
+	if strings.Join(realKeys, " ") != strings.Join(shownKeys, " ") {
+		t.Errorf("program writes %v\nREADME shows %v", realKeys, shownKeys)
+	}
+
+	// The table has a row for every variable, with its flag.
+	for i, name := range config.EnvNames() {
+		row := "| `" + name + "` | `--" + configFlags[i].name + "` |"
+		if !strings.Contains(section, row) {
+			t.Errorf("the table lacks the row %s", row)
+		}
+	}
+	// The set example wrote what it says.
+	saved, _, err := config.Load(filepath.Join(m.base, "config", "idxr", "config.json"))
+	if err != nil || saved.Chat.Backend != config.ChatLocal || saved.Chat.LocalModel != "llama3.2" || saved.Folder != m.notes {
+		t.Fatalf("%+v %v", saved, err)
+	}
+}

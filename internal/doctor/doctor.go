@@ -119,6 +119,9 @@ const (
 
 const noConfiguration = "no configuration"
 
+// envFolder is the variable that names the folder over the configuration.
+const envFolder = "IDXR_FOLDER"
+
 // Options say what to examine.
 type Options struct {
 	// Version is the version the binary reports.
@@ -303,7 +306,19 @@ func (d *run) configuration() Check {
 	case !exists:
 		return fail(CheckConfiguration, "there is none at "+d.opts.ConfigPath, hintSetup)
 	}
-	d.cfg = &cfg
+	// The commands lay the environment over the file, so the doctor examines
+	// what they would run with, and says which variables changed it.
+	effective, err := config.Apply(cfg, d.opts.Getenv, config.Overrides{})
+	if err != nil {
+		// The file loaded, so the value that is wrong came from a variable,
+		// or is one a variable brought into use. The setup screen does not
+		// read the variables and cannot fix that.
+		return fail(CheckConfiguration, configProblem(d.opts.ConfigPath, err), "correct or unset the IDXR_ variables, then run idxr config")
+	}
+	d.cfg = &effective
+	if set := config.Sources(d.opts.Getenv, config.Overrides{}); len(set) > 0 {
+		return ok(CheckConfiguration, d.opts.ConfigPath+", with "+strings.Join(set, ", ")+" from the environment")
+	}
 	return ok(CheckConfiguration, d.opts.ConfigPath)
 }
 
@@ -333,6 +348,10 @@ func (d *run) folder() Check {
 			return skip(CheckFolder, noConfiguration)
 		}
 		folder, hint = d.cfg.Folder, hintSetup
+		if d.opts.Getenv != nil && strings.TrimSpace(d.opts.Getenv(envFolder)) != "" {
+			// The setup screen does not change a folder the environment names.
+			hint = "set " + envFolder + " to the folder, or unset it"
+		}
 	}
 	d.rootWhy = "the folder cannot be used"
 	root, err := index.ResolveRoot(folder)

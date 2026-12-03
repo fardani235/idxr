@@ -32,7 +32,8 @@ type Options struct {
 	CacheBase string
 	// Folder overrides the configured folder for this run. It is not saved.
 	Folder string
-	// Getenv reads the environment; nil means no environment.
+	// Getenv reads the environment; nil means no environment. It supplies the
+	// API key, and the settings laid over the file when Config is not set.
 	Getenv func(string) string
 	// SecretsFor overrides the operating system keyring. It returns the store
 	// for one keyring account.
@@ -77,7 +78,7 @@ type Note struct {
 }
 
 // ErrNoConfig reports that there is no configuration file. The setup screen
-// is the only writer of that file.
+// and the config set command write it.
 var ErrNoConfig = errors.New("there is no configuration yet")
 
 // ErrNoIndex reports that the folder has no index and MustExist was set.
@@ -184,7 +185,13 @@ func Open(opts Options) (*Session, error) {
 		if !exists {
 			return nil, ErrNoConfig
 		}
-		cfg = loaded
+		// This is the non-interactive path, so the environment is laid over
+		// the file. A caller that passes Config, the terminal, is shown and
+		// runs exactly what the setup screen saved. The overlay cannot widen
+		// what is sent: the egress rule below is applied to its result.
+		if cfg, err = config.Apply(loaded, opts.Getenv, config.Overrides{}); err != nil {
+			return nil, err
+		}
 	}
 
 	folder := cfg.Folder

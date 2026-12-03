@@ -1,0 +1,67 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// FuzzLoad feeds Load any bytes as the configuration file. It never panics;
+// what it accepts has the current version and is valid; a newer version is
+// always refused; and a save of what it accepted loads again to the same
+// settings.
+func FuzzLoad(f *testing.F) {
+	for _, seed := range []string{
+		`{}`, `{"version": 1}`, `{"version": 0, "folder": "/n"}`, `{"version": 2}`, `{"version": -1}`,
+		`{"version": 1.5}`, `{"version": "1"}`, `{"version": null}`, `{"version": 1e999}`, `{"version": 99999999999999999999}`,
+		`{"chat": {"backend": "remote"}, "remote": {"url": "https://a.example/v1"}}`,
+		`{"chunking": {"max_chars": 900, "overlap": 100}, "x": [1, {"y": 2}]}`, `[]`, `null`, `{"version": 1}{"version": 9}`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, exists, err := Load(path)
+		if !exists {
+			t.Fatal("the file was not found")
+		}
+		var newer *NewerConfigError
+		if errors.As(err, &newer) {
+			if newer.Found <= CurrentVersion {
+				t.Fatalf("version %d was refused as newer", newer.Found)
+			}
+			// Nothing replaces a newer file.
+			if err := Save(path, Default()); !errors.As(err, &newer) {
+				t.Fatalf("a newer file was replaced: %v", err)
+			}
+			if now, _ := os.ReadFile(path); string(now) != string(data) {
+				t.Fatal("a newer file was changed")
+			}
+			return
+		}
+		if err != nil {
+			return
+		}
+		if cfg.Version != CurrentVersion {
+			t.Fatalf("loaded version %d", cfg.Version)
+		}
+		if again := cfg; again.Normalize() != nil {
+			t.Fatalf("what Load returned is not valid: %+v", cfg)
+		}
+		if err := Save(path, cfg); err != nil {
+			t.Fatalf("what Load accepted cannot be saved: %v", err)
+		}
+		saved, _, err := Load(path)
+		if err != nil {
+			t.Fatalf("what Save wrote cannot be loaded: %v", err)
+		}
+		if saved.Folder != cfg.Folder || saved.Chat != cfg.Chat || saved.Search != cfg.Search || saved.Local != cfg.Local ||
+			saved.Remote != cfg.Remote || saved.Credential != cfg.Credential || saved.Version != CurrentVersion {
+			t.Fatalf("a save changed the settings:\n%+v\n%+v", cfg, saved)
+		}
+	})
+}

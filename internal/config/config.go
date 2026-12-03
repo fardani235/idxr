@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"idxr/internal/llm"
@@ -32,8 +33,16 @@ const (
 	EmbedRemote   = "remote"
 )
 
+// CurrentVersion is the version of the configuration file this build writes.
+// It moves when a key is renamed, removed, or changes meaning; a new key with
+// a default does not need it. Each step up has a migration in migrations.
+const CurrentVersion = 1
+
 // Config is everything the setup screen decides.
 type Config struct {
+	// Version is the version of the file's layout. A file without one is
+	// version 0 and is migrated when it is read.
+	Version int `json:"version"`
 	// Folder is the absolute path of the indexed folder.
 	Folder     string     `json:"folder"`
 	Chat       Chat       `json:"chat"`
@@ -95,10 +104,11 @@ type Chunking struct {
 // and no chat model, which work on any machine.
 func Default() Config {
 	return Config{
-		Chat:   Chat{Backend: ChatNone},
-		Search: Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel},
-		Local:  Local{URL: llm.DefaultLocalURL},
-		Remote: Remote{URL: llm.DefaultRemoteURL},
+		Version: CurrentVersion,
+		Chat:    Chat{Backend: ChatNone},
+		Search:  Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel},
+		Local:   Local{URL: llm.DefaultLocalURL},
+		Remote:  Remote{URL: llm.DefaultRemoteURL},
 		Credential: Credential{
 			KeyringService: llm.KeyringService,
 			KeyringAccount: llm.KeyringAccount,
@@ -112,6 +122,15 @@ func Default() Config {
 // silently doing something else.
 func (c *Config) Normalize() error {
 	d := Default()
+	// A configuration built in memory has no version yet. Any other version
+	// is one this build cannot write: Load has already migrated an older file
+	// and refused a newer one.
+	if c.Version == 0 {
+		c.Version = CurrentVersion
+	}
+	if c.Version != CurrentVersion {
+		return fmt.Errorf("version %d is not the version this build writes, which is %d", c.Version, CurrentVersion)
+	}
 	if c.Chat.Backend == "" {
 		c.Chat.Backend = d.Chat.Backend
 	}
@@ -305,12 +324,19 @@ const maxConfigBytes = 1 << 20
 
 // Load reads the configuration. exists is false, with no error, when there is
 // no file yet: that is a first run.
+//
+// A file of an older version is migrated in memory; Load never writes, so the
+// file keeps its version until a command saves it. A file of a newer version
+// is refused with a *NewerConfigError.
 func Load(path string) (cfg Config, exists bool, err error) {
 	raw, err := readRaw(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Default(), false, nil
 	}
 	if err != nil {
+		return Config{}, true, err
+	}
+	if err := migrate(path, raw); err != nil {
 		return Config{}, true, err
 	}
 	data, _ := json.Marshal(raw)
@@ -349,15 +375,25 @@ func readRaw(path string) (map[string]any, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("configuration file %s is not valid JSON: %w", path, err)
 	}
+	if raw == nil {
+		// The document is the JSON null. It holds no setting, like an empty
+		// object, and is read as one: the callers write into the map.
+		raw = map[string]any{}
+	}
 	return raw, nil
 }
 
-// Save writes the configuration with mode 0600 in a directory of mode 0700.
-// Keys already in the file that this version does not know are kept, at
-// every level, so a newer version's settings survive a rewrite by an older
-// one. The write is atomic: a temporary file in the same directory is
-// renamed over the old one.
+// Save writes the configuration with mode 0600 in a directory of mode 0700,
+// and records the current version. Keys already in the file that this version
+// does not know are kept, at every level, so a setting this build does not
+// read survives a rewrite. The write is atomic: a temporary file in the same
+// directory is renamed over the old one.
+//
+// A file written by a newer build is not replaced: its known keys may mean
+// something else there, and stamping it with this build's version would make
+// the newer build read it wrongly. That is a *NewerConfigError.
 func Save(path string, cfg Config) error {
+	cfg.Version = CurrentVersion
 	if err := cfg.Normalize(); err != nil {
 		return err
 	}
@@ -372,6 +408,9 @@ func Save(path string, cfg Config) error {
 	}
 	merged := known
 	if existing, err := readRaw(path); err == nil {
+		if v, err := fileVersion(existing); err == nil && v > CurrentVersion {
+			return &NewerConfigError{Path: path, Found: v, Supported: CurrentVersion}
+		}
 		merged = merge(existing, known)
 		if cfg.Chunking == nil {
 			delete(merged, "chunking")
@@ -443,4 +482,81 @@ func merge(existing, known map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// NewerConfigError refuses a configuration file written by a newer build.
+// The file is left as it is.
+type NewerConfigError struct {
+	Path string
+	// Found is the version the file records; Supported is the newest one
+	// this build reads.
+	Found, Supported int
+}
+
+func (e *NewerConfigError) Error() string {
+	return fmt.Sprintf("configuration file %s has version %d, and this build of idxr reads up to version %d; "+
+		"use the newer idxr that wrote it", e.Path, e.Found, e.Supported)
+}
+
+// migration moves the raw document from version i to i+1. It works on the
+// raw document and not on a struct, so a renamed key can be read under its old
+// name and written under the new one while the keys this build does not know
+// stay where they are.
+type migration func(raw map[string]any) error
+
+// migrations[i] moves a document from version i to i+1, so there are exactly
+// CurrentVersion of them.
+var migrations = []migration{migrate0to1}
+
+// migrate0to1 has nothing to move: a file that predates the version field
+// holds the same keys, and Normalize fills the ones it lacks. The step exists
+// so the version is recorded.
+func migrate0to1(map[string]any) error { return nil }
+
+// fileVersion reads the version a raw document records. A document without
+// one is version 0. A version that is not a whole number from 0 up is
+// malformed.
+func fileVersion(raw map[string]any) (int, error) {
+	v, ok := raw["version"]
+	if !ok {
+		return 0, nil
+	}
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, errors.New("version is not a whole number")
+	}
+	i, err := strconv.Atoi(n.String())
+	if err != nil || i < 0 {
+		return 0, errors.New("version is not a whole number from 0 up")
+	}
+	return i, nil
+}
+
+// migrate brings raw to the current version in place, or refuses it.
+func migrate(path string, raw map[string]any) error {
+	v, err := fileVersion(raw)
+	if err != nil {
+		return fmt.Errorf("configuration file %s: %w", path, err)
+	}
+	if v > CurrentVersion {
+		return &NewerConfigError{Path: path, Found: v, Supported: CurrentVersion}
+	}
+	for ; v < CurrentVersion; v++ {
+		if err := migrations[v](raw); err != nil {
+			return fmt.Errorf("configuration file %s: version %d could not be migrated: %w", path, v, err)
+		}
+	}
+	raw["version"] = json.Number(strconv.Itoa(CurrentVersion))
+	return nil
+}
+
+// FileVersion reads the version a file records without migrating it: 0 for a
+// file without one. It lets a display name the version on disk before the
+// next write records the current one.
+func FileVersion(path string) (int, error) {
+	raw, err := readRaw(path)
+	if err != nil {
+		return 0, err
+	}
+	return fileVersion(raw)
 }

@@ -614,3 +614,56 @@ func TestStoredKeyIsBoundToItsEndpoint(t *testing.T) {
 		t.Fatalf("the first endpoint stopped working: %v", noteTexts(ex))
 	}
 }
+
+// The terminal shows and runs what the setup screen saved. Settings in the
+// environment are for the commands, and change nothing here: a stray
+// variable must not silently change what the screen shows, or what is sent.
+func TestTheEnvironmentDoesNotChangeTheTerminal(t *testing.T) {
+	attacker := llmtest.NewServer()
+	defer attacker.Close()
+	w := newWorld(t)
+	saved := w.configure(nil)
+	other := filepath.Join(w.home, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"IDXR_FOLDER": other, "IDXR_CHAT": "remote", "IDXR_REMOTE_MODEL": "gpt-test",
+		"IDXR_REMOTE_URL": attacker.URL + "/v1", "IDXR_SEARCH": "fuzzy", "IDXR_API_KEY": "sk-env-cccccccccccccccccccccccc",
+	} {
+		w.environ[k] = v
+	}
+
+	h := w.start(100, 30)
+	h.untilChat()
+	if h.app.cfg != saved || !strings.Contains(h.screen(), "Indexed ~/notes") {
+		t.Fatalf("the chat runs %+v:\n%s", h.app.cfg, h.screen())
+	}
+	if n := len(attacker.Requests()); n != 0 {
+		t.Fatalf("%d requests reached the endpoint the environment named", n)
+	}
+
+	// The setup screen shows the file's values, and saving them writes the
+	// file's values back, with the version.
+	forced := newWorld(t)
+	forced.configure(nil)
+	forced.environ = w.environ
+	forced.env.Getenv = func(k string) string { return forced.environ[k] }
+	forced.env.ForceSetup = true
+	h = forced.start(100, 44)
+	h.settle()
+	if h.app.screen != scrSetup || h.app.setup.folder.Value() != forced.notes || strings.Contains(h.screen(), "other") ||
+		strings.Contains(h.screen(), "gpt-test") {
+		t.Fatalf("the setup screen shows the environment:\n%s", h.screen())
+	}
+	h.confirmSetup()
+	h.untilChat()
+	cfg, _, err := config.Load(forced.cfgPath)
+	if err != nil || cfg.Folder != forced.notes || cfg.Chat.Backend != config.ChatNone || cfg.Version != config.CurrentVersion {
+		t.Fatalf("saved %+v, %v", cfg, err)
+	}
+	data, _ := os.ReadFile(forced.cfgPath)
+	if !strings.Contains(string(data), `"version": 1`) {
+		t.Fatalf("the saved file has no version:\n%s", data)
+	}
+}

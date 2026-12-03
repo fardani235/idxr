@@ -208,6 +208,72 @@ Existing files (version 0) are migrated on read; the next save writes
 version 1. An older build ignores the version key and preserves it through
 its unknown-key merge. No setting is renamed or removed.
 
+## Decisions made during implementation
+
+These were open when the work started. Each was decided, and is recorded
+here in place of a question.
+
+- **`Apply` returns an error.** The signature above returns only a `Config`,
+  but the result "is normalized again, so a bad value is reported rather than
+  used". `Apply` is `func Apply(cfg, getenv, overrides) (Config, error)`. With
+  an error it still returns the settings as they were laid over, for `config`
+  to show; they are not used. The error names the variable or flag that set
+  the rejected value. `Sources` lists what is laid over, for the `overrides`
+  line of `config` and the detail of the doctor's configuration check.
+- **`Save` refuses a newer file as well as `Load`.** The spec says a newer
+  file is refused and nothing is written. Every caller loads first, but the
+  merge in `Save` would stamp a newer file with this build's version, so the
+  rule is enforced in `Save` too.
+- **A file that is the JSON `null`** is read as an empty document, as before
+  the version. Found by fuzzing: the migration wrote into a nil map.
+- **A version that does not fit an integer** is refused as malformed, not as
+  newer.
+- **`Normalize` owns the in-memory version.** 0 becomes the current version;
+  any other value than the current one is rejected.
+- **The environment does not replace the file.** `index` and `ask` still
+  stop with no file when `IDXR_` variables are set. The no-configuration
+  message names `idxr config set`.
+- **Empty values.** A variable that is empty or white space is unset, and
+  values are trimmed. An empty flag is a usage error (most often an unset
+  variable in a script), except for the four model flags, where it clears
+  the model.
+- **The folder is written resolved**: absolute, with symbolic links resolved,
+  as the setup screen writes it. `config` shows it the same way.
+- **The remote address is always checked by `config`.** `Normalize` checks it
+  only when a backend uses it. The design lists "a valid local and remote
+  URL", so `config` and `config set` check an unused address too, and a bad
+  one is found when it is written. That check also names the variable or flag
+  that set the address, like the checks inside `Apply`.
+- **A file that cannot be read** (not valid, newer, not a regular file) ends
+  `config` and `config set` with status 1, nothing on standard output in the
+  text form, and `"config": null` in the document. Nothing is laid over an
+  unknown file and it is not replaced.
+- **The document has three more keys**: `path`, `written`, and `warning`.
+  `command` is `config` or `config set`. `error` is empty exactly when the
+  status is 0; with problems it is their count.
+- **The last line of the text form** is `ok`, `not usable`, `written`, or
+  `not written`. An `overrides` line appears when a variable or flag is in
+  effect. With no file the first line ends in `no file yet`. The first line
+  shows the version the file records; a file that was migrated in memory is
+  shown as `version 0, read as 1`, and a successful `config set` shows the
+  version it wrote.
+- **The remote warning is always given** when the written configuration
+  sends data out. `config set` does not open the index to see whether that
+  identity was confirmed before; the sentence is true in both cases.
+- **Unknown keys are kept and never printed.** The document holds the known
+  settings only.
+- **The doctor's hints.** When a variable names the folder or causes the
+  failure, the hint names the variable and not the setup screen, which does
+  not read it.
+- **`config` is a command name**, so a folder named `config` is given to the
+  terminal chat as `./config`, like `./index`, `./ask`, and `./doctor`.
+- **Egress and the overlay.** No code was added to the egress rule. The
+  overlay is applied before `session.Open` decides it, and the confirmed
+  identity names the address and what is sent, so a variable or `config set`
+  that adds a remote backend, changes the address, sends more, or names
+  another folder is refused. Tests hold this for `index`, `ask`, and
+  `doctor`, with a count of the requests that reached the endpoint.
+
 ## Open Questions
 
 None that change this design. A keyring-management command and an interactive

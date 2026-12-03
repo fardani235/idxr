@@ -1,0 +1,361 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"idxr/internal/config"
+	"idxr/internal/llm"
+	"idxr/internal/safetext"
+	idxsession "idxr/internal/session"
+)
+
+const configHelp = `idxr config prints the settings the commands run with and checks them.
+
+Usage:
+  idxr config [flags]        show and check the settings
+  idxr config set [flags]    write them to the configuration file
+
+The settings are built from the defaults, then the configuration file, then
+the environment, then the flags. idxr config shows the result and writes
+nothing; see idxr config set --help for writing it.
+
+The settings go to standard output and each problem goes to standard error on
+a line of its own. The settings are usable when every value is valid and the
+folder exists, is a folder, and does not hold idxr's own cache or
+configuration directory. The check contacts no model service and does not
+read the API key or the keyring.
+
+Exit status: 0 the settings are usable, 1 they are not or the file cannot be
+read, 2 usage error, 130 or 143 interrupted.
+` + configFlagsHelp
+
+const configSetHelp = `idxr config set writes the configuration file without a terminal.
+
+Usage:
+  idxr config set [flags]
+
+It starts from the current file, or from the defaults when there is none,
+lays the environment and then the flags over it, checks the result as idxr
+config does, and writes it. Settings that are not given keep their value, and
+keys in the file that this build does not know are kept. The file is replaced
+in one step, with mode 0600, and records the configuration version.
+
+Nothing is written when a value is invalid, when the folder does not exist or
+holds idxr's own cache or configuration directory, or when the file was
+written by a newer idxr. The status is then 1 and the file is as it was.
+
+The API key is not a setting: it stays in the keyring or in IDXR_API_KEY.
+
+A configuration that sends data off this machine is written as asked, but
+writing it confirms nothing. index and ask refuse it until the setup screen
+(idxr --setup, in a terminal) has confirmed it for the folder.
+
+Exit status: 0 written, 1 not written, 2 usage error, 130 or 143 interrupted.
+` + configFlagsHelp
+
+const configFlagsHelp = `
+Flags, each with the environment variable that sets the same value:
+
+  Folder
+    --folder folder             IDXR_FOLDER              the folder to index
+  Answers
+    --chat backend              IDXR_CHAT                none, local, or remote
+    --local-model model         IDXR_LOCAL_MODEL         chat model of the local service
+    --remote-model model        IDXR_REMOTE_MODEL        chat model of the API endpoint
+  Search
+    --search mode               IDXR_SEARCH              keyword or hybrid
+    --embed-backend backend     IDXR_EMBED_BACKEND       local or remote
+    --embed-model model         IDXR_EMBED_MODEL         embedding model of the local service
+    --remote-embed-model model  IDXR_REMOTE_EMBED_MODEL  embedding model of the API endpoint
+  Services
+    --local-url url             IDXR_LOCAL_URL           the local model service, on this machine
+    --remote-url url            IDXR_REMOTE_URL          the API endpoint, https
+  Output
+    --json                                               write one JSON document to standard output
+
+A flag overrides its variable. A variable that is empty is not set. An empty
+model flag clears that model; any other flag needs a value.
+`
+
+// configFlag is one setting flag of the config command.
+type configFlag struct {
+	name string
+	// mayBeEmpty says an empty value is a choice (no model) and not a mistake.
+	mayBeEmpty bool
+	target     func(*config.Overrides) **string
+}
+
+var configFlags = []configFlag{
+	{"folder", false, func(o *config.Overrides) **string { return &o.Folder }},
+	{"chat", false, func(o *config.Overrides) **string { return &o.Chat }},
+	{"local-model", true, func(o *config.Overrides) **string { return &o.LocalModel }},
+	{"remote-model", true, func(o *config.Overrides) **string { return &o.RemoteModel }},
+	{"local-url", false, func(o *config.Overrides) **string { return &o.LocalURL }},
+	{"remote-url", false, func(o *config.Overrides) **string { return &o.RemoteURL }},
+	{"search", false, func(o *config.Overrides) **string { return &o.Search }},
+	{"embed-backend", false, func(o *config.Overrides) **string { return &o.EmbeddingBackend }},
+	{"embed-model", true, func(o *config.Overrides) **string { return &o.EmbeddingModel }},
+	{"remote-embed-model", true, func(o *config.Overrides) **string { return &o.RemoteEmbeddingModel }},
+}
+
+// configDocument is the --json output of the config command. Its keys are a
+// contract; see documentVersion. Version is the version of the document;
+// the version of the configuration is config.version.
+type configDocument struct {
+	Version int    `json:"version"`
+	Command string `json:"command"`
+	OK      bool   `json:"ok"`
+	// Path is the configuration file. Written says config set replaced it.
+	Path    string `json:"path"`
+	Written bool   `json:"written"`
+	// Config is the effective settings, or null when the file cannot be
+	// read. It holds the names of where the API key is kept, never the key.
+	Config   *config.Config `json:"config"`
+	Problems []string       `json:"problems"`
+	Warning  string         `json:"warning"`
+	Error    string         `json:"error"`
+}
+
+func runConfig(e *cmdEnv, args []string) int {
+	set := len(args) > 0 && args[0] == "set"
+	name, help := "config", configHelp
+	if set {
+		name, help, args = "config set", configSetHelp, args[1:]
+	}
+	c := &common{name: name, flags: flag.NewFlagSet("idxr "+name, flag.ContinueOnError)}
+	c.flags.SetOutput(io.Discard)
+	c.flags.BoolVar(&c.json, "json", false, "")
+	values := make([]string, len(configFlags))
+	for i, f := range configFlags {
+		c.flags.StringVar(&values[i], f.name, "", "")
+	}
+
+	doc := configDocument{Version: documentVersion, Command: name, Problems: []string{}}
+	// end writes the document and returns status. failure is the document's
+	// error; it is empty exactly when status is 0.
+	end := func(status int, failure string, say bool) int {
+		if say {
+			e.say(failure)
+		}
+		if c.json {
+			doc.Error = failure
+			if err := e.writeDocument(doc); err != nil {
+				e.say("The settings could not be written to standard output: " + err.Error())
+				return exitFailure
+			}
+		}
+		return status
+	}
+
+	err := c.flags.Parse(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(e.stderr, help)
+		return exitOK
+	case err != nil:
+		c.json = c.json || wantsJSON(args)
+		return end(exitUsage, c.usage(sentence(err.Error())), true)
+	case c.flags.NArg() > 0:
+		c.json = c.json || wantsJSON(c.flags.Args())
+		problem := name + " takes no argument; every setting is a flag"
+		if !set && c.flags.Arg(0) == "set" {
+			problem = "set comes first: idxr config set [flags]"
+		}
+		return end(exitUsage, c.usage(problem), true)
+	}
+	var over config.Overrides
+	given := map[string]bool{}
+	c.flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	for i, f := range configFlags {
+		if !given[f.name] {
+			continue
+		}
+		// An empty value is most often an unset variable in a script. It is
+		// reported, not read as "use the default".
+		if strings.TrimSpace(values[i]) == "" && !f.mayBeEmpty {
+			return end(exitUsage, c.usage("The value given with --"+f.name+" is empty"), true)
+		}
+		*f.target(&over) = &values[i]
+	}
+
+	path := e.configPath
+	if path == "" {
+		if path, err = config.DefaultPath(); err != nil {
+			return end(exitFailure, sentence(err.Error())+".", true)
+		}
+	}
+	doc.Path = path
+	cfg, exists, err := config.Load(path)
+	if err != nil {
+		// A file that cannot be read is not overlaid or replaced: what it
+		// holds is unknown, and a newer build's file is not this one's to
+		// rewrite.
+		return end(exitFailure, sentence(err.Error())+".", true)
+	}
+
+	cfg, problems := effectiveSettings(e, cfg, over, path)
+	doc.Config, doc.Problems = &cfg, problems
+	// The version the file records now, for the first line of the text form.
+	// A file without one is 0 and is read as the current version.
+	stored := cfg.Version
+	if exists {
+		if v, err := config.FileVersion(path); err == nil {
+			stored = v
+		}
+	}
+	if e.ctx.Err() != nil {
+		return end(e.interrupted(), interruptedText, true)
+	}
+
+	failure, warning := "", ""
+	switch {
+	case len(problems) > 0:
+		failure = plural(len(problems), "problem", "problems")
+		if set {
+			failure = "The configuration was not written: " + failure
+		}
+	case set:
+		if err := config.Save(path, cfg); err != nil {
+			failure = "The configuration was not written: " + sentence(err.Error())
+		} else {
+			doc.Written = true
+			stored = cfg.Version // the file now records this version
+			warning = remoteWarning(cfg)
+		}
+	}
+	doc.OK, doc.Warning = failure == "", warning
+
+	if !c.json {
+		result := "ok"
+		switch {
+		case failure != "" && set:
+			result = "not written"
+		case failure != "":
+			result = "not usable"
+		case set:
+			result = "written"
+		}
+		text := configText(path, exists || doc.Written, cfg, stored, config.Sources(e.getenv, over), result)
+		if _, err := io.WriteString(e.stdout, text); err != nil {
+			e.say("The settings could not be written to standard output: " + err.Error())
+			return exitFailure
+		}
+	}
+	for _, p := range problems {
+		e.say(p)
+	}
+	if warning != "" {
+		e.say(warning)
+	}
+	if failure != "" {
+		// The problems were said one by one. A failed write was not.
+		return end(exitFailure, failure+".", len(problems) == 0)
+	}
+	return end(exitOK, "", false)
+}
+
+// effectiveSettings lays the environment and the flags over cfg and checks
+// the result. It returns the settings to show and what is wrong with them,
+// one sentence each; with no problem the settings are usable and are what
+// config set writes. It contacts nothing, reads no key, and writes nothing.
+func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path string) (config.Config, []string) {
+	problems := []string{}
+	// A problem starts with the key it is about, so it is not capitalised.
+	add := func(text string) { problems = append(problems, strings.TrimSuffix(text, ".")+".") }
+
+	cfg, err := config.Apply(cfg, e.getenv, over)
+	if err != nil {
+		add(err.Error())
+	} else if !cfg.UsesRemote() {
+		// An endpoint that is not in use is not checked when the file is
+		// loaded. It is checked here, so a bad address is found when it is
+		// written and not on the day a backend is switched to it.
+		if _, err := llm.CheckRemoteURL(cfg.Remote.URL); err != nil {
+			msg := "remote.url: " + strings.TrimSuffix(err.Error(), ".")
+			switch {
+			case over.RemoteURL != nil:
+				msg += " (set by --remote-url)"
+			case e.getenv != nil && strings.TrimSpace(e.getenv("IDXR_REMOTE_URL")) != "":
+				msg += " (set by IDXR_REMOTE_URL)"
+			}
+			add(msg)
+		}
+	}
+	if strings.TrimSpace(cfg.Folder) == "" {
+		add("folder: none is set; give one with --folder or IDXR_FOLDER")
+	} else if root, err := idxsession.CheckFolder(cfg.Folder, e.cacheBase, path); err != nil {
+		add("folder: " + err.Error())
+	} else {
+		// The file holds the folder the index is keyed by: absolute, with
+		// symbolic links resolved, as the setup screen saves it.
+		cfg.Folder = root
+	}
+	return cfg, problems
+}
+
+// remoteWarning says that writing a configuration confirmed nothing. It is
+// "" for a configuration that sends nothing off the machine.
+func remoteWarning(cfg config.Config) string {
+	if !cfg.UsesRemote() {
+		return ""
+	}
+	return "This configuration sends data off this machine to " + cfg.Remote.URL +
+		". Writing it confirmed nothing: index and ask refuse it until the setup screen has confirmed it for " +
+		cfg.Folder + ". Run idxr --setup in a terminal for that."
+}
+
+// configText is the settings for a person: one line per group, then the
+// result. stored is the version the file records; a file that was migrated in
+// memory is named with both versions. Every value is cleaned of what a
+// terminal would act on.
+func configText(path string, exists bool, cfg config.Config, stored int, sources []string, result string) string {
+	file := path + ", no file yet"
+	if exists {
+		if stored != cfg.Version {
+			file = fmt.Sprintf("%s, version %d, read as %d", path, stored, cfg.Version)
+		} else {
+			file = fmt.Sprintf("%s, version %d", path, cfg.Version)
+		}
+	}
+	chat := cfg.Chat.Backend
+	switch cfg.Chat.Backend {
+	case config.ChatLocal:
+		chat += ", model " + orNone(cfg.Chat.LocalModel)
+	case config.ChatRemote:
+		chat += ", model " + orNone(cfg.Chat.RemoteModel)
+	}
+	search := cfg.Search.Mode
+	if cfg.Search.Mode == config.SearchHybrid {
+		search += ", embeddings " + cfg.Search.EmbeddingBackend + ", model " + orNone(cfg.ActiveEmbeddingModel())
+	}
+	rows := [][2]string{
+		{"configuration", file},
+		{"folder", orNone(cfg.Folder)},
+		{"chat", chat},
+		{"search", search},
+		{"local", cfg.Local.URL},
+		{"remote", cfg.Remote.URL},
+		{"credential", "keyring " + cfg.Credential.KeyringService + ", account " + cfg.Credential.KeyringAccount +
+			", env " + cfg.Credential.Env},
+	}
+	if len(sources) > 0 {
+		rows = append(rows, [2]string{"overrides", strings.Join(sources, ", ")})
+	}
+	var b strings.Builder
+	for _, r := range rows {
+		fmt.Fprintf(&b, "%-13s  %s\n", r[0], safetext.Line(r[1]))
+	}
+	b.WriteString(result + "\n")
+	return b.String()
+}
+
+func orNone(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "(none)"
+	}
+	return s
+}

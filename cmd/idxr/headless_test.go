@@ -246,6 +246,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"./index"}, "", []string{"./index"}},
 		{[]string{"./ask"}, "", []string{"./ask"}},
 		{[]string{"./doctor"}, "", []string{"./doctor"}},
+		{[]string{"./config"}, "", []string{"./config"}},
 		{[]string{"Doctor"}, "", []string{"Doctor"}},
 		{[]string{"notes", "doctor"}, "", []string{"notes", "doctor"}},
 		{[]string{"Index"}, "", []string{"Index"}},
