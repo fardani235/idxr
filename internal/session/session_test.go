@@ -124,7 +124,7 @@ func TestOpenConfiguredFolder(t *testing.T) {
 	if s.RootPath != w.notes || s.Root == nil || s.Store == nil || s.Engine == nil {
 		t.Fatalf("session: %+v", s)
 	}
-	if s.Chat != nil || s.Embedder != nil || s.Engine.Embedder != nil || len(s.Notes) != 0 || s.Rebuilt {
+	if s.Chat != nil || s.Embedder != nil || s.Engine.Embedder != nil || len(s.Notes) != 0 || s.Rebuilt != "" {
 		t.Fatalf("a keyword configuration without a chat model built clients: %+v", s)
 	}
 	sum, err := s.Indexer(nil).Run(context.Background())
@@ -470,7 +470,7 @@ func TestOpenMustExist(t *testing.T) {
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("the old index was removed: %v", err)
 	}
-	if s, err = Open(w.options()); err != nil || !s.Rebuilt {
+	if s, err = Open(w.options()); err != nil || s.Rebuilt == "" {
 		t.Fatalf("a normal open did not rebuild: %v", err)
 	}
 	s.Close()

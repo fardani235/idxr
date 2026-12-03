@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -711,11 +712,13 @@ func TestIndexOfAnotherSchemaVersion(t *testing.T) {
 	}
 	s.Close()
 
+	// A newer build wrote it: no run of this build can use it, and none
+	// deletes it, so it is a failure with the two ways out.
 	before := tree(t, b.base)
 	r := b.run()
-	want(t, r, CheckIndex, Warn, "written by another version (schema 999, this build uses "+index.SchemaVersion+")", "idxr index")
-	if !r.OK() {
-		t.Fatal("an index of another version is a failure")
+	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 1); this build refuses it and leaves it as it is", "use the newer idxr")
+	if r.OK() || !strings.Contains(c.Hint, "remove the index file and run idxr index") {
+		t.Fatalf("a newer index: %+v", c)
 	}
 	// Doctor reports it; it does not rebuild it.
 	if after := tree(t, b.base); after != before {
@@ -1555,4 +1558,112 @@ func TestInterruptedRunReportsWhatFinished(t *testing.T) {
 	if !r.Interrupted || len(r.Checks) != 0 {
 		t.Fatalf("%+v", r)
 	}
+}
+
+// index-migrations-and-maintenance 1.3, 2.2: for an index of an older
+// schema the doctor says what the next run does, upgrade or rebuild, with
+// the reason and what a rebuild embeds again. It reads the plan and writes
+// nothing.
+func TestOlderIndexSaysWhatComesNext(t *testing.T) {
+	setVersion := func(b *bench, version string) {
+		t.Helper()
+		s, err := index.Open(b.indexFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if err := s.SetMeta(index.MetaSchemaVersion, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unchanged := func(b *bench, before string) {
+		t.Helper()
+		if after := tree(t, b.base); after != before {
+			t.Fatalf("the doctor changed something:\n%s\n---\n%s", before, after)
+		}
+	}
+
+	t.Run("upgrade", func(t *testing.T) {
+		b := newBench(t)
+		b.build(b.configure(nil))
+		ran := false
+		t.Cleanup(index.SetMigrationsForTest(2, []index.Step{{To: 2, Apply: func(context.Context, *sql.Tx) error {
+			ran = true
+			return nil
+		}}}))
+		before := tree(t, b.base)
+		r := b.run()
+		want(t, r, CheckIndex, Warn, "was written by another version (schema 1, this build uses 2); the next run upgrades this index in place and keeps its passages", "idxr index")
+		if !r.OK() || ran {
+			t.Fatalf("report ok %v, step ran %v", r.OK(), ran)
+		}
+		unchanged(b, before)
+	})
+
+	t.Run("rebuild, keyword search", func(t *testing.T) {
+		b := newBench(t)
+		b.build(b.configure(nil))
+		t.Cleanup(index.SetMigrationsForTest(2, []index.Step{{To: 2, Destructive: true}}))
+		before := tree(t, b.base)
+		r := b.run()
+		c := want(t, r, CheckIndex, Warn, "the next run rebuilds this index because the change to schema version 2 cannot keep the stored passages", "idxr index")
+		if !r.OK() || strings.Contains(c.Detail, "embed") {
+			t.Fatalf("check: %+v", c)
+		}
+		unchanged(b, before)
+	})
+
+	t.Run("rebuild, local embeddings", func(t *testing.T) {
+		b := newBench(t)
+		srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10), llmtest.EmbedModel("nomic-embed-text"))
+		defer srv.Close()
+		b.build(b.configure(hybrid(srv)))
+		setVersion(b, "0")
+		before := tree(t, b.base)
+		embeds := srv.Count("/api/embed")
+		r := b.run()
+		want(t, r, CheckIndex, Warn, "(schema 0, this build uses 1); the next run rebuilds this index because this build has no upgrade from schema version 0 to 1, and embeds every passage again with nomic-embed-text (local)", "idxr index")
+		if srv.Count("/api/embed") != embeds {
+			t.Fatal("the doctor embedded something")
+		}
+		unchanged(b, before)
+	})
+
+	t.Run("rebuild, remote embeddings", func(t *testing.T) {
+		b := newBench(t)
+		srv := llmtest.NewServer()
+		defer srv.Close()
+		srv.Key = "sk-doctor-SECRET"
+		b.environ[llm.KeyEnvVar] = srv.Key
+		b.build(b.configure(func(c *config.Config) {
+			c.Remote.URL = srv.URL + "/v1"
+			c.Search.Mode = config.SearchHybrid
+			c.Search.EmbeddingBackend = config.EmbedRemote
+			c.Search.RemoteEmbeddingModel = "embed-test"
+		}))
+		setVersion(b, "0")
+		before, sent := tree(t, b.base), len(srv.Requests())
+		r := b.run()
+		host := strings.TrimPrefix(srv.URL, "http://")
+		c := want(t, r, CheckIndex, Warn, "and sends every passage to "+host+" again to embed it with embed-test, once that is confirmed again in the setup screen", "idxr index")
+		if strings.Contains(c.Detail, "SECRET") || strings.Contains(c.Detail, secretText) {
+			t.Fatalf("the detail carries a secret: %s", c.Detail)
+		}
+		// The index could not be read, so the endpoint is not contacted.
+		if n := len(srv.Requests()); n != sent {
+			t.Fatalf("%d requests reached the endpoint", n-sent)
+		}
+		unchanged(b, before)
+	})
+
+	t.Run("a version that is not a number", func(t *testing.T) {
+		b := newBench(t)
+		b.build(b.configure(nil))
+		setVersion(b, "\x1b[2Jv9; rm -rf")
+		r := b.run()
+		c := want(t, r, CheckIndex, Warn, "the next run rebuilds this index because it records no schema version this build can read", "idxr index")
+		if strings.Contains(c.Detail, "\x1b") {
+			t.Fatalf("an escape sequence is in the report: %q", c.Detail)
+		}
+	})
 }

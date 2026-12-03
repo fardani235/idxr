@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -42,7 +43,17 @@ type indexDocument struct {
 	Warning   string            `json:"warning"`
 	Problems  []problemDocument `json:"problems"`
 	Error     string            `json:"error"`
+	// The sizes are measured after the run. Maintained says the run was
+	// large enough for the index to be analysed and its full-text index
+	// optimised afterwards.
+	IndexBytes  int64 `json:"index_bytes"`
+	VectorBytes int64 `json:"vector_bytes"`
+	Maintained  bool  `json:"maintained"`
 }
+
+// sizesTimeout bounds measuring the index for the document of a run that did
+// not maintain it.
+const sizesTimeout = 10 * time.Second
 
 type problemDocument struct {
 	Path   string `json:"path"`
@@ -65,9 +76,11 @@ func (e *cmdEnv) progressLines(quiet bool) func(index.Progress) {
 			return
 		}
 		last = time.Now()
-		if p.Phase == "embed" {
+		switch p.Phase {
+		case "maintain":
+		case "embed":
 			e.say(fmt.Sprintf("embedded %d of %d passages", p.Done, p.Total))
-		} else {
+		default:
 			e.say(fmt.Sprintf("read %d of %d files", p.Done, p.Total))
 		}
 	}
@@ -79,6 +92,26 @@ func indexSummary(folder string, sum index.Summary) string {
 	return fmt.Sprintf("Indexed %s: %s with text, %s (%d read, %d unchanged, %d removed), %s.",
 		safetext.Line(folder), plural(sum.Files, "file", "files"), plural(sum.Chunks, "passage", "passages"),
 		sum.Indexed, sum.Unchanged, sum.Removed, plural(len(sum.Problems), "problem", "problems"))
+}
+
+// rebuildWarning discloses a rebuild: why every file was read again, how many
+// passages were embedded again, and with what. embeddedWith names the model
+// and the backend, and the address when the passages left the machine. It is
+// a warning, so --quiet does not hide it and a document carries it. It is ""
+// for a run that rebuilt nothing.
+func rebuildWarning(sum index.Summary, embeddedWith string) string {
+	if sum.Rebuilt == "" {
+		return ""
+	}
+	w := "The index was rebuilt because " + sum.Rebuilt + "."
+	if sum.Embedded > 0 {
+		verb := "were"
+		if sum.Embedded == 1 {
+			verb = "was"
+		}
+		w += fmt.Sprintf(" %s %s embedded with %s.", plural(sum.Embedded, "passage", "passages"), verb, embeddedWith)
+	}
+	return w
 }
 
 const cancelledText = "Indexing was cancelled. The previous index is still in use, with %s updated before the cancel."
@@ -142,8 +175,16 @@ func runIndex(e *cmdEnv, args []string) int {
 	doc.Files, doc.Passages, doc.Total = sum.Files, sum.Chunks, sum.Total
 	doc.Indexed, doc.Unchanged, doc.Removed = sum.Indexed, sum.Unchanged, sum.Removed
 	doc.Rebuilt = sum.Rebuilt
-	if sess.Rebuilt && doc.Rebuilt == "" {
-		doc.Rebuilt = "the index was written by another version"
+	doc.Maintained, doc.IndexBytes, doc.VectorBytes = sum.Maintained, sum.IndexBytes, sum.VectorBytes
+	if c.json && !sum.Maintained {
+		// The document carries the sizes of every run. A run too small to
+		// maintain the index did not measure it, and a run that was
+		// interrupted has a context that is over.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), sizesTimeout)
+		if ib, vb, err := sess.Store.Sizes(ctx); err == nil {
+			doc.IndexBytes, doc.VectorBytes = ib, vb
+		}
+		cancel()
 	}
 	for _, p := range sum.Problems {
 		doc.Problems = append(doc.Problems, problemDocument{Path: p.Path, Status: p.Status, Reason: p.Reason})
@@ -151,6 +192,9 @@ func runIndex(e *cmdEnv, args []string) int {
 
 	// Warnings: what a person should know about a run that still finished.
 	var warnings []string
+	if w := rebuildWarning(sum, sess.EmbeddedWith()); w != "" {
+		warnings = append(warnings, w)
+	}
 	if sum.EmbedError != "" {
 		warnings = append(warnings, "Keyword search only for now: "+sum.EmbedError+".")
 	}
@@ -162,11 +206,20 @@ func runIndex(e *cmdEnv, args []string) int {
 	}
 	doc.Warning = strings.Join(warnings, " ")
 
+	// A run that stopped part way still says that it rebuilt the index and
+	// what it embedded before it stopped: those passages were sent.
+	stopped := func() {
+		if w := rebuildWarning(sum, sess.EmbeddedWith()); w != "" {
+			e.say(w)
+		}
+	}
 	if sum.Cancelled || e.ctx.Err() != nil {
 		doc.Cancelled = true
+		stopped()
 		return end(e.interrupted(), fmt.Sprintf(cancelledText, plural(sum.Indexed, "file", "files")))
 	}
 	if runErr != nil {
+		stopped()
 		return end(exitFailure, "Indexing stopped: "+sentence(runErr.Error())+". The previous index is still in use.")
 	}
 
@@ -177,12 +230,14 @@ func runIndex(e *cmdEnv, args []string) int {
 		e.say(w)
 	}
 	if !c.quiet {
-		if doc.Rebuilt != "" {
-			e.say("every file was re-read because " + doc.Rebuilt)
+		if sum.Rebuilt == "" && sum.Embedded > 0 {
+			e.say(fmt.Sprintf("embedded %s with %s", plural(sum.Embedded, "passage", "passages"), sess.EmbeddedWith()))
 		}
-		if sum.Embedded > 0 {
-			e.say(fmt.Sprintf("embedded %s with %s", plural(sum.Embedded, "passage", "passages"), sess.Config.ActiveEmbeddingModel()))
-		}
+	}
+	// The sizes are a result, not progress: --quiet does not hide them, as it
+	// does not hide the rebuild warning.
+	if sum.Maintained {
+		e.say(fmt.Sprintf("index %s, vectors %s", index.FormatBytes(sum.IndexBytes), index.FormatBytes(sum.VectorBytes)))
 	}
 	if !c.json {
 		if _, err := fmt.Fprintln(e.stdout, indexSummary(sess.RootPath, sum)); err != nil {

@@ -232,7 +232,7 @@ func (a *App) checkFolder(folder string) (string, error) {
 // openIndex opens a session for the configured folder: the index, the model
 // clients, and the egress rule. A confirmation the user has just given in the
 // setup screen is recorded by the session.
-func (a *App) openIndex() (rebuilt bool, err error) {
+func (a *App) openIndex() error {
 	a.closeIndex()
 	cfg := a.cfg
 	sess, err := session.Open(session.Options{
@@ -249,11 +249,11 @@ func (a *App) openIndex() (rebuilt bool, err error) {
 		a.egressConfirmed = false // the confirmation was used, or did not apply
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	a.sess = sess
 	a.useSession()
-	return sess.Rebuilt, nil
+	return nil
 }
 
 // useSession points the screens at the session's index and model clients.
@@ -411,10 +411,12 @@ type indexProgressMsg struct {
 }
 
 type indexDoneMsg struct {
-	run     int
-	sum     index.Summary
-	err     error
-	rebuilt bool
+	run int
+	sum index.Summary
+	err error
+	// embeddedWith names the model, the backend, and a remote address the
+	// run embedded with; see session.EmbeddedWith.
+	embeddedWith string
 }
 
 // startIndexing opens the index and brings it up to date in a goroutine.
@@ -424,7 +426,7 @@ func (a *App) startIndexing() tea.Cmd {
 	// confirmed in the setup screen on this machine, for this folder. One
 	// that was not (a file that was edited, copied in, or planted) is shown
 	// in setup first; nothing is sent until the user confirms.
-	rebuilt, err := a.openIndex()
+	err := a.openIndex()
 	var refused *session.EgressError
 	switch {
 	case errors.As(err, &refused):
@@ -448,10 +450,11 @@ func (a *App) startIndexing() tea.Cmd {
 		default: // the interface is behind; a later event supersedes this one
 		}
 	})
+	embeddedWith := a.sess.EmbeddedWith()
 	go func() {
 		sum, err := ix.Run(ctx)
 		close(done)
-		events <- indexDoneMsg{run: run, sum: sum, err: err, rebuilt: rebuilt}
+		events <- indexDoneMsg{run: run, sum: sum, err: err, embeddedWith: embeddedWith}
 	}()
 	return waitIndex(events)
 }
@@ -505,15 +508,22 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 			folder, plural(sum.Files, "file", "files"), plural(sum.Chunks, "passage", "passages"),
 			sum.Indexed, sum.Unchanged, sum.Removed)})
 	}
-	if msg.rebuilt {
-		notes = append(notes, note{noteInfo, "The index was rebuilt because it was written by another version."})
-	}
-	if sum.Rebuilt != "" {
-		notes = append(notes, note{noteInfo, "Every file was re-read because " + sum.Rebuilt + "."})
-	}
-	if sum.Embedded > 0 {
+	switch {
+	case sum.Rebuilt != "":
+		// A rebuild read everything again, and embedded it again. Say why,
+		// how much, and where the text went.
+		text := "The index was rebuilt because " + safetext.Line(sum.Rebuilt) + "."
+		if sum.Embedded > 0 {
+			text += " " + embeddedSentence(sum.Embedded, msg.embeddedWith)
+		}
+		notes = append(notes, note{noteInfo, text})
+	case sum.Embedded > 0:
 		notes = append(notes, note{noteInfo, fmt.Sprintf("Embedded %s with %s.",
 			plural(sum.Embedded, "passage", "passages"), safetext.Line(a.cfg.ActiveEmbeddingModel()))})
+	}
+	if sum.Maintained {
+		notes = append(notes, note{noteInfo, fmt.Sprintf("The index was tidied: index %s, vectors %s.",
+			index.FormatBytes(sum.IndexBytes), index.FormatBytes(sum.VectorBytes))})
 	}
 	if sum.EmbedError != "" {
 		notes = append(notes, note{noteWarn, "Keyword search only for now: " + safetext.Line(sum.EmbedError) + "."})
@@ -540,6 +550,17 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 	return a.openChat()
 }
 
+// embeddedSentence reports the embedding a rebuild caused: how many passages,
+// and with what. with comes from session.EmbeddedWith and can quote the
+// configuration.
+func embeddedSentence(n int, with string) string {
+	verb := "were"
+	if n == 1 {
+		verb = "was"
+	}
+	return fmt.Sprintf("%s %s embedded with %s.", plural(n, "passage", "passages"), verb, safetext.Line(with))
+}
+
 func (a *App) indexingView() string {
 	p := a.idxProgress
 	inner := a.w - 4
@@ -551,6 +572,10 @@ func (a *App) indexingView() string {
 		unit, label = "passages", "Embedding with "+safetext.Line(a.cfg.ActiveEmbeddingModel())
 	}
 	count := fmt.Sprintf("  %d/%d %s", p.Done, p.Total, unit)
+	if p.Phase == "maintain" {
+		// The work is done; the index is being optimised and compacted.
+		count, label = "", "Tidying the index"
+	}
 	barW := inner - width(count)
 	if barW > 50 {
 		barW = 50

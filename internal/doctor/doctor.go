@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -421,20 +422,40 @@ func (d *run) index() Check {
 	store, err := index.OpenReadOnly(file)
 	var (
 		schema *index.SchemaError
+		newer  *index.NewerSchemaError
 		broken *index.DamagedError
 	)
 	switch {
 	case errors.Is(err, index.ErrPendingWAL):
 		d.indexUnread = true
 		return warn(CheckIndex, file+" has a write-ahead log pending: another run has the index open, or a run was interrupted; it was left as it is and the index was not read", hintIndex)
+	case errors.As(err, &newer):
+		// A newer build wrote it. No run of this build upgrades, rebuilds, or
+		// deletes it, so the commands fail until one of the two is done.
+		d.indexUnread = true
+		return fail(CheckIndex, fmt.Sprintf("%s was written by a newer build of idxr (schema %s, this build uses %d); this build refuses it and leaves it as it is",
+			file, safetext.Truncate(safetext.Line(newer.Found), 40), newer.Build),
+			"use the newer idxr, or remove the index file and run idxr index to rebuild it with this one")
 	case errors.As(err, &schema):
 		d.indexUnread = true
 		found := schema.Found
 		if found == "" {
 			found = "none"
 		}
-		return warn(CheckIndex, fmt.Sprintf("%s was written by another version (schema %s, this build uses %s); the next indexing run rebuilds it",
-			file, safetext.Truncate(safetext.Line(found), 40), index.SchemaVersion), hintIndex)
+		uses := index.SchemaVersion
+		if schema.Plan != nil {
+			uses = strconv.Itoa(schema.Plan.To)
+		}
+		was := fmt.Sprintf("%s was written by another version (schema %s, this build uses %s)",
+			file, safetext.Truncate(safetext.Line(found), 40), uses)
+		if plan := schema.Plan; plan != nil && !plan.Destructive {
+			return warn(CheckIndex, was+"; the next run upgrades this index in place and keeps its passages", hintIndex)
+		}
+		why := "it cannot be upgraded"
+		if schema.Plan != nil && schema.Plan.Reason != "" {
+			why = schema.Plan.Reason
+		}
+		return warn(CheckIndex, was+"; the next run rebuilds this index because "+why+d.rebuildCost(), hintIndex)
 	case errors.As(err, &broken):
 		d.indexUnread = true
 		return fail(CheckIndex, file+" is damaged: "+safetext.Truncate(safetext.Line(broken.Reason), 200), hintRebuild)
@@ -483,6 +504,27 @@ func (d *run) index() Check {
 		return warn(CheckIndex, file+" was created but never filled", hintIndex)
 	}
 	return ok(CheckIndex, fmt.Sprintf("%s, %s, %s", file, plural(files, "file", "files"), plural(passages, "passage", "passages")))
+}
+
+// rebuildCost says what a rebuild of the index repeats besides reading the
+// files: the embedding, and where the passages go for it. It is empty for
+// keyword search.
+func (d *run) rebuildCost() string {
+	if d.cfg == nil || d.cfg.Search.Mode != config.SearchHybrid {
+		return ""
+	}
+	model := safetext.Truncate(safetext.Line(d.cfg.ActiveEmbeddingModel()), 80)
+	if !d.cfg.RemoteEmbeddings() {
+		return ", and embeds every passage again with " + model + " (local)"
+	}
+	// Only the host is named: the address is a configuration value that was
+	// not validated here.
+	host := "the API endpoint"
+	if u, err := llm.CheckRemoteURL(d.cfg.Remote.URL); err == nil {
+		host = u.Host
+	}
+	return ", and sends every passage to " + safetext.Line(host) + " again to embed it with " + model +
+		", once that is confirmed again in the setup screen"
 }
 
 func (d *run) disk() Check {

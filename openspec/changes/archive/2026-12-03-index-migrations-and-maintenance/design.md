@@ -189,6 +189,74 @@ unchanged by this build. A rollback removes the engine; the indexes stay at
 version 1 and the old delete-and-rebuild path applies if an older build is
 used again.
 
+## Decisions made during implementation
+
+These were decided while applying the change, where the design left a choice
+or the code showed a gap.
+
+- **`PlanUpgrade`, not `Plan`.** Go does not allow a function and a type of
+  one name. The type is `Plan`, the planner is `PlanUpgrade(from)`.
+- **Only the canonical decimal form is a version.** A recorded version with a
+  sign, a space, a leading zero, or any other text is "no usable version" and
+  a rebuild. A run of digits too long to be a number is a newer version and
+  is refused, not rebuilt. The reason for a rebuild is built from version
+  numbers only, never from text read out of the index.
+- **A read that failed is not a schema mismatch.** The old open reported any
+  failure to read the index as another schema version, and the write path
+  then deleted it. Now only a file SQLite rejects as not a database, a
+  database without a `meta` table, and a recorded older version lead to a
+  rebuild. A busy database, an input error, or a permission error is
+  returned as the error it is.
+- **The version is read before anything is written.** The journal mode is no
+  longer set when the file is opened, because switching it writes the file.
+  It is set once the index is this build's: on creation, on an open of the
+  current version (a no-op on a write-ahead-log index), and after an upgrade.
+  A newer index is refused before the wait for the write lock.
+- **The upgrade transaction checks itself.** It runs `PRAGMA
+  foreign_key_check` before the version is written, writes the version with
+  a compare-and-set on the planned version, and turns a panic in a step into
+  an `*UpgradeError`. The open lock is released while steps run; the write
+  lock is what keeps writers out.
+- **The log is removed before the database** on a destructive rebuild, so a
+  process killed part way leaves a consistent old database, not a new
+  database next to an old log.
+- **The reason for a rebuild is recorded in the new index** (`meta`
+  `rebuild_reason`) until a run has completed, embedded, and reported it.
+  The run that rebuilds is not always the run that indexes: it can be
+  interrupted, or its embedding backend can fail. Without the record, the
+  run that sends every passage again said nothing about a rebuild.
+- **A remote configuration is refused before a destructive rebuild, not
+  after.** The egress confirmation lives in the index and goes with it. The
+  session now reads the plan first and returns the `*EgressError` while the
+  old index is still on disk. A file this build cannot read as a database is
+  discarded by the same open, so it counts as a rebuild too and is left in
+  place. Carrying the confirmation across a rebuild was rejected: a file
+  whose schema this build does not understand is not trusted for a security
+  decision.
+- **`ask` discloses a rebuild too.** It indexes before it answers, so it can
+  be the run that rebuilds. The disclosure is a warning in `index` and
+  `ask`: `--quiet` does not hide it, the document carries it (`warning`,
+  `warnings`), and an interrupted or failed run prints it as well.
+- **No new document keys beyond the spec.** The embedded count, the backend,
+  and the address are in the `warning` text and the `rebuilt` reason, not in
+  keys of their own.
+- **Sizes.** The summary carries sizes only for a run that was maintained,
+  as the corpus-indexing scenario says; the `index` document measures them
+  for every run, as the headless-commands requirement says. The text line is
+  printed only for a maintained run, and also with `--quiet`: it is a
+  result, not progress, like the rebuild warning. The index size is the size
+  of the database (`page_count` times `page_size`); a checkpoint after the
+  compaction makes the file that size, unless a reader in another process
+  holds it back for the moment.
+- **Binary units.** The sizes are written as the doctor writes them, "12.3
+  MiB", not "12.3 MB".
+- **One sentence for both kinds of rebuild.** A change of the chunk settings
+  and a schema rebuild are both reported as "The index was rebuilt because
+  ...", in place of "Every file was re-read because ...".
+- **`SetMigrationsForTest`.** The registry is replaced through one exported
+  function so tests in other packages can exercise an upgrade. Nothing
+  outside a test calls it.
+
 ## Open Questions
 
 None that change this design. A manual rebuild command and cross-rebuild

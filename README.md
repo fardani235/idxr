@@ -176,8 +176,8 @@ folder with one of those names is opened in the chat as `./idxr ./index`.
 Standard output carries only the result: the summary, the answer with its
 citations, or one JSON document. Progress, warnings, and errors go to standard
 error, so standard output is safe to redirect or pipe. `--quiet` silences
-progress, not warnings or errors. In the text form, `ask` writes nothing to
-standard output unless the status is 0, and never a partial answer.
+progress, not results, warnings, or errors. In the text form, `ask` writes
+nothing to standard output unless the status is 0, and never a partial answer.
 
 With `--json`, each command writes exactly one document on one line, also
 when it fails:
@@ -187,8 +187,14 @@ when it fails:
 ```
 
 ```json
-{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":""}
+{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false}
 ```
+
+`index_bytes` and `vector_bytes` are the size of the index and of the stored
+embeddings in bytes, measured after the run. `maintained` says the run was
+large enough for the index to be tidied afterwards. `rebuilt` is empty, or
+the reason every file was read again; see
+[The index over time](#the-index-over-time).
 
 ```sh
 ./idxr ask --json "what did we decide about pricing"
@@ -283,7 +289,7 @@ line below it. The last line counts the statuses.
 | configuration | missing, or not valid | |
 | folder | missing, not a folder, unreadable, or it contains idxr's own cache or configuration directory | no Markdown or PDF file |
 | pdftotext | | not installed, or it reports no version |
-| index | damaged: it cannot be read, or it fails SQLite's integrity check | never built, written by another version of idxr, or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
+| index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
 | disk | less than 1 MiB free for the cache | less than 256 MiB free |
 | local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
 | chat model | the configured local model is not installed, the endpoint does not answer, there is no API key, or sending to the endpoint was never confirmed | the endpoint lists no models, or does not list the configured one (it may still work) |
@@ -381,6 +387,10 @@ run pointed at another folder with `--folder` needs its own. `idxr doctor`
 follows the same rule: it asks a remote endpoint for its model list only
 under a confirmed configuration, and never sends text from the folder.
 
+When the index has to be rebuilt, the text is sent again. The run reports
+that, with the address, and a rebuild for a new index layout is not started
+until you have confirmed again. See [The index over time](#the-index-over-time).
+
 ## Keys
 
 In the chat:
@@ -423,6 +433,67 @@ directory and the configuration file. A folder that contains idxr's own cache
 or configuration directory (your whole home directory, for example) is refused,
 because idxr never writes inside the folder it indexes.
 
+## The index over time
+
+The index is a cache of your notes. It records the version of its own layout,
+and a build of idxr that uses a later layout does one of three things with an
+index it finds:
+
+- **Upgrade it in place.** When the change only adds to the layout, the index
+  is carried forward in one transaction. Its files, passages, and embeddings
+  stay as they are, nothing is read or embedded again, and a remote
+  configuration stays confirmed. If a step fails, the index is left exactly as
+  it was and the run stops with a message that names the version; nothing is
+  rebuilt.
+- **Rebuild it.** When the change cannot keep the stored passages, the index
+  is discarded and every file is read again. A change of the chunk settings
+  in the configuration file does the same. The run says so: the reason, how
+  many passages were embedded again, and with which model and backend. For a
+  remote backend it names the address, because that is where the text of the
+  notes went:
+
+  ```text
+  idxr: The index was rebuilt because the chunk settings changed. 12 passages were embedded with text-embedding-3-small (remote api.example.com, at https://api.example.com/v1).
+  ```
+
+  The chat shows the same sentence as a note. In `idxr index` it is a
+  warning: `--quiet` does not hide it, and the JSON document carries it in
+  `warning` and the reason in `rebuilt`.
+- **Refuse it.** An index written by a newer build is never upgraded,
+  rebuilt, or deleted by an older one. The run stops with status 1 and names
+  both versions. Use the newer build, or remove the index file to rebuild it
+  with this one.
+
+A rebuild for a new layout also discards the record that a remote
+configuration was confirmed for the folder, because that record is kept in
+the index. So with a remote configuration such a rebuild waits for you:
+`idxr index` and `idxr ask` stop with status 1, send nothing, and leave the
+old index where it is until you confirm again in the setup screen. The run
+that then embeds again names the rebuild and its reason. That holds however
+the rebuild went: if a run is interrupted, or the embedding backend fails,
+the next run that embeds still says that it does so because the index was
+rebuilt.
+
+`idxr doctor` reads an older index without changing it and says which of
+these the next run does. `idxr ask --no-index` never upgrades or rebuilds:
+on an index of another version it stops and writes nothing.
+
+After a rebuild, or a run that read or removed at least 100 files, the index
+is tidied: its full-text index is merged, the query statistics are refreshed,
+and the file is compacted when more than a tenth of it is free space. The
+result reports the sizes, on standard error in `idxr index` and as a note in
+the chat:
+
+```text
+idxr: index 12.3 MiB, vectors 2.1 MiB
+```
+
+The sizes are a result, so `--quiet` does not hide them, as it does not hide
+the rebuild warning. A smaller run is not tidied and prints no sizes; the JSON
+document carries them for every run. If tidying fails, for example because the
+disk is full, the run still succeeds with a warning: the index is complete
+without it.
+
 ## Limits
 
 - **PDF tables** become plain text and may lose their structure. Check a figure
@@ -443,8 +514,16 @@ because idxr never writes inside the folder it indexes.
   "decided"). Other languages match on exact words.
 - No multi-hop answers across many documents.
 - No bundled model. The chat and embedding models run elsewhere.
-- The index is rebuilt when the tool starts or on request; the folder is not
-  watched while the tool runs.
+- The index is brought up to date when the tool starts or on request; the
+  folder is not watched while the tool runs.
+- **A rebuild embeds everything again.** Embeddings are not kept across a
+  rebuild of the index, so a rebuild costs as much as the first run, and with
+  remote embeddings it sends the text of every file again. There is no
+  command that forces a rebuild; remove the index file to get one.
+- **Compacting needs room and cannot be paused.** It rewrites the index, so
+  it needs free disk space of about the size of the index, and a large index
+  takes a while. The thresholds (100 files, a tenth of the file free) are
+  fixed. An interrupt during it stops it safely; the index stays complete.
 - `pdftotext` runs on every PDF in the folder. A PDF from an untrusted source is
   parsed by poppler, so keep poppler up to date. idxr bounds each run in time
   (two minutes), in output (64 MiB), and, on Linux, in memory (4 GiB).

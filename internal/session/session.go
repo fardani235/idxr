@@ -40,7 +40,7 @@ type Options struct {
 	// PDF runs pdftotext.
 	PDF extract.PDFExtractor
 	// Context interrupts a wait for another run to finish writing the index
-	// before it is rebuilt. Nil means no cancellation.
+	// before it is upgraded or rebuilt. Nil means no cancellation.
 	Context context.Context
 
 	// Config, when set, is used instead of reading ConfigPath. The terminal
@@ -114,9 +114,10 @@ type Session struct {
 	Embedder index.Embedder
 	// Notes are non-fatal warnings for the caller to show.
 	Notes []Note
-	// Rebuilt reports that the index was written by another version and was
-	// recreated empty.
-	Rebuilt bool
+	// Rebuilt is why the index on disk was discarded and created again
+	// empty, or "". It completes the sentence "The index was rebuilt because
+	// ...". An index that was upgraded in place was not rebuilt.
+	Rebuilt string
 
 	opts Options
 }
@@ -232,15 +233,21 @@ func Open(opts Options) (*Session, error) {
 			err = ErrNoIndex
 		default:
 			// An index of another version is not usable as it is, and this
-			// run may not replace it.
+			// run may neither upgrade nor replace it.
 			s.Store, err = index.Open(file)
 			var schema *index.SchemaError
 			if errors.As(err, &schema) {
 				err = fmt.Errorf("%w: the one on disk was written by another version", ErrNoIndex)
 			}
 		}
+	} else if cfg.EgressIdentity() != "" && !opts.Confirmed && wouldRebuild(file) {
+		// The index would be discarded, and the confirmation of what may
+		// leave the machine with it, so this run would be refused right
+		// after. It is refused before: the index stays as it is until the
+		// rebuild is one that can go on to index.
+		err = &EgressError{Folder: root}
 	} else {
-		s.Store, s.Rebuilt, err = index.OpenOrRebuild(ctx, file)
+		s.Store, s.Rebuilt, err = index.OpenUpgrade(ctx, file)
 	}
 	if err != nil {
 		s.Close()
@@ -263,6 +270,24 @@ func Open(opts Options) (*Session, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// wouldRebuild reports whether opening the index at file for writing would
+// discard it. It reads the index without writing. A file this build cannot
+// read as a database is discarded too, so it counts; an index that is merely
+// busy or unreadable is not known to need a rebuild.
+func wouldRebuild(file string) bool {
+	store, err := index.OpenReadOnly(file)
+	if err == nil {
+		store.Close()
+		return false
+	}
+	var schema *index.SchemaError
+	if errors.As(err, &schema) {
+		return schema.Plan != nil && schema.Plan.Destructive
+	}
+	var broken *index.DamagedError
+	return errors.As(err, &broken)
 }
 
 // Apply makes cfg the session's configuration: it applies the egress rule
@@ -339,8 +364,24 @@ func (s *Session) Indexer(onProgress func(index.Progress)) *index.Indexer {
 	return &index.Indexer{
 		Store: s.Store, Root: s.Root, RootPath: s.RootPath,
 		Settings: s.Config.Settings(), PDF: s.opts.PDF, Embedder: s.Embedder,
-		OnProgress: onProgress,
+		RebuildReason: s.Rebuilt, OnProgress: onProgress,
 	}
+}
+
+// EmbeddedWith names where passages are embedded, for the report of a run
+// that embedded some: the model and the backend, and for a remote backend
+// its address, because that is where the text of the notes was sent. It is
+// "" when nothing embeds. It can quote the configuration, so it is escaped
+// before it is shown.
+func (s *Session) EmbeddedWith() string {
+	e := s.Embedder
+	if e == nil {
+		return ""
+	}
+	if s.Config.RemoteEmbeddings() {
+		return fmt.Sprintf("%s (%s, at %s)", e.Model(), e.Backend(), e.Address())
+	}
+	return fmt.Sprintf("%s (%s)", e.Model(), e.Backend())
 }
 
 // Close releases the index and the folder. It is safe on a nil session and

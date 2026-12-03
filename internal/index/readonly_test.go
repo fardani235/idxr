@@ -103,13 +103,13 @@ func TestOpenReadOnlySchemaAndDamage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE meta SET value = '999' WHERE key = ?`, MetaSchemaVersion); err != nil {
+	if _, err := s.db.Exec(`UPDATE meta SET value = '0' WHERE key = ?`, MetaSchemaVersion); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
 	sum, before := fileSum(t, file), snapshot(t, filepath.Dir(file))
 	var schema *SchemaError
-	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Found != "999" {
+	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Found != "0" || schema.Plan == nil || !schema.Plan.Destructive {
 		t.Fatalf("another version: %v", err)
 	}
 	if fileSum(t, file) != sum || !reflect.DeepEqual(snapshot(t, filepath.Dir(file)), before) {
@@ -126,7 +126,7 @@ func TestOpenReadOnlySchemaAndDamage(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if _, err := OpenReadOnly(empty); !errors.As(err, &schema) {
+	if _, err := OpenReadOnly(empty); !errors.As(err, &schema) || schema.Plan == nil || !schema.Plan.Destructive {
 		t.Fatalf("no meta table: %v", err)
 	}
 

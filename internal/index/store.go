@@ -18,7 +18,8 @@ import (
 	"idxr/internal/vec"
 )
 
-// SchemaVersion is written to meta. An index with another version is rebuilt.
+// SchemaVersion is written to meta. An index of an older version is upgraded
+// in place or rebuilt, and one of a newer version is refused; see OpenUpgrade.
 const SchemaVersion = "1"
 
 // Meta keys.
@@ -34,6 +35,11 @@ const (
 	MetaEmbeddingBackend = "embedding_backend"
 	MetaEmbeddingDims    = "embedding_dims"
 	MetaStale            = "stale"
+	// MetaRebuildReason is why the index was discarded and created again,
+	// kept until an indexing run has completed and reported it. The run that
+	// rebuilds is not always the run that indexes: it can be refused, or
+	// interrupted, before it reads a file.
+	MetaRebuildReason = "rebuild_reason"
 	// MetaConfirmedEgress records what the user agreed, in the setup screen,
 	// to send off the machine and where.
 	MetaConfirmedEgress = "confirmed_egress"
@@ -101,11 +107,17 @@ CREATE TABLE vectors(
 );
 `
 
-// SchemaError reports an index file written by another schema version, or a
-// file that is not an idxr index at all.
+// SchemaError reports an index file whose schema this build cannot use as it
+// is: one written by another schema version, a database that is not an idxr
+// index, or a file that is not a database at all.
 type SchemaError struct {
-	Path  string
+	Path string
+	// Found is the recorded version, "" when there is none, or "unreadable"
+	// when the file is not a database.
 	Found string
+	// Plan is what a run that may write would do about it. OpenReadOnly sets
+	// it, for the doctor; it is nil from Open.
+	Plan *Plan
 }
 
 func (e *SchemaError) Error() string {
@@ -113,7 +125,7 @@ func (e *SchemaError) Error() string {
 	if found == "" {
 		found = "none"
 	}
-	return fmt.Sprintf("index %s has schema version %s, this build needs %s", e.Path, found, SchemaVersion)
+	return fmt.Sprintf("index %s has schema version %s, this build needs %s", e.Path, found, currentVersion())
 }
 
 // Store is an open index.
@@ -127,7 +139,8 @@ type Store struct {
 // Open opens the index at path, creating it with the current schema when the
 // file does not exist. Opening an existing index of the current version
 // writes nothing. An index of another version returns a *SchemaError and is
-// left untouched.
+// left untouched: Open never upgrades, so a run that may not write the index
+// cannot migrate it. OpenUpgrade is the open for a run that may.
 //
 // The directory is created with mode 0700 and the file with mode 0600: the
 // index holds a copy of the text of every note.
@@ -173,101 +186,103 @@ func lockWrite(ctx context.Context, path string) (unlock func(), err error) {
 	return unlock, nil
 }
 
+// open opens the index at path, creating it when the file does not exist,
+// and refuses one that is not of the current schema version.
 func open(path string) (*Store, error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create index directory: %w", err)
-	}
-	info, err := os.Lstat(path)
-	exists := err == nil
-	switch {
-	case exists && !info.Mode().IsRegular():
-		return nil, fmt.Errorf("index path %s is not a regular file", path)
-	case !exists && !errors.Is(err, os.ErrNotExist):
-		return nil, err
-	case !exists:
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("create index file: %w", err)
-		}
-		f.Close()
-	}
-
-	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String() +
-		"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
+	s, found, err := openAny(path)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, path: path}
-
-	var tables int
-	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table'`).Scan(&tables); err != nil {
-		db.Close()
-		return nil, &SchemaError{Path: path, Found: "unreadable"}
-	}
-	if tables == 0 {
-		if err := s.create(); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("create index schema: %w", err)
-		}
-		return s, nil
-	}
-	found, err := s.Meta(MetaSchemaVersion)
-	if err != nil || found != SchemaVersion {
-		db.Close()
+	if found != currentVersion() {
+		s.Close()
 		return nil, &SchemaError{Path: path, Found: found}
 	}
 	return s, nil
 }
 
-// OpenOrRebuild is Open, except that an index of another schema version is
-// deleted and recreated. The index is a cache, so this loses nothing that the
-// next indexing run does not restore. rebuilt reports that this happened.
+// unreadableVersion is SchemaError.Found for a file that is not a database.
+const unreadableVersion = "unreadable"
+
+// openAny opens the index at path whatever schema version it records, and
+// returns that version. It creates the file, and the schema in a database
+// without tables. Nothing else is written.
 //
-// The rebuild waits for a run that is writing the index before it removes the
-// files, so it never deletes an index under a writer. ctx interrupts that
-// wait. Another process that rebuilt while this one waited is honoured: the
-// index is checked again under the write lock and kept when it is current.
-func OpenOrRebuild(ctx context.Context, path string) (s *Store, rebuilt bool, err error) {
-	if ctx == nil {
-		ctx = context.Background()
+// A file SQLite cannot read as a database, and a database without a meta
+// table, return a *SchemaError. Any other failure to read, such as a busy
+// database or an input error, is returned as it is: it says nothing about
+// the schema, so no caller may take it as a reason to replace the index.
+func openAny(path string) (*Store, string, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, "", fmt.Errorf("create index directory: %w", err)
 	}
-	unlock, err := lockOpen(path)
-	if err != nil {
-		return nil, false, err
-	}
-	s, err = open(path)
-	unlock()
-	var schema *SchemaError
-	if !errors.As(err, &schema) {
-		return s, false, err
-	}
-
-	writeUnlock, err := lockWrite(ctx, path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer writeUnlock()
-
-	unlock, err = lockOpen(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer unlock()
-	s, err = open(path)
-	var again *SchemaError
-	if !errors.As(err, &again) {
-		// Another process rebuilt it while this one waited.
-		return s, false, err
-	}
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if rerr := os.Remove(path + suffix); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return nil, false, fmt.Errorf("remove outdated index: %w", rerr)
+	info, err := os.Lstat(path)
+	exists := err == nil
+	switch {
+	case exists && !info.Mode().IsRegular():
+		return nil, "", fmt.Errorf("index path %s is not a regular file", path)
+	case !exists && !errors.Is(err, os.ErrNotExist):
+		return nil, "", err
+	case !exists:
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, "", fmt.Errorf("create index file: %w", err)
 		}
+		f.Close()
 	}
-	s, err = open(path)
-	return s, err == nil, err
+
+	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String() +
+		"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, "", err
+	}
+	s := &Store{db: db, path: path}
+	// The journal mode is not set when the file is opened: switching it is a
+	// write, and an index of another version must be read before anything
+	// is written to it. It is set once the index is known to be this
+	// build's; see useWAL.
+	fail := func(err error) (*Store, string, error) {
+		db.Close()
+		if damaged(err) {
+			return nil, "", &SchemaError{Path: path, Found: unreadableVersion}
+		}
+		return nil, "", fmt.Errorf("read index %s: %w", path, err)
+	}
+
+	var tables, meta int
+	if err := db.QueryRow(`SELECT count(*), coalesce(sum(name = 'meta'), 0) FROM sqlite_master WHERE type = 'table'`).Scan(&tables, &meta); err != nil {
+		return fail(err)
+	}
+	if tables == 0 {
+		s.useWAL()
+		if err := s.create(); err != nil {
+			db.Close()
+			return nil, "", fmt.Errorf("create index schema: %w", err)
+		}
+		return s, currentVersion(), nil
+	}
+	if meta == 0 {
+		db.Close()
+		return nil, "", &SchemaError{Path: path}
+	}
+	found, err := s.Meta(MetaSchemaVersion)
+	if err != nil {
+		return fail(err)
+	}
+	if found == currentVersion() {
+		s.useWAL()
+	}
+	return s, found, nil
+}
+
+// useWAL puts the database in write-ahead-log mode, so readers and the one
+// writer do not block each other. The mode is recorded in the file: on an
+// index that already has it, which is every index this tool wrote, this
+// writes nothing. A failure is not an error; the index works in any mode.
+func (s *Store) useWAL() {
+	var mode string
+	_ = s.db.QueryRow(`PRAGMA journal_mode = WAL`).Scan(&mode)
 }
 
 func (s *Store) create() error {
@@ -279,7 +294,7 @@ func (s *Store) create() error {
 	if _, err := tx.Exec(schema); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, MetaSchemaVersion, SchemaVersion); err != nil {
+	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, MetaSchemaVersion, currentVersion()); err != nil {
 		return err
 	}
 	return tx.Commit()

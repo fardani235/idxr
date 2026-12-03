@@ -311,18 +311,18 @@ func TestOpenExistingWritesNothingAndDetectsVersion(t *testing.T) {
 	}
 
 	s, _ = Open(file)
-	if _, err := s.db.Exec(`UPDATE meta SET value = '999' WHERE key = ?`, MetaSchemaVersion); err != nil {
+	if _, err := s.db.Exec(`UPDATE meta SET value = '0' WHERE key = ?`, MetaSchemaVersion); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
 	_, err = Open(file)
 	var se *SchemaError
-	if !errors.As(err, &se) || se.Found != "999" {
+	if !errors.As(err, &se) || se.Found != "0" {
 		t.Fatalf("version mismatch not detected: %v", err)
 	}
-	s, rebuilt, err := OpenOrRebuild(context.Background(), file)
-	if err != nil || !rebuilt {
-		t.Fatalf("rebuild: %v %v", rebuilt, err)
+	s, rebuilt, err := OpenUpgrade(context.Background(), file)
+	if err != nil || rebuilt == "" {
+		t.Fatalf("rebuild: %q %v", rebuilt, err)
 	}
 	if v, _ := s.Meta(MetaSchemaVersion); v != SchemaVersion {
 		t.Fatalf("rebuilt version %q", v)
@@ -822,7 +822,7 @@ func TestOpenTogether(t *testing.T) {
 	errs := make(chan error, 16)
 	for i := 0; i < cap(errs); i++ {
 		go func() {
-			s, _, err := OpenOrRebuild(context.Background(), path)
+			s, _, err := OpenUpgrade(context.Background(), path)
 			if err == nil {
 				err = s.Close()
 			}
@@ -860,12 +860,12 @@ func TestRebuildWaitsForAWriter(t *testing.T) {
 
 	type result struct {
 		store   *Store
-		rebuilt bool
+		rebuilt string
 		err     error
 	}
 	done := make(chan result, 1)
 	go func() {
-		st, rebuilt, err := OpenOrRebuild(context.Background(), path)
+		st, rebuilt, err := OpenUpgrade(context.Background(), path)
 		done <- result{st, rebuilt, err}
 	}()
 	select {
@@ -880,7 +880,7 @@ func TestRebuildWaitsForAWriter(t *testing.T) {
 	// Cancelled while waiting: the outdated index is left alone.
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, _, err := OpenOrRebuild(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := OpenUpgrade(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a cancelled wait: %v", err)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -890,7 +890,7 @@ func TestRebuildWaitsForAWriter(t *testing.T) {
 	unlock()
 	select {
 	case r := <-done:
-		if r.err != nil || !r.rebuilt || r.store == nil {
+		if r.err != nil || r.rebuilt == "" || r.store == nil {
 			t.Fatalf("rebuild: %+v", r)
 		}
 		r.store.Close()

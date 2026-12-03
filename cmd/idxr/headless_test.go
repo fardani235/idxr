@@ -450,14 +450,15 @@ func TestIndexJSON(t *testing.T) {
 	r := d.run("index", "--json")
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
-	wantKeys := []string{"cancelled", "command", "error", "files", "folder", "indexed", "passages", "problems", "rebuilt",
-		"removed", "total", "unchanged", "version", "warning"}
+	wantKeys := []string{"cancelled", "command", "error", "files", "folder", "index_bytes", "indexed", "maintained", "passages",
+		"problems", "rebuilt", "removed", "total", "unchanged", "vector_bytes", "version", "warning"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}
 	for k, want := range map[string]any{
 		"version": 1.0, "command": "index", "folder": d.notes, "files": 2.0, "passages": 2.0, "total": 3.0,
 		"indexed": 3.0, "unchanged": 0.0, "removed": 0.0, "cancelled": false, "rebuilt": "", "warning": "", "error": "",
+		"maintained": false, "vector_bytes": 0.0,
 	} {
 		if doc[k] != want {
 			t.Errorf("%s = %v, want %v", k, doc[k], want)

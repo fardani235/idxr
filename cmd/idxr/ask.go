@@ -219,6 +219,11 @@ func runAsk(e *cmdEnv, args []string) int {
 			e.say("indexing " + sess.RootPath)
 		}
 		sum, runErr := sess.Indexer(e.progressLines(c.quiet)).Run(e.ctx)
+		// ask indexes first, so it can be the run that rebuilds. It says so
+		// however the run ended: what was embedded before a cancel was sent.
+		if w := rebuildWarning(sum, sess.EmbeddedWith()); w != "" {
+			warn(w)
+		}
 		switch {
 		case sum.Cancelled || e.ctx.Err() != nil:
 			doc.Outcome = outcomeInterrupted

@@ -157,7 +157,7 @@ type common struct {
 // newFlags are the flags of index and ask.
 func newFlags(name string) *common {
 	c := newReportFlags(name)
-	c.flags.BoolVar(&c.quiet, "quiet", false, "do not write progress to standard error; warnings and errors are still written")
+	c.flags.BoolVar(&c.quiet, "quiet", false, "do not write progress to standard error; results, warnings, and errors are still written")
 	return c
 }
 

@@ -71,7 +71,9 @@ type Summary struct {
 	Files     int // files with chunks after the run
 	Chunks    int // chunks after the run
 	Problems  []Problem
-	// Rebuilt is the reason every file was re-read, or "".
+	// Rebuilt is the reason every file was re-read, or "": the index was
+	// discarded for a schema change, or the chunk settings changed. It
+	// completes the sentence "The index was rebuilt because ...".
 	Rebuilt string
 	// Embedded counts the chunks embedded in this run.
 	Embedded int
@@ -80,6 +82,14 @@ type Summary struct {
 	// Warning is a non-fatal note, such as passing the chunk ceiling.
 	Warning   string
 	Cancelled bool
+	// Maintained says the run was large enough to maintain the index after
+	// it: the full-text index was optimised and the database analysed.
+	// Vacuumed says the database was also compacted. The sizes are measured
+	// after that, and are zero when the index was not maintained.
+	Maintained  bool
+	Vacuumed    bool
+	IndexBytes  int64
+	VectorBytes int64
 }
 
 // Indexer brings an index up to date with a folder.
@@ -91,6 +101,10 @@ type Indexer struct {
 	PDF      extract.PDFExtractor
 	// Embedder is nil for keyword-only indexing.
 	Embedder Embedder
+	// RebuildReason is why the index was discarded and created again before
+	// this run, or "". It becomes Summary.Rebuilt. When it is empty, a reason
+	// an earlier run recorded in the index and did not report is used.
+	RebuildReason string
 	// OnProgress, when set, is called from the indexing goroutine.
 	OnProgress func(Progress)
 }
@@ -101,7 +115,7 @@ type Indexer struct {
 // leaves an index that is consistent and usable: files finished before the
 // cancel are current, the rest keep their previous state.
 func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
-	var sum Summary
+	sum := Summary{Rebuilt: ix.RebuildReason}
 	if err := ix.Settings.Validate(); err != nil {
 		return sum, err
 	}
@@ -116,6 +130,14 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		return sum, fmt.Errorf("lock the index: %w", err)
 	}
 	defer unlock()
+	if sum.Rebuilt == "" {
+		// An earlier run discarded the index and never got to report it.
+		pending, err := ix.Store.Meta(MetaRebuildReason)
+		if err != nil {
+			return sum, err
+		}
+		sum.Rebuilt = safetext.Truncate(safetext.Line(pending), 200)
+	}
 	if err := ix.syncMeta(&sum); err != nil {
 		return sum, err
 	}
@@ -175,7 +197,47 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 	if err := ix.Store.SetMeta(MetaStale, ""); err != nil {
 		return sum, err
 	}
+	// The run is complete, and its summary carries the reason for a rebuild.
+	// The reason is kept while embedding is still owed: a run whose backend
+	// failed embedded nothing, and the run that does send every passage must
+	// still say that it does so because the index was rebuilt.
+	if sum.EmbedError == "" {
+		if err := ix.Store.SetMeta(MetaRebuildReason, ""); err != nil {
+			return sum, err
+		}
+	}
+	ix.maintain(ctx, &sum)
 	return ix.finish(ctx, sum, nil)
+}
+
+// maintain tidies the index after a run that rebuilt it or changed a large
+// part of it. It runs after the file work, outside the per-file
+// transactions, and still under the write lock. A failure is a warning: the
+// index is correct without it.
+func (ix *Indexer) maintain(ctx context.Context, sum *Summary) {
+	if sum.Rebuilt == "" && sum.Indexed+sum.Removed < MaintainFiles {
+		return
+	}
+	ix.progress("maintain", 0, 0, "")
+	m, err := ix.Store.Maintain(ctx)
+	if err != nil {
+		why := reasonText(err)
+		if ctx.Err() != nil {
+			why = "it was interrupted"
+		}
+		sum.warn("the index is complete but was not tidied afterwards: " + why)
+		return
+	}
+	sum.Maintained, sum.Vacuumed = true, m.Vacuumed
+	sum.IndexBytes, sum.VectorBytes = m.IndexBytes, m.VectorBytes
+}
+
+// warn adds a non-fatal note to the summary.
+func (s *Summary) warn(text string) {
+	if s.Warning != "" {
+		s.Warning += "; "
+	}
+	s.Warning += text
 }
 
 // finish fills the counts that describe the index as it now is. A cancelled
@@ -193,8 +255,8 @@ func (ix *Indexer) finish(ctx context.Context, sum Summary, runErr error) (Summa
 		runErr = err
 	}
 	if ix.Embedder != nil && sum.Chunks > ChunkCeiling {
-		sum.Warning = fmt.Sprintf("%d chunks is above the %d this tool is designed for; meaning-based search will be slow",
-			sum.Chunks, ChunkCeiling)
+		sum.warn(fmt.Sprintf("%d chunks is above the %d this tool is designed for; meaning-based search will be slow",
+			sum.Chunks, ChunkCeiling))
 	}
 	return sum, runErr
 }

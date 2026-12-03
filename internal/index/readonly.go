@@ -48,8 +48,11 @@ type readOnly struct {
 // nothing and takes no lock, and only when no log with content is pending;
 // an index with one returns ErrPendingWAL and is not opened.
 //
-// The schema is checked as in Open: an index of another version returns a
-// *SchemaError. A file that is not a database returns a *DamagedError.
+// The schema is checked as in Open, and nothing is upgraded. An index of an
+// older version returns a *SchemaError whose Plan says what the next run that
+// may write does: upgrade it in place, or rebuild it and why. An index of a
+// newer version returns a *NewerSchemaError. A file that is not a database
+// returns a *DamagedError.
 func OpenReadOnly(path string) (*Store, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -72,24 +75,38 @@ func OpenReadOnly(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	var tables int
-	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table'`).Scan(&tables); err != nil {
+	var tables, meta int
+	if err := db.QueryRow(`SELECT count(*), coalesce(sum(name = 'meta'), 0) FROM sqlite_master WHERE type = 'table'`).Scan(&tables, &meta); err != nil {
 		if damaged(err) {
 			return fail(&DamagedError{Path: path, Reason: err.Error()})
 		}
 		return fail(err)
 	}
-	if tables == 0 {
-		return fail(&SchemaError{Path: path})
+	if meta == 0 {
+		// Not an idxr index: no tables at all, or none that records a version.
+		return fail(schemaPlan(path, ""))
 	}
 	found, err := s.Meta(MetaSchemaVersion)
 	switch {
 	case err != nil && damaged(err):
 		return fail(&DamagedError{Path: path, Reason: err.Error()})
-	case err != nil || found != SchemaVersion:
-		return fail(&SchemaError{Path: path, Found: found})
+	case err != nil:
+		// A read that failed says nothing about the schema.
+		return fail(err)
+	case found != currentVersion():
+		return fail(schemaPlan(path, found))
 	}
 	return s, nil
+}
+
+// schemaPlan is the error for an index that records version found: what a
+// writing run would do about it, or that it is newer than this build.
+func schemaPlan(path, found string) error {
+	plan, err := PlanUpgrade(found)
+	if err != nil {
+		return newerAt(err, path)
+	}
+	return &SchemaError{Path: path, Found: found, Plan: &plan}
 }
 
 // pendingWAL reports whether a write-ahead log with content lies next to the
