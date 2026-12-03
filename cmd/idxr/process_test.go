@@ -541,3 +541,247 @@ func TestHeadlessRunsTogether(t *testing.T) {
 		t.Fatalf("%v", doc)
 	}
 }
+
+// add-doctor-command 4.2: doctor as a process with no terminal. With no
+// configuration it exits 1 and still reports; with a local service that has
+// both models it exits 0; and it changes nothing on the machine.
+func TestHeadlessDoctor(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen2.5-coder:3b", 10), llmtest.EmbedModel("nomic-embed-text:latest"))
+	defer srv.Close()
+	m := newMachine(t, fixtureNotes(t), func(c *config.Config) {
+		c.Chat.Backend = config.ChatLocal
+		c.Chat.LocalModel = "qwen2.5-coder:3b"
+		c.Local.URL = srv.URL
+		c.Search.Mode = config.SearchHybrid
+		c.Search.EmbeddingModel = "nomic-embed-text"
+	})
+	configFile := filepath.Join(m.base, "config", "idxr", "config.json")
+	saved, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// No configuration: status 1, the report on standard output, and
+	// nothing on standard error.
+	if err := os.Remove(configFile); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, m.base)
+	r := m.run("", "doctor")
+	wantStatus(t, r, exitFailure)
+	for _, want := range []string{"ok    runtime ", "fail  configuration ", "hint ", "idxr --setup", "skip  chat model ", "no configuration", " fail, "} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("the report lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	if r.stderr != "" {
+		t.Errorf("standard error: %q", r.stderr)
+	}
+	r = m.run("", "doctor", "--json")
+	wantStatus(t, r, exitFailure)
+	doc, keys := document(t, r.stdout)
+	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 9 {
+		t.Fatalf("%v", doc)
+	}
+	// Not even the configuration or cache directory was created.
+	if after := tree(t, m.base); after != before {
+		t.Fatalf("doctor wrote something:\n%s\n---\n%s", before, after)
+	}
+
+	// A configuration, a service with both models, and an index: status 0.
+	if err := os.WriteFile(configFile, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, m.run("", "index", "--quiet"), exitOK)
+	embeds, tags := srv.Count("/api/embed"), srv.Count("/api/tags")
+	before = tree(t, m.base)
+	r = m.run("", "doctor", "--json")
+	wantStatus(t, r, exitOK)
+	doc, keys = document(t, r.stdout)
+	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != true || doc["error"] != "" || doc["version"] != 1.0 || doc["command"] != "doctor" {
+		t.Fatalf("%v", doc)
+	}
+	cs := checks(t, doc)
+	for _, name := range []string{"runtime", "configuration", "folder", "index", "disk", "local service", "chat model", "embedding model"} {
+		if cs[name]["status"] != "ok" {
+			t.Errorf("%s: %v", name, cs[name])
+		}
+	}
+	// pdftotext is the one part this machine may lack, and that is a warning.
+	if s := cs["pdftotext"]["status"]; s != "ok" && s != "warn" {
+		t.Errorf("pdftotext: %v", cs["pdftotext"])
+	}
+	if r.stderr != "" {
+		t.Errorf("standard error: %q", r.stderr)
+	}
+	r = m.run("", "doctor")
+	wantStatus(t, r, exitOK)
+	if !strings.HasSuffix(r.stdout, " 0 fail, 0 skip\n") || !strings.Contains(r.stdout, "ok    embedding model  nomic-embed-text (local)") || r.stderr != "" {
+		t.Fatalf("stdout:\n%s\nstderr: %s", r.stdout, r.stderr)
+	}
+	// Read-only: the index file, every file in the folder, the
+	// configuration, and everything next to them are byte for byte the same.
+	if after := tree(t, m.base); after != before {
+		t.Fatalf("doctor changed the disk:\n%s\n---\n%s", before, after)
+	}
+	// It asked the service for its model list, once a run, and sent no text.
+	if got := srv.Count("/api/tags") - tags; got != 2 {
+		t.Errorf("%d model list requests in two runs", got)
+	}
+	if srv.Count("/api/embed") != embeds || srv.Count("/api/chat") != 0 {
+		t.Error("doctor sent text to the model service")
+	}
+
+	// The statuses a script tests.
+	wantStatus(t, m.run("", "doctor", "--bogus"), exitUsage)
+	wantStatus(t, m.run("", "doctor", "notes"), exitUsage)
+	wantStatus(t, m.run("", "doctor", "--folder", filepath.Join(m.base, "gone")), exitFailure)
+	if r := m.run("", "doctor", "--help"); r.status != exitOK || r.stdout != "" || !strings.Contains(r.stderr, "idxr doctor [flags]") {
+		t.Fatalf("--help: %d %q %s", r.status, r.stdout, r.stderr)
+	}
+	if r := m.run("", "--help"); !strings.Contains(r.stderr, "idxr doctor [flags]") {
+		t.Errorf("the main help does not list doctor:\n%s", r.stderr)
+	}
+}
+
+// add-doctor-command 1.3: a signal while the model service probe waits
+// cancels it; the status is 128 plus the signal number.
+func TestHeadlessDoctorInterrupted(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10))
+	defer srv.Close()
+	defer close(srv.Release)
+	srv.BlockTags = true
+	m := newMachine(t, fixtureNotes(t), func(c *config.Config) {
+		c.Chat.Backend = config.ChatLocal
+		c.Chat.LocalModel = "qwen-test"
+		c.Local.URL = srv.URL
+	})
+	for _, c := range []struct {
+		signal syscall.Signal
+		status int
+	}{{syscall.SIGINT, 130}, {syscall.SIGTERM, 143}} {
+		calls := srv.Count("/api/tags")
+		p := m.start("", "doctor", "--json")
+		until(t, "the model list request", func() bool { return srv.Count("/api/tags") > calls })
+		sent := time.Now()
+		if err := p.cmd.Process.Signal(c.signal); err != nil {
+			t.Fatal(err)
+		}
+		r := m.wait(p)
+		wantStatus(t, r, c.status)
+		if waited := time.Since(sent); waited > 2*time.Second {
+			t.Errorf("%v: the probe ran on for %s after the signal", c.signal, waited)
+		}
+		doc, _ := document(t, r.stdout)
+		cs := checks(t, doc)
+		if doc["ok"] != false || doc["error"] != "Interrupted." || cs["disk"] == nil || cs["local service"] != nil {
+			t.Fatalf("%v: %v", c.signal, doc)
+		}
+		if strings.TrimSpace(r.stderr) != "idxr: Interrupted." {
+			t.Fatalf("%v: standard error %q", c.signal, r.stderr)
+		}
+	}
+}
+
+// add-doctor-command 4.1: the doctor section of the README runs as written,
+// and what it shows is the form the program writes.
+func TestReadmeDoctorSection(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(readme), "\n## Checking the machine\n")
+	if !found {
+		t.Fatal("the README has no doctor section")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	blocks := func(lang string) []string {
+		var out []string
+		rest := section
+		for {
+			_, after, ok := strings.Cut(rest, "```"+lang+"\n")
+			if !ok {
+				return out
+			}
+			body, tail, _ := strings.Cut(after, "```")
+			out = append(out, strings.TrimSpace(body))
+			rest = tail
+		}
+	}
+
+	srv := llmtest.NewServer(llmtest.ChatModel("llama3.2", 10))
+	defer srv.Close()
+	m := newMachine(t, fixtureNotes(t), func(c *config.Config) {
+		c.Chat.Backend = config.ChatLocal
+		c.Chat.LocalModel = "llama3.2"
+		c.Local.URL = srv.URL
+	})
+	if err := os.Symlink(m.bin, filepath.Join(m.base, "idxr")); err != nil {
+		t.Fatal(err)
+	}
+	commands := blocks("sh")
+	if len(commands) != 3 {
+		t.Fatalf("found %d commands in the section", len(commands))
+	}
+	outputs := map[string]string{}
+	for _, command := range commands {
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Env, cmd.Dir = m.env, m.base
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Errorf("%s\n  failed: %v\n%s%s", command, err, stdout.String(), stderr.String())
+		}
+		outputs[command] = stdout.String()
+	}
+
+	// The text example has the lines of a real report: the nine checks in
+	// order, in the same columns, then the summary.
+	name := func(line string) string {
+		if len(line) < 23 {
+			return line
+		}
+		return line[:23]
+	}
+	var shown, real []string
+	for _, line := range strings.Split(blocks("text")[0], "\n") {
+		if !strings.HasPrefix(line, "      hint ") {
+			shown = append(shown, line)
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSpace(outputs["./idxr doctor"]), "\n") {
+		if !strings.HasPrefix(line, "      hint ") {
+			real = append(real, line)
+		}
+	}
+	if len(shown) != 10 || len(real) != 10 {
+		t.Fatalf("README shows %d lines, the program writes %d:\n%s", len(shown), len(real), outputs["./idxr doctor"])
+	}
+	for i := range real[:9] {
+		// Past the status, the name and its column are the same.
+		if name(shown[i])[6:] != name(real[i])[6:] {
+			t.Errorf("line %d: README %q, program %q", i+1, name(shown[i]), name(real[i]))
+		}
+		switch status := strings.TrimSpace(shown[i][:6]); status {
+		case "ok", "warn", "fail", "skip":
+		default:
+			t.Errorf("line %d: README shows the status %q", i+1, status)
+		}
+	}
+	if !strings.HasSuffix(real[9], " skip") || !strings.HasSuffix(shown[9], " skip") || !strings.Contains(shown[9], " ok, ") {
+		t.Errorf("summary: README %q, program %q", shown[9], real[9])
+	}
+
+	// The JSON example has the keys the program writes, at both levels.
+	examples := blocks("json")
+	if len(examples) != 1 {
+		t.Fatalf("found %d JSON examples", len(examples))
+	}
+	realDoc, realKeys := document(t, outputs["./idxr doctor --json"])
+	shownDoc, shownKeys := document(t, examples[0]+"\n")
+	if strings.Join(realKeys, " ") != strings.Join(shownKeys, " ") || strings.Join(realKeys, " ") != doctorKeys {
+		t.Errorf("program writes %v, README shows %v", realKeys, shownKeys)
+	}
+	checks(t, realDoc) // checks the key set of every check
+	checks(t, shownDoc)
+}

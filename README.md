@@ -4,7 +4,7 @@ A single static Go binary that indexes a local folder of Markdown notes and
 Portable Document Format (PDF) files and answers questions in a terminal chat,
 with numbered citations back to the exact note lines or PDF pages. The same
 index and answers are available to scripts through two commands that need no
-terminal.
+terminal, and a third reports what the machine is missing.
 
 The corpus stays on the machine unless you choose a remote backend. There is no
 server, no daemon, no database service, and no upload.
@@ -26,6 +26,8 @@ server, no daemon, no database service, and no upload.
   mode, and keeps each choice reversible.
 - Runs without a terminal as `idxr index` and `idxr ask`, with JSON output and
   an exit status for scripts.
+- Checks the machine with `idxr doctor`: one report of what is present, what
+  is missing, and the command that fixes it.
 - Writes its index outside the indexed folder and never modifies your notes.
 
 ## Requirements
@@ -166,8 +168,8 @@ when the folder was never indexed:
 
 Flags go before the folder or the question. Both commands take `--folder`,
 `--json`, and `--quiet`; see `./idxr index --help` and `./idxr ask --help`.
-`index` and `ask` are commands only as the first argument, so a folder with
-one of those names is opened in the chat as `./idxr ./index`.
+`index`, `ask`, and `doctor` are commands only as the first argument, so a
+folder with one of those names is opened in the chat as `./idxr ./index`.
 
 ### Output for scripts
 
@@ -246,6 +248,101 @@ message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
 index.
 
+## Checking the machine
+
+When a run goes wrong, `doctor` shows in one place what the machine has and
+what it lacks, instead of one error at a time:
+
+```sh
+./idxr doctor
+```
+
+```text
+ok    runtime          idxr 1.2.0, go1.26.11, linux/amd64
+ok    configuration    /home/you/.config/idxr/config.json
+ok    folder           /home/you/notes, 6 supported files
+warn  pdftotext        not installed; PDF files will be reported as unreadable, and Markdown files are still indexed
+      hint             install poppler (the package is often named poppler-utils)
+ok    index            /home/you/.cache/idxr/3f0c9a1d5b7e2468ace013579bdf2468/index.sqlite, 4 files, 12 passages
+ok    disk             8.2 GiB free
+ok    local service    http://localhost:11434, 2 models
+fail  chat model       llama3.2 is not offered by the local service
+      hint             ollama pull llama3.2
+skip  embedding model  keyword search is configured
+6 ok, 1 warn, 1 fail, 1 skip
+```
+
+Each check has one status. `ok` is fine, `warn` is something that still
+works with less, `fail` is something a run would stop on, and `skip` is a
+check that does not apply. A check that needs an action has a hint on the
+line below it. The last line counts the statuses.
+
+| Check | Failure | Warning |
+|---|---|---|
+| runtime | | |
+| configuration | missing, or not valid | |
+| folder | missing, not a folder, unreadable, or it contains idxr's own cache or configuration directory | no Markdown or PDF file |
+| pdftotext | | not installed, or it reports no version |
+| index | damaged: it cannot be read, or it fails SQLite's integrity check | never built, written by another version of idxr, or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
+| disk | less than 1 MiB free for the cache | less than 256 MiB free |
+| local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
+| chat model | the configured local model is not installed, the endpoint does not answer, there is no API key, or sending to the endpoint was never confirmed | the endpoint lists no models, or does not list the configured one (it may still work) |
+| embedding model | the configured local model is not installed, or the endpoint cannot be used | the endpoint lists no models or not the configured one, the index was embedded with another model, is out of date, or holds no embeddings |
+
+`doctor` runs before the first setup too. With no configuration, that is the
+failed check, the checks that need it are skipped, and the rest still run. A
+folder given with `--folder` is examined instead of the configured one:
+
+```sh
+./idxr doctor --folder ~/notes
+```
+
+With `--json` the report is one document on one line, in the form of the
+other commands:
+
+```sh
+./idxr doctor --json
+```
+
+```json
+{"version":1,"command":"doctor","ok":false,"checks":[{"name":"runtime","status":"ok","detail":"idxr 1.2.0, go1.26.11, linux/amd64","hint":""},{"name":"chat model","status":"fail","detail":"llama3.2 is not offered by the local service","hint":"ollama pull llama3.2"}],"error":"1 check failed"}
+```
+
+`checks` holds every check in report order; the example shows two of the
+nine. `ok` is true and `error` is empty exactly when the status is 0.
+
+| Status | Meaning |
+|---|---|
+| 0 | no check failed; warnings do not change the status |
+| 1 | at least one check failed |
+| 2 | a usage error: an unknown flag or an argument |
+| 130, 143 | interrupted by `SIGINT` or `SIGTERM`; the checks that had finished are still reported |
+
+The report goes to standard output. Standard error is used only when the
+command itself fails: a usage error, an interruption, or a report that could
+not be written.
+
+`doctor` writes nothing. It does not create, update, repair, or checkpoint
+the index, does not write the configuration, and does not touch the folder;
+it opens the index as an immutable file and only when the file exists, so
+not even SQLite's companion files are created or written. An index that
+another run is writing, or that an interrupted run left with a pending log,
+is reported and left alone. The integrity check verifies the structure of
+the index, not every byte of its content. There is no repair mode: each hint
+names the command to run.
+
+It sends no note text, no question, and no file name anywhere. It asks the
+local service for its model list, and a remote endpoint for its model list
+and nothing else. That one request carries the API key, so `doctor` holds to
+the rule of the other commands: an endpoint is contacted only when sending
+to it was confirmed in the setup screen for that folder. Otherwise the check
+fails, says so, and nothing is sent. When the endpoint lists its models, the
+configured chat and embedding names are compared with the list. A name that
+is missing is a warning, not a failure, because a gateway may accept a name
+it does not list; a list with no names is a warning that the name was not
+verified. Each wait on a model service, the keyring, or `pdftotext` is given
+up after three seconds.
+
 ## API key
 
 The key for an OpenAI-compatible endpoint is typed into the setup screen and
@@ -280,7 +377,9 @@ from another machine, or changed by something else so that it sends data
 somewhere new, the next start shows the setup screen again and sends nothing
 until you confirm. `idxr index` and `idxr ask` cannot show that screen, so they
 stop with status 1 and send nothing. The confirmation is kept per folder: a
-run pointed at another folder with `--folder` needs its own.
+run pointed at another folder with `--folder` needs its own. `idxr doctor`
+follows the same rule: it asks a remote endpoint for its model list only
+under a confirmed configuration, and never sends text from the folder.
 
 ## Keys
 
@@ -368,6 +467,10 @@ because idxr never writes inside the folder it indexes.
   for confirmation first.
 - An endpoint that quotes the API key back in an error message does not get
   it onto the screen or into a log: the key is removed from backend errors.
+- `idxr doctor` is read-only and holds to the rules above: it opens the index
+  without writing it, never sends the API key to an endpoint that was not
+  confirmed in the setup screen, and prints what it quotes with control
+  sequences removed.
 
 ## Development
 
@@ -376,9 +479,9 @@ go test ./...
 ```
 
 runs the unit tests, the scripted interface tests, and the program-level
-end-to-end tests. It also builds the binary and runs `idxr index` and
-`idxr ask` as processes without a terminal, including interruption by a
-signal; `go test -short ./...` skips those.
+end-to-end tests. It also builds the binary and runs `idxr index`,
+`idxr ask`, and `idxr doctor` as processes without a terminal, including
+interruption by a signal; `go test -short ./...` skips those.
 
 The `Makefile` names the same commands: `make test`, `make test-short`,
 `make test-race`, `make e2e`, `make live`, and `make check` for the local

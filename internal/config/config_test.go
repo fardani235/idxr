@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Task 6.2: mode 0600, and unknown keys survive a rewrite.
@@ -221,5 +222,35 @@ func TestKeyringAccountAndEgressIdentity(t *testing.T) {
 	}
 	if !strings.Contains(d, "embeddings=true") || !strings.Contains(d, "other.example") {
 		t.Fatalf("identity %q", d)
+	}
+}
+
+// A named pipe where the configuration should be is refused at once instead
+// of holding the start until something writes to it.
+func TestLoadRefusesASpecialFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := mkfifo(path); err != nil {
+		t.Skip(err)
+	}
+	type result struct {
+		exists bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		_, exists, err := Load(path)
+		done <- result{exists, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err == nil || !r.exists || !strings.Contains(r.err.Error(), "is not a regular file") {
+			t.Fatalf("exists %v: %v", r.exists, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Load waits on the named pipe")
+	}
+	// A directory is refused too.
+	if _, _, err := Load(t.TempDir()); err == nil {
+		t.Fatal("a directory was read as the configuration")
 	}
 }

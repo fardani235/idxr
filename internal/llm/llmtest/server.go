@@ -59,6 +59,11 @@ type Server struct {
 	// BlockEmbed makes the embedding routes wait until the client goes away
 	// or Release is closed, before they answer.
 	BlockEmbed bool
+	// BlockTags makes the local model list wait until the client goes away
+	// or Release is closed, before it answers.
+	BlockTags bool
+	// FailModels makes the /v1 model list answer HTTP 500.
+	FailModels bool
 	// SplitAt is the size of the pieces an event stream is written in, to
 	// split events across reads. Zero writes whole events.
 	SplitAt int
@@ -142,8 +147,14 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) tags(w http.ResponseWriter, r *http.Request) {
 	s.record(r)
 	s.mu.Lock()
-	models := append([]Model(nil), s.Models...)
+	models, block := append([]Model(nil), s.Models...), s.BlockTags
 	s.mu.Unlock()
+	if block {
+		s.wait(r)
+		if r.Context().Err() != nil {
+			return
+		}
+	}
 	json.NewEncoder(w).Encode(map[string]any{"models": models})
 }
 
@@ -251,7 +262,18 @@ func (s *Server) openaiModels(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(w, r) {
 		return
 	}
-	io.WriteString(w, `{"data":[]}`)
+	s.mu.Lock()
+	fail, models := s.FailModels, append([]Model(nil), s.Models...)
+	s.mu.Unlock()
+	if fail {
+		http.Error(w, `{"error":{"message":"the model list is unavailable"}}`, http.StatusInternalServerError)
+		return
+	}
+	data := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		data = append(data, map[string]any{"id": m.Name})
+	}
+	json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
 // embedWaits holds an embedding request while BlockEmbed is set. It reports

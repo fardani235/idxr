@@ -1,7 +1,7 @@
 // Command idxr indexes a local folder of Markdown notes and PDF files and
 // answers questions about it, with numbered citations back to the note lines
 // or PDF pages: in a terminal chat, or without a terminal through the index
-// and ask commands.
+// and ask commands. The doctor command reports what the machine is missing.
 package main
 
 import (
@@ -39,14 +39,16 @@ Usage:
   idxr [flags] [folder]      open the terminal chat
   idxr index [flags] [folder]  update the index and print a summary
   idxr ask [flags] [question]  answer one question and exit
+  idxr doctor [flags]          check this machine and print a report
 
 With no configuration, idxr opens a setup screen and indexes nothing until
 you confirm. A folder given here is offered in that screen.
 
-index and ask run without a terminal and are commands only as the first
-argument; a folder with one of those names is given as ./index or ./ask.
-They need the configuration the setup screen saves. See idxr index --help
-and idxr ask --help.
+index, ask, and doctor run without a terminal and are commands only as the
+first argument; a folder with one of those names is given as ./index, ./ask,
+or ./doctor. index and ask need the configuration the setup screen saves;
+doctor runs without one and changes nothing. See idxr index --help, idxr ask
+--help, and idxr doctor --help.
 
 Flags:
 `)

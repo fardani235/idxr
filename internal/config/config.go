@@ -324,11 +324,18 @@ func Load(path string) (cfg Config, exists bool, err error) {
 }
 
 func readRaw(path string) (map[string]any, error) {
-	f, err := os.Open(path)
+	// The open never waits: a named pipe put where the file should be would
+	// otherwise hold every start until something wrote to it.
+	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("configuration file %s is not a regular file", path)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
 	if err != nil {
 		return nil, err

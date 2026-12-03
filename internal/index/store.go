@@ -120,6 +120,8 @@ func (e *SchemaError) Error() string {
 type Store struct {
 	db   *sql.DB
 	path string
+	// ro is set by OpenReadOnly.
+	ro *readOnly
 }
 
 // Open opens the index at path, creating it with the current schema when the

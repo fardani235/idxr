@@ -516,6 +516,28 @@ func TestModelNames(t *testing.T) {
 	}
 }
 
+// The remote model list is parsed from the endpoint's answer, and a refused
+// request is an error.
+func TestRemoteModels(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("gpt-test", 10), llmtest.EmbedModel("embed-test"))
+	defer srv.Close()
+	remote, err := llm.NewRemote(srv.URL+"/v1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := remote.Models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"gpt-test", "embed-test"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("names = %v", names)
+	}
+	srv.Set(func(s *llmtest.Server) { s.FailModels = true })
+	if _, err := remote.Models(context.Background()); err == nil {
+		t.Fatal("a failed model list was accepted")
+	}
+}
+
 // A backend that quotes the Authorization header in an error body or in a
 // streamed event does not get the key into the error message.
 func TestStatusErrorDoesNotCarryTheKey(t *testing.T) {
@@ -547,5 +569,47 @@ func TestStreamErrorDoesNotCarryTheKey(t *testing.T) {
 	err = remote.Chat("gpt-test").Stream(context.Background(), []llm.Message{{Role: "user", Content: "hi"}}, func(string) {})
 	if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "[API key removed]") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// The key is removed in whatever form a backend's message holds it: in the
+// clear, written with JSON escapes, or cut off where an excerpt ends.
+func TestKeyRemovalSurvivesEscapesAndCuts(t *testing.T) {
+	key := "sk-proj-" + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 4)
+	leaks := func(text string) bool {
+		for n := 6; n <= len(key); n++ {
+			if strings.Contains(text, key[:n]) {
+				return true
+			}
+		}
+		return false
+	}
+	var escaped strings.Builder
+	for _, r := range key {
+		fmt.Fprintf(&escaped, `\u%04x`, r)
+	}
+	for _, filler := range []int{0, 50, 120, 150, 190, 199, 250} {
+		for name, quoted := range map[string]string{"clear": key, "escaped": escaped.String()} {
+			body := fmt.Sprintf(`{"error":{"message":"%s%s tail"}}`, strings.Repeat("x", filler), quoted)
+			if got := llm.ErrorMessageWithoutKey([]byte(body), key); leaks(got) {
+				t.Errorf("%s, filler %d: %q", name, filler, got)
+			}
+		}
+	}
+	// An excerpt that ends inside the key.
+	for cut := 6; cut < len(key); cut += 7 {
+		if got := llm.ScrubKey("Incorrect API key provided: "+key[:cut], key); leaks(got) {
+			t.Errorf("cut at %d: %q", cut, got)
+		}
+	}
+	// Text without the key is left as it is, and a short coincidence at the
+	// end is not taken for the key.
+	for _, text := range []string{"", "the model list is unavailable", "ends with sk-pr", "sk"} {
+		if got := llm.ScrubKey(text, key); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	if got := llm.ScrubKey("anything", ""); got != "anything" {
+		t.Errorf("no key: %q", got)
 	}
 }

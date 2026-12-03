@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"idxr/internal/config"
+	"idxr/internal/doctor"
 	"idxr/internal/extract"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
@@ -38,6 +39,8 @@ type desk struct {
 	cache   string
 	environ map[string]string
 	secrets *llm.MemorySecrets
+	// probes replace what doctor looks at on the machine.
+	probes doctor.Probes
 }
 
 const (
@@ -135,6 +138,7 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		configPath:      d.cfgPath,
 		cacheBase:       d.cache,
 		secretsFor:      func(string) llm.SecretStore { return d.secrets },
+		probes:          d.probes,
 	}
 	if e.stdin == nil {
 		e.stdin = strings.NewReader("")
@@ -234,11 +238,16 @@ func TestDispatch(t *testing.T) {
 		{[]string{"index"}, "index", []string{}},
 		{[]string{"index", "--json", "notes"}, "index", []string{"--json", "notes"}},
 		{[]string{"ask", "what"}, "ask", []string{"what"}},
+		{[]string{"doctor"}, "doctor", []string{}},
+		{[]string{"doctor", "--json"}, "doctor", []string{"--json"}},
 		// Everything else is the interactive interface, as before.
 		{nil, "", nil},
 		{[]string{"notes"}, "", []string{"notes"}},
 		{[]string{"./index"}, "", []string{"./index"}},
 		{[]string{"./ask"}, "", []string{"./ask"}},
+		{[]string{"./doctor"}, "", []string{"./doctor"}},
+		{[]string{"Doctor"}, "", []string{"Doctor"}},
+		{[]string{"notes", "doctor"}, "", []string{"notes", "doctor"}},
 		{[]string{"Index"}, "", []string{"Index"}},
 		{[]string{"--setup"}, "", []string{"--setup"}},
 		{[]string{"--setup", "index"}, "", []string{"--setup", "index"}},

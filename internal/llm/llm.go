@@ -200,7 +200,7 @@ func postJSON(ctx context.Context, client *http.Client, method, endpoint, key st
 	}
 	defer resp.Body.Close()
 	excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-	return nil, withoutKey(statusError(resp.StatusCode, []byte(scrubKey(string(excerpt), key))), key)
+	return nil, withoutKey(statusError(resp.StatusCode, []byte(scrubKey(string(excerpt), key)), key), key)
 }
 
 // keyRemoved stands in for the API key in an error message.
@@ -213,8 +213,20 @@ func scrubKey(text, key string) string {
 	if key == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, key, keyRemoved)
+	text = strings.ReplaceAll(text, key, keyRemoved)
+	// The text may be an excerpt that ends inside the key. A long enough
+	// start of the key at the very end is removed as well.
+	for n := len(key) - 1; n >= minKeyPart; n-- {
+		if strings.HasSuffix(text, key[:n]) {
+			return text[:len(text)-n] + keyRemoved
+		}
+	}
+	return text
 }
+
+// minKeyPart is the shortest start of the key that is treated as the key
+// when an excerpt ends with it.
+const minKeyPart = 6
 
 // withoutKey is err with the API key removed from its message.
 func withoutKey(err error, key string) error {
@@ -281,11 +293,11 @@ func (c *capped) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func statusError(status int, body []byte) error {
+func statusError(status int, body []byte, key string) error {
 	if status >= 300 && status < 400 {
 		return fmt.Errorf("the backend answered with a redirect (HTTP %d), which is refused", status)
 	}
-	msg := errorMessage(body)
+	msg := errorMessageWithoutKey(body, key)
 	if msg == "" {
 		return fmt.Errorf("the backend answered HTTP %d", status)
 	}
@@ -295,7 +307,13 @@ func statusError(status int, body []byte) error {
 // errorMessage pulls the message out of the error shapes the two protocols
 // use, {"error": "text"} and {"error": {"message": "text"}}, falling back to
 // the raw body. The result is one clean, short line.
-func errorMessage(body []byte) string {
+func errorMessage(body []byte) string { return errorMessageWithoutKey(body, "") }
+
+// errorMessageWithoutKey is errorMessage with the API key removed. The key
+// is looked for in the decoded message, where a backend that wrote it with
+// JSON escapes has it in the clear, and before the message is shortened, so
+// that a cut cannot leave part of the key behind.
+func errorMessageWithoutKey(body []byte, key string) string {
 	var shaped struct {
 		Error json.RawMessage `json:"error"`
 	}
@@ -311,7 +329,7 @@ func errorMessage(body []byte) string {
 			msg = obj.Message
 		}
 	}
-	return safetext.Truncate(safetext.Line(strings.TrimSpace(msg)), 200)
+	return safetext.Truncate(safetext.Line(strings.TrimSpace(scrubKey(msg, key))), 200)
 }
 
 // cleanNetError shortens a transport error to what a user can act on. The

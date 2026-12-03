@@ -166,6 +166,113 @@ reported, and the status is 130 or 143.
 no progress to suppress. Help is written to standard error, as the other
 commands do.
 
+## Decisions made during implementation
+
+These were open or contradictory in the text above and were decided while
+the change was applied. Where one differs from an earlier section, this
+section is what the code does.
+
+1. **An unconfirmed remote endpoint is not contacted.** `Remote.Check` sends
+   the API key. The commands refuse a configuration that sends data off the
+   machine unless the setup screen recorded a confirmation next to the
+   folder's index, so that an edited or planted `config.json` cannot move
+   data. Doctor skipped `session.Open` and with it that rule, which would
+   have let a planted `remote.url` collect the key from `IDXR_API_KEY`.
+   Doctor now reads the recorded confirmation from the read-only index and
+   contacts the endpoint only when it matches the configuration's egress
+   identity. Without it the chat or embedding check is `fail` with the hint
+   `idxr --setup`. No index means no confirmation. The spec delta carries
+   this as a scenario.
+2. **The index is opened immutable, and never in SQLite's read-only mode.**
+   `mode=ro` is not read-only for the files next to a write-ahead-log
+   database: it creates the `-shm` and `-wal` companion files when they are
+   absent, writes the `-shm` file whenever it reads through a log, and
+   rebuilds it from the log after a crashed run, which is a recovery.
+   `OpenReadOnly` therefore opens with `mode=ro&immutable=1`, which touches
+   nothing, and only when no write-ahead log with content is pending. An
+   index with one, because another run has it open and has written, or
+   because a run was killed, returns `ErrPendingWAL` without being opened;
+   the index check is then the warning the "read-only" section describes.
+   An immutable read takes no lock, so a failure is reported as damage only
+   when `Store.Changed` says the file was not written meanwhile; otherwise
+   it is a warning to run doctor again. When the index is there and was not
+   read, a remote endpoint's check says the confirmation could not be read,
+   not that it was never given; the endpoint is not contacted either way.
+3. **Damage is told apart from another schema version.** `OpenReadOnly`
+   returns `*DamagedError` for SQLite's "not a database" and "malformed"
+   results (`fail`) and `*SchemaError` for another version or a database
+   with no idxr schema (`warn`). `Open` reports both as a schema error
+   because it rebuilds either.
+4. **The integrity check has its own bound.** `quick_check` reads the whole
+   index, so it gets 30 seconds, not three. Passing it is a warning, not a
+   failure: the index was not found damaged.
+5. **"Exactly" means the service's own name.** A model is present when
+   `llm.SameModel` matches, which only lets the tag `latest` be left out, as
+   the service does and as the setup screen saves it. Another tag, a prefix,
+   or another case is a different model. A model of the wrong kind (an
+   embedding model configured for chat) is a failure.
+6. **Severity of a missing model.** The table, the prose, and the tasks
+   disagreed. Decided: in the local service check a missing chat model is
+   `fail` and a missing embedding model is `warn` (task 3.1). In the chat
+   model check a missing model is `fail`. In the embedding model check a
+   missing model is `fail` (the table and the spec: a configured model that
+   is missing is a failure), while a local service that cannot be reached
+   for embeddings only is `warn` in both checks, because keyword search
+   still works and the table says so.
+7. **`--folder` works without a configuration.** The folder and index checks
+   need a folder, not the configuration. With `--folder` they run on a
+   machine with no configuration; without it they are `skip`. When the
+   folder itself fails, the index check is `skip` with "the folder cannot be
+   used".
+8. **No chat model is `ok`.** The default configuration has none and the
+   chat then shows passages; the detail says `idxr ask` writes no answer.
+9. **The keyring is bounded too.** A keyring that does not answer in three
+   seconds is treated as absent and the environment variable is still read.
+10. **Interruption.** The check whose probe was cut short is not reported;
+    the ones before it are, in both forms. The document's `error` is
+    `Interrupted.` and standard error says the same.
+11. **Streams.** A failed check is in the report and is not repeated on
+    standard error; the spec keeps standard error for failures of the
+    command itself (usage, interruption, a report that cannot be written).
+12. **Output form.** The name column is as wide as the longest name in the
+    report, so `embedding model` fits. The summary line is
+    `6 ok, 1 warn, 1 fail, 1 skip`. Every value is passed through
+    `safetext.Line`, and the document through `safetext.JSON`, as the other
+    commands do. The `pdftotext` version is taken only from a line that
+    matches `pdftotext version <version>`, so no other output of that
+    program is shown.
+13. **Arguments.** `doctor` takes no positional argument; a folder is given
+    with `--folder`. An argument, an empty `--folder`, and `--quiet` are
+    usage errors.
+14. **Disk.** `statfs` is used on Linux, macOS, and FreeBSD; every other
+    platform is `skip`. A probe that fails for another reason is also
+    `skip`, with the reason.
+
+15. **Fixes outside the new package, found by review of this change.**
+    Doctor made three existing weaknesses reachable or visible, and they
+    are fixed where they live. `internal/llm`: the API key is now removed
+    from a backend's error after the message is decoded and before it is
+    shortened, and a start of the key at the end of an excerpt is removed
+    too; before, a key quoted with JSON escapes and cut by the 200-character
+    limit left part of itself in the message. `internal/config`: the
+    configuration file is opened without waiting and must be a regular
+    file, so a named pipe at its path no longer hangs every start. The
+    `pdftotext` probe runs the program in its own process group and kills
+    the group when it gives up, and uses a version that was printed even
+    when the program then hangs.
+16. **Remote model names are compared with the endpoint's list.** The
+    endpoint's model list is read, and the configured chat and embedding
+    names are compared with it. A name the list does not hold is a warning,
+    not a failure: a gateway may accept an alias it does not list. A list
+    with no names is a warning that the name was not verified. The endpoint
+    and key failures remain failures. The model's behavior is still not
+    tested.
+17. **Known limits, accepted.** `quick_check` verifies the structure of the
+    database, not the content of every page: an overwritten payload inside
+    a well-formed page is not found. The remote model list is compared by
+    name only; a provider that lists aliases differently from the name it
+    accepts produces a warning, not a false pass.
+
 ## Risks / Trade-offs
 
 - Read-only SQLite can fail on a database with a waiting write-ahead log. The

@@ -77,14 +77,35 @@ func (r *Remote) Host() string { return r.base.Host }
 
 func (r *Remote) endpoint(path string) string { return r.base.String() + path }
 
-// Check asks the endpoint for its model list, to verify the address and key.
-func (r *Remote) Check(ctx context.Context) error {
+// Models asks the endpoint for its model list, which verifies the address and
+// the key, and returns the model names the endpoint lists.
+func (r *Remote) Models(ctx context.Context) ([]string, error) {
 	resp, err := postJSON(ctx, r.http, http.MethodGet, r.endpoint("/models"), r.key, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	resp.Body.Close()
-	return nil
+	defer resp.Body.Close()
+	var body struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := decodeJSON(resp.Body, &body); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(body.Data))
+	for _, m := range body.Data {
+		if strings.TrimSpace(m.ID) != "" {
+			names = append(names, m.ID)
+		}
+	}
+	return names, nil
+}
+
+// Check asks the endpoint for its model list, to verify the address and key.
+func (r *Remote) Check(ctx context.Context) error {
+	_, err := r.Models(ctx)
+	return err
 }
 
 // Chat returns a Chat that answers with model.
@@ -127,7 +148,7 @@ func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken fun
 		if len(ev.Error) > 0 && string(ev.Error) != "null" {
 			// The backend's own words can quote the request's Authorization
 			// header; the key must not reach a caller's screen or log.
-			return false, errors.New(scrubKey(errorMessage([]byte(data)), c.r.key))
+			return false, errors.New(errorMessageWithoutKey([]byte(data), c.r.key))
 		}
 		for _, ch := range ev.Choices {
 			if err := b.emit(ch.Delta.Content, onToken); err != nil {

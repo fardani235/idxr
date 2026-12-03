@@ -55,10 +55,12 @@ or `skip`, a detail, and a hint when an action is needed.
 
 ### Requirement: What counts as a failure
 
-A missing configuration, an unreadable folder, a damaged index, a configured
-model that is missing or unreachable, and a remote endpoint without a key
-SHALL be failures. A missing `pdftotext`, an absent index, low free disk, and a
-changed embedding model SHALL be warnings.
+A missing configuration, an unreadable folder, a damaged index, a local model
+that the service does not offer, a model service that is unreachable while it
+writes the answers, a remote endpoint that does not answer, a remote endpoint
+without a key, and a remote endpoint that was not confirmed in the setup
+screen for the folder SHALL be failures. A missing `pdftotext`, an absent
+index, low free disk, and a changed embedding model SHALL be warnings.
 
 #### Scenario: A configured model is missing
 
@@ -74,6 +76,30 @@ changed embedding model SHALL be warnings.
 
 - **WHEN** free space is below the recommended level but above the minimum
 - **THEN** the disk check is `warn`
+
+### Requirement: A remote model list is compared
+
+When a remote endpoint answers with its model list, the tool SHALL compare the
+configured chat and embedding model names with it. A name that the list does
+not hold SHALL be a warning, not a failure, because a gateway may accept a
+name it does not list. An endpoint that lists no models SHALL be a warning
+that the name was not verified.
+
+#### Scenario: The name is listed
+
+- **WHEN** the endpoint's list holds the configured name
+- **THEN** the check is `ok` and its detail says the name is listed
+
+#### Scenario: The name is not listed
+
+- **WHEN** the endpoint's list holds other names but not the configured one
+- **THEN** the check is `warn` with the number of names listed, and the exit
+  status is 0
+
+#### Scenario: The list is empty
+
+- **WHEN** the endpoint answers but lists no models
+- **THEN** the check is `warn` that the name was not verified
 
 ### Requirement: Exit status
 
@@ -129,12 +155,22 @@ message for a person SHALL go to standard error.
 ### Requirement: No data is sent
 
 Doctor SHALL NOT send note text, questions, or file names off the machine. A
-remote endpoint SHALL be contacted only for its model list.
+remote endpoint SHALL be contacted only for its model list, and only when
+sending to it was confirmed in the setup screen on this machine for the
+folder, because that request carries the API key.
 
 #### Scenario: The remote check
 
 - **WHEN** the remote endpoint is checked
 - **THEN** the only request holds no note text, no question, and no file name
+
+#### Scenario: An unconfirmed endpoint
+
+- **WHEN** the configuration names a remote endpoint that was not confirmed in
+  the setup screen for the folder
+- **THEN** the endpoint is not contacted, the API key is not sent, and the
+  check that needs the endpoint is `fail` with a hint that names the setup
+  screen
 
 ### Requirement: Interruption
 

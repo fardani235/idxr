@@ -15,3 +15,9 @@ var LoopbackControl = loopbackControl
 
 // MaxStreamBytes exposes the stream cap to tests.
 const MaxStreamBytes = maxStreamBytes
+
+// ScrubKey and ErrorMessageWithoutKey expose the key removal to tests.
+var (
+	ScrubKey               = scrubKey
+	ErrorMessageWithoutKey = errorMessageWithoutKey
+)

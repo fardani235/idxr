@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"idxr/internal/doctor"
 	"idxr/internal/extract"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
@@ -58,14 +59,17 @@ type cmdEnv struct {
 	cacheBase  string // empty means the user cache directory
 	secretsFor func(account string) llm.SecretStore
 	pdf        extract.PDFExtractor
+	// probes replace what the doctor command looks at outside the process;
+	// the zero value is the real machine.
+	probes doctor.Probes
 }
 
 // dispatch reports which non-interactive command the arguments name. A
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
-// like a command is given as ./index or ./ask.
+// like a command is given as ./index, ./ask, or ./doctor.
 func dispatch(args []string) (command string, rest []string) {
-	if len(args) > 0 && (args[0] == "index" || args[0] == "ask") {
+	if len(args) > 0 && (args[0] == "index" || args[0] == "ask" || args[0] == "doctor") {
 		return args[0], args[1:]
 	}
 	return "", args
@@ -73,8 +77,11 @@ func dispatch(args []string) (command string, rest []string) {
 
 // runCommand runs one non-interactive command and returns its exit status.
 func runCommand(e *cmdEnv, command string, args []string) int {
-	if command == "index" {
+	switch command {
+	case "index":
 		return runIndex(e, args)
+	case "doctor":
+		return runDoctor(e, args)
 	}
 	return runAsk(e, args)
 }
@@ -138,7 +145,7 @@ func (e *cmdEnv) interrupted() int {
 	return 128 + n
 }
 
-// common are the flags both commands take.
+// common are the flags the commands share.
 type common struct {
 	name   string
 	flags  *flag.FlagSet
@@ -147,12 +154,20 @@ type common struct {
 	quiet  bool
 }
 
+// newFlags are the flags of index and ask.
 func newFlags(name string) *common {
+	c := newReportFlags(name)
+	c.flags.BoolVar(&c.quiet, "quiet", false, "do not write progress to standard error; warnings and errors are still written")
+	return c
+}
+
+// newReportFlags are the flags every command takes: --folder and --json.
+// doctor takes only these; it has no progress to silence.
+func newReportFlags(name string) *common {
 	c := &common{name: name, flags: flag.NewFlagSet("idxr "+name, flag.ContinueOnError)}
 	c.flags.SetOutput(io.Discard) // errors and help are written here, in one form
 	c.flags.StringVar(&c.folder, "folder", "", "use this `folder` for this run instead of the configured one; it is not saved")
 	c.flags.BoolVar(&c.json, "json", false, "write one JSON document to standard output")
-	c.flags.BoolVar(&c.quiet, "quiet", false, "do not write progress to standard error; warnings and errors are still written")
 	return c
 }
 
