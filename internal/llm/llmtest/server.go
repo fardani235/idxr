@@ -67,8 +67,132 @@ type Server struct {
 	// SplitAt is the size of the pieces an event stream is written in, to
 	// split events across reads. Zero writes whole events.
 	SplitAt int
+	// MaxEmbedBatch, when positive, makes the embedding routes answer HTTP
+	// 413 to a request with more inputs than that. Zero accepts any batch; a
+	// negative value rejects every batch, even one input.
+	MaxEmbedBatch int
+	// DropChat is how many chat streams are cut: the connection is closed
+	// after DropAfter tokens, without an end of the stream. A negative value
+	// cuts every stream.
+	DropChat  int
+	DropAfter int
 
+	faults   []*fault
 	requests []Request
+}
+
+// fault is a failure the server answers with instead of running a route.
+type fault struct {
+	path       string
+	left       int // requests still to fail; negative means all of them
+	status     int
+	retryAfter string
+	body       string
+}
+
+// Fail makes the next count requests to path answer with status, before the
+// route's own behaviour. A negative count fails every request. retryAfter,
+// when not empty, is sent as the Retry-After header.
+func (s *Server) Fail(path string, count, status int, retryAfter string) {
+	s.FailWith(path, count, status, retryAfter, fmt.Sprintf(`{"error":{"message":"injected failure %d"}}`, status))
+}
+
+// FailWith is Fail with the response body given.
+func (s *Server) FailWith(path string, count, status int, retryAfter, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.faults = append(s.faults, &fault{path: path, left: count, status: status, retryAfter: retryAfter, body: body})
+}
+
+// ClearFaults removes the failures set with Fail.
+func (s *Server) ClearFaults() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.faults = nil
+}
+
+// serve answers with a pending fault for the path, or runs the route.
+func (s *Server) serve(routes http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		var hit *fault
+		for _, f := range s.faults {
+			if f.path == r.URL.Path && f.left != 0 {
+				if f.left > 0 {
+					f.left--
+				}
+				c := *f
+				hit = &c
+				break
+			}
+		}
+		s.mu.Unlock()
+		if hit == nil {
+			routes.ServeHTTP(w, r)
+			return
+		}
+		s.record(r)
+		if hit.retryAfter != "" {
+			w.Header().Set("Retry-After", hit.retryAfter)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(hit.status)
+		io.WriteString(w, hit.body)
+	})
+}
+
+// drops reports whether this chat stream is one to cut, and after how many
+// tokens.
+func (s *Server) drops() (bool, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.DropChat == 0 {
+		return false, 0
+	}
+	if s.DropChat > 0 {
+		s.DropChat--
+	}
+	return true, s.DropAfter
+}
+
+// cut closes the connection under a response that has begun, so the client
+// sees the stream end without its last chunk.
+func cut(w http.ResponseWriter) {
+	w.(http.Flusher).Flush()
+	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		conn.Close()
+	}
+}
+
+// embedTooLarge answers HTTP 413 when the batch is above MaxEmbedBatch.
+func (s *Server) embedTooLarge(w http.ResponseWriter, inputs int) bool {
+	s.mu.Lock()
+	limit := s.MaxEmbedBatch
+	s.mu.Unlock()
+	if limit == 0 || (limit > 0 && inputs <= limit) {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusRequestEntityTooLarge)
+	fmt.Fprintf(w, `{"error":{"message":"a batch of %d inputs is too large"}}`, inputs)
+	return true
+}
+
+// EmbedBatches returns the number of inputs in each embedding request
+// received, in order.
+func (s *Server) EmbedBatches() []int {
+	var out []int
+	for _, r := range s.Requests() {
+		if r.Path != "/api/embed" && r.Path != "/v1/embeddings" {
+			continue
+		}
+		var req struct {
+			Input []string `json:"input"`
+		}
+		json.Unmarshal([]byte(r.Body), &req)
+		out = append(out, len(req.Input))
+	}
+	return out
 }
 
 // ChatModel and EmbedModel are convenience constructors for Models.
@@ -90,7 +214,7 @@ func NewServer(models ...Model) *Server {
 	mux.HandleFunc("GET /v1/models", s.openaiModels)
 	mux.HandleFunc("POST /v1/chat/completions", s.openaiChat)
 	mux.HandleFunc("POST /v1/embeddings", s.openaiEmbed)
-	s.Server = httptest.NewServer(mux)
+	s.Server = httptest.NewServer(s.serve(mux))
 	return s
 }
 
@@ -198,7 +322,13 @@ func (s *Server) ollamaChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	flusher := w.(http.Flusher)
 	enc := json.NewEncoder(w)
+	drop, dropAfter := s.drops()
+	w.WriteHeader(http.StatusOK)
 	for i, tok := range tokens {
+		if drop && i == dropAfter {
+			cut(w)
+			return
+		}
 		if block > 0 && i == block {
 			s.wait(r)
 			if r.Context().Err() != nil {
@@ -207,6 +337,10 @@ func (s *Server) ollamaChat(w http.ResponseWriter, r *http.Request) {
 		}
 		enc.Encode(map[string]any{"message": map[string]string{"role": "assistant", "content": tok}, "done": false})
 		flusher.Flush()
+	}
+	if drop {
+		cut(w)
+		return
 	}
 	enc.Encode(map[string]any{"message": map[string]string{"role": "assistant", "content": ""}, "done": true})
 }
@@ -244,7 +378,12 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 		write("data: " + string(data) + "\n\n")
 		return
 	}
+	drop, dropAfter := s.drops()
 	for i, tok := range tokens {
+		if drop && i == dropAfter {
+			cut(w)
+			return
+		}
 		if block > 0 && i == block {
 			s.wait(r)
 			if r.Context().Err() != nil {
@@ -253,6 +392,10 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 		}
 		data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": tok}}}})
 		write("data: " + string(data) + "\n\n")
+	}
+	if drop {
+		cut(w)
+		return
 	}
 	write("data: [DONE]\n\n")
 }
@@ -309,6 +452,9 @@ func (s *Server) ollamaEmbed(w http.ResponseWriter, r *http.Request) {
 		Input []string `json:"input"`
 	}
 	json.Unmarshal(body, &req)
+	if s.embedTooLarge(w, len(req.Input)) {
+		return
+	}
 	s.mu.Lock()
 	known := false
 	for _, m := range s.Models {
@@ -338,6 +484,9 @@ func (s *Server) openaiEmbed(w http.ResponseWriter, r *http.Request) {
 		Input []string `json:"input"`
 	}
 	json.Unmarshal(body, &req)
+	if s.embedTooLarge(w, len(req.Input)) {
+		return
+	}
 	// Answer in reverse order with explicit positions, as the protocol allows.
 	data := make([]map[string]any, 0, len(req.Input))
 	for i := len(req.Input) - 1; i >= 0; i-- {

@@ -16,6 +16,7 @@ import (
 
 	"idxr/internal/chunk"
 	"idxr/internal/extract"
+	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/settings"
 	"idxr/internal/vec"
@@ -39,8 +40,10 @@ const MaxChunksPerFile = 50_000
 // no longer comfortably fast. Passing it produces a warning, not a failure.
 const ChunkCeiling = 200_000
 
-// embedBatch is how many chunks are sent to the embedding backend at once.
-const embedBatch = 32
+// maxEmbedBatch is the most chunks sent to the embedding backend at once. A
+// run starts there and halves the batch each time the backend rejects one as
+// too large.
+const maxEmbedBatch = 32
 
 // Embedder computes embeddings. Address is where the text is sent, for the
 // failure report; Backend distinguishes two services that offer a model of
@@ -518,6 +521,11 @@ func deleteFile(tx *sql.Tx, id int64) error {
 // cannot be compared. A backend failure stops embedding, is reported once in
 // the summary with the backend address, and is not an error: the run
 // completes with keyword search.
+//
+// A batch the backend rejects as too large is not such a failure while it
+// can still be made smaller: the batch is halved, down to one chunk, the same
+// chunks are fetched again, and the smaller size is kept for the rest of the
+// run. It never grows back, because the limit it met cannot be seen.
 func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 	e := ix.Embedder
 	st, err := ix.Store.Embedding()
@@ -548,12 +556,13 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 
 	total := st.Chunks - st.Vectors
 	done := 0
+	size := maxEmbedBatch
 	ix.progress("embed", 0, total, "")
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ids, texts, err := ix.pending(ctx)
+		ids, texts, err := ix.pending(ctx, size)
 		if err != nil {
 			return err
 		}
@@ -567,6 +576,11 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if len(ids) > 1 && llm.ClassOf(err) == llm.TooLarge {
+				// Nothing was stored, so the same chunks are pending still.
+				size = len(ids) / 2
+				continue
 			}
 			sum.EmbedError = fmt.Sprintf("embedding backend %s failed: %s", e.Address(), reasonText(err))
 			return nil
@@ -599,11 +613,12 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 	}
 }
 
-func (ix *Indexer) pending(ctx context.Context) ([]int64, []string, error) {
+// pending is the next chunks without a vector, at most limit of them.
+func (ix *Indexer) pending(ctx context.Context, limit int) ([]int64, []string, error) {
 	rows, err := ix.Store.db.QueryContext(ctx, `
 		SELECT c.id, c.text FROM chunks c
 		LEFT JOIN vectors v ON v.chunk_id = c.id
-		WHERE v.chunk_id IS NULL ORDER BY c.id LIMIT ?`, embedBatch)
+		WHERE v.chunk_id IS NULL ORDER BY c.id LIMIT ?`, min(max(limit, 1), maxEmbedBatch))
 	if err != nil {
 		return nil, nil, err
 	}

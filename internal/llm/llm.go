@@ -4,6 +4,7 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,14 +105,14 @@ func newHTTPClient(useProxy, loopbackOnly bool) *http.Client {
 func loopbackControl(network, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
-		return errors.New("refusing to connect: unreadable address")
+		return errUnreadableAddress
 	}
 	if i := strings.IndexByte(host, '%'); i >= 0 {
 		host = host[:i] // zone of a link-local address
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {
-		return errors.New("refusing to connect to an address that is not on this machine")
+		return errNotThisMachine
 	}
 	return nil
 }
@@ -163,26 +164,51 @@ func parseBaseURL(raw string) (*url.URL, error) {
 }
 
 // postJSON sends body as JSON and returns the response when its status is
-// 200. Any other status becomes an error carrying a short, cleaned excerpt
-// of the body.
-func postJSON(ctx context.Context, client *http.Client, method, endpoint, key string, body any) (*http.Response, error) {
+// 200. Any other status becomes a *Error carrying a short, cleaned excerpt of
+// the body, and so does a failure to get a response. A transient failure is
+// retried within the retry budget; the body is marshaled once and a new
+// request is built from it for every attempt. op names the operation in the
+// error.
+func postJSON(ctx context.Context, client *http.Client, op, method, endpoint, key string, body any) (*http.Response, error) {
+	data, err := marshalBody(op, body)
+	if err != nil {
+		return nil, err
+	}
+	return withRetry(ctx, func(ctx context.Context) (*http.Response, error) {
+		return sendOnce(ctx, client, op, method, endpoint, key, data)
+	})
+}
+
+// marshalBody encodes a request body once, for every attempt to share. A nil
+// body is no body.
+func marshalBody(op string, body any) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, permanent(op, errors.New("the request could not be encoded"))
+	}
+	return data, nil
+}
+
+// sendOnce makes one attempt: it sends data, when there is any, and returns
+// the response when its status is 200. A failure is a *Error with its class,
+// except a context that ended, which is reported as the context's error.
+func sendOnce(parent context.Context, client *http.Client, op, method, endpoint, key string, data []byte) (*http.Response, error) {
 	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		reader = strings.NewReader(string(data))
+	if data != nil {
+		reader = bytes.NewReader(data)
 	}
 	// The request gets its own context so a stalled body can be given up
 	// without the caller having cancelled anything.
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(parent)
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, permanent(op, errors.New("the request could not be built"))
 	}
-	if body != nil {
+	if data != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -192,7 +218,10 @@ func postJSON(ctx context.Context, client *http.Client, method, endpoint, key st
 	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
-		return nil, cleanNetError(err)
+		if cerr := parent.Err(); cerr != nil {
+			return nil, contextError(cerr)
+		}
+		return nil, &Error{Class: classifyTransport(err), Op: op, Err: withoutKey(cleanNetError(err), key)}
 	}
 	resp.Body = newIdleBody(resp.Body, cancel)
 	if resp.StatusCode == http.StatusOK {
@@ -200,7 +229,17 @@ func postJSON(ctx context.Context, client *http.Client, method, endpoint, key st
 	}
 	defer resp.Body.Close()
 	excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-	return nil, withoutKey(statusError(resp.StatusCode, []byte(scrubKey(string(excerpt), key)), key), key)
+	failure := &Error{
+		Class:  classifyStatus(resp.StatusCode),
+		Op:     op,
+		Status: resp.StatusCode,
+		// The key is removed before anything else is added to the message.
+		Err: withoutKey(statusError(resp.StatusCode, []byte(scrubKey(string(excerpt), key)), key), key),
+	}
+	if failure.Class == Transient {
+		failure.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+	}
+	return nil, failure
 }
 
 // keyRemoved stands in for the API key in an error message.
@@ -340,6 +379,9 @@ func cleanNetError(err error) error {
 	}
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return timedOut{}
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) {

@@ -57,7 +57,7 @@ type ModelInfo struct {
 // Models lists the installed models. An error means the service is not
 // reachable.
 func (l *Local) Models(ctx context.Context) ([]ModelInfo, error) {
-	resp, err := postJSON(ctx, l.http, http.MethodGet, l.base+"/api/tags", "", nil)
+	resp, err := postJSON(ctx, l.http, opModels, http.MethodGet, l.base+"/api/tags", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func (l *Local) Models(ctx context.Context) ([]ModelInfo, error) {
 		} `json:"models"`
 	}
 	if err := decodeJSON(resp.Body, &body); err != nil {
-		return nil, err
+		return nil, permanent(opModels, err)
 	}
 	var out []ModelInfo
 	for _, m := range body.Models {
@@ -155,14 +155,27 @@ type localChat struct {
 func (c *localChat) Model() string  { return c.model }
 func (c *localChat) Origin() string { return "local" }
 
+// Stream sends the request and reads the answer. A transient failure is
+// retried while no text has been delivered; see retryStream.
 func (c *localChat) Stream(ctx context.Context, messages []Message, onToken func(string)) error {
-	resp, err := postJSON(ctx, c.l.http, http.MethodPost, c.l.base+"/api/chat", "", map[string]any{
+	data, err := marshalBody(opChat, map[string]any{
 		"model":    c.model,
 		"messages": messages,
 		"stream":   true,
 		"think":    false,
 		"options":  map[string]any{"num_ctx": 8192},
 	})
+	if err != nil {
+		return err
+	}
+	return retryStream(ctx, onToken, func(ctx context.Context, emit func(string)) error {
+		return c.attempt(ctx, data, emit)
+	})
+}
+
+// attempt is one request and its stream. The answer size budget is its own.
+func (c *localChat) attempt(ctx context.Context, data []byte, onToken func(string)) error {
+	resp, err := sendOnce(ctx, c.l.http, opChat, http.MethodPost, c.l.base+"/api/chat", "", data)
 	if err != nil {
 		return err
 	}
@@ -185,10 +198,10 @@ func (c *localChat) Stream(ctx context.Context, messages []Message, onToken func
 				Error string `json:"error"`
 			}
 			if json.Unmarshal([]byte(line), &ev) != nil {
-				return errors.New("the backend sent a line that is not valid JSON")
+				return malformed(opChat, "the backend sent a line that is not valid JSON")
 			}
 			if ev.Error != "" {
-				return errors.New(errorMessage([]byte(line)))
+				return permanent(opChat, errors.New(errorMessage([]byte(line))))
 			}
 			if berr := b.emit(ev.Message.Content, onToken); berr != nil {
 				return berr
@@ -217,7 +230,7 @@ func (e *LocalEmbedder) Backend() string { return "local" }
 func (e *LocalEmbedder) Address() string { return e.l.base }
 
 func (e *LocalEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
-	resp, err := postJSON(ctx, e.l.http, http.MethodPost, e.l.base+"/api/embed", "", map[string]any{
+	resp, err := postJSON(ctx, e.l.http, opEmbeddings, http.MethodPost, e.l.base+"/api/embed", "", map[string]any{
 		"model": e.model,
 		"input": texts,
 	})
@@ -229,10 +242,10 @@ func (e *LocalEmbedder) Embed(ctx context.Context, texts []string) ([][]float32,
 		Embeddings [][]float32 `json:"embeddings"`
 	}
 	if err := decodeJSON(resp.Body, &body); err != nil {
-		return nil, err
+		return nil, permanent(opEmbeddings, err)
 	}
 	if len(body.Embeddings) != len(texts) {
-		return nil, fmt.Errorf("the backend returned %d embeddings for %d texts", len(body.Embeddings), len(texts))
+		return nil, permanent(opEmbeddings, fmt.Errorf("the backend returned %d embeddings for %d texts", len(body.Embeddings), len(texts)))
 	}
 	return body.Embeddings, nil
 }

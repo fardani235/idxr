@@ -17,7 +17,7 @@ func readLine(r *bufio.Reader) (string, error) {
 	for {
 		part, err := r.ReadSlice('\n')
 		if b.Len()+len(part) > maxLineBytes {
-			return "", errors.New("the backend sent a line longer than the size limit")
+			return "", malformed(opChat, "the backend sent a line longer than the size limit")
 		}
 		b.Write(part)
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -29,10 +29,17 @@ func readLine(r *bufio.Reader) (string, error) {
 
 // streamEnd maps the error that ended a stream. A cancelled context is
 // reported as such; a clean end of input before the backend said it was done
-// is accepted, because the text delivered so far is all there is.
+// is accepted, because the text delivered so far is all there is. A
+// connection that broke and a backend that stopped sending are transient:
+// whether the request is tried again is decided by the caller, which knows
+// whether any text was delivered. A stalled backend still matches
+// ErrBackendStalled.
 func streamEnd(ctx context.Context, err error) error {
-	if errors.Is(err, ErrAnswerTooLong) || errors.Is(err, ErrBackendStalled) {
+	if errors.Is(err, ErrAnswerTooLong) {
 		return err
+	}
+	if errors.Is(err, ErrBackendStalled) {
+		return &Error{Class: Transient, Op: opChat, Err: ErrBackendStalled}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -40,10 +47,14 @@ func streamEnd(ctx context.Context, err error) error {
 	if errors.Is(err, io.EOF) {
 		return nil
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return errors.New("the connection closed in the middle of the answer")
+	var be *Error
+	if errors.As(err, &be) {
+		return err // already classified: what the backend sent broke the protocol
 	}
-	return cleanNetError(err)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return &Error{Class: Transient, Op: opChat, Err: errors.New("the connection closed in the middle of the answer")}
+	}
+	return &Error{Class: Transient, Op: opChat, Err: cleanNetError(err)}
 }
 
 // readSSE parses a server-sent event stream and calls fn with the data of
@@ -78,7 +89,7 @@ func readSSE(body io.Reader, fn func(data string) (done bool, err error)) error 
 			value := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
 			size += len(value)
 			if size > maxLineBytes {
-				return errors.New("the backend sent an event larger than the size limit")
+				return malformed(opChat, "the backend sent an event larger than the size limit")
 			}
 			data = append(data, value)
 		}

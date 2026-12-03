@@ -124,6 +124,7 @@ func TestLocalMustBeLoopback(t *testing.T) {
 }
 
 func TestLocalUnreachable(t *testing.T) {
+	defer llm.StubRetryWaits()()
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
@@ -533,6 +534,7 @@ func TestRemoteModels(t *testing.T) {
 		t.Fatalf("names = %v", names)
 	}
 	srv.Set(func(s *llmtest.Server) { s.FailModels = true })
+	defer llm.StubRetryWaits()()
 	if _, err := remote.Models(context.Background()); err == nil {
 		t.Fatal("a failed model list was accepted")
 	}

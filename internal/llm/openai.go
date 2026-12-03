@@ -80,7 +80,7 @@ func (r *Remote) endpoint(path string) string { return r.base.String() + path }
 // Models asks the endpoint for its model list, which verifies the address and
 // the key, and returns the model names the endpoint lists.
 func (r *Remote) Models(ctx context.Context) ([]string, error) {
-	resp, err := postJSON(ctx, r.http, http.MethodGet, r.endpoint("/models"), r.key, nil)
+	resp, err := postJSON(ctx, r.http, opModels, http.MethodGet, r.endpoint("/models"), r.key, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func (r *Remote) Models(ctx context.Context) ([]string, error) {
 		} `json:"data"`
 	}
 	if err := decodeJSON(resp.Body, &body); err != nil {
-		return nil, err
+		return nil, permanent(opModels, err)
 	}
 	names := make([]string, 0, len(body.Data))
 	for _, m := range body.Data {
@@ -119,12 +119,25 @@ type remoteChat struct {
 func (c *remoteChat) Model() string  { return c.model }
 func (c *remoteChat) Origin() string { return c.r.Host() }
 
+// Stream sends the request and reads the answer. A transient failure is
+// retried while no text has been delivered; see retryStream.
 func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken func(string)) error {
-	resp, err := postJSON(ctx, c.r.http, http.MethodPost, c.r.endpoint("/chat/completions"), c.r.key, map[string]any{
+	data, err := marshalBody(opChat, map[string]any{
 		"model":    c.model,
 		"messages": messages,
 		"stream":   true,
 	})
+	if err != nil {
+		return err
+	}
+	return retryStream(ctx, onToken, func(ctx context.Context, emit func(string)) error {
+		return c.attempt(ctx, data, emit)
+	})
+}
+
+// attempt is one request and its stream. The answer size budget is its own.
+func (c *remoteChat) attempt(ctx context.Context, data []byte, onToken func(string)) error {
+	resp, err := sendOnce(ctx, c.r.http, opChat, http.MethodPost, c.r.endpoint("/chat/completions"), c.r.key, data)
 	if err != nil {
 		return err
 	}
@@ -143,12 +156,12 @@ func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken fun
 			Error json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal([]byte(data), &ev) != nil {
-			return false, errors.New("the backend sent an event that is not valid JSON")
+			return false, malformed(opChat, "the backend sent an event that is not valid JSON")
 		}
 		if len(ev.Error) > 0 && string(ev.Error) != "null" {
 			// The backend's own words can quote the request's Authorization
 			// header; the key must not reach a caller's screen or log.
-			return false, errors.New(errorMessageWithoutKey([]byte(data), c.r.key))
+			return false, permanent(opChat, errors.New(errorMessageWithoutKey([]byte(data), c.r.key)))
 		}
 		for _, ch := range ev.Choices {
 			if err := b.emit(ch.Delta.Content, onToken); err != nil {
@@ -178,7 +191,7 @@ func (e *RemoteEmbedder) Backend() string { return "remote " + e.r.Host() }
 func (e *RemoteEmbedder) Address() string { return e.r.Address() }
 
 func (e *RemoteEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
-	resp, err := postJSON(ctx, e.r.http, http.MethodPost, e.r.endpoint("/embeddings"), e.r.key, map[string]any{
+	resp, err := postJSON(ctx, e.r.http, opEmbeddings, http.MethodPost, e.r.endpoint("/embeddings"), e.r.key, map[string]any{
 		"model": e.model,
 		"input": texts,
 	})
@@ -193,10 +206,10 @@ func (e *RemoteEmbedder) Embed(ctx context.Context, texts []string) ([][]float32
 		} `json:"data"`
 	}
 	if err := decodeJSON(resp.Body, &body); err != nil {
-		return nil, err
+		return nil, permanent(opEmbeddings, err)
 	}
 	if len(body.Data) != len(texts) {
-		return nil, fmt.Errorf("the backend returned %d embeddings for %d texts", len(body.Data), len(texts))
+		return nil, permanent(opEmbeddings, fmt.Errorf("the backend returned %d embeddings for %d texts", len(body.Data), len(texts)))
 	}
 	out := make([][]float32, len(texts))
 	for i, d := range body.Data {
@@ -205,7 +218,7 @@ func (e *RemoteEmbedder) Embed(ctx context.Context, texts []string) ([][]float32
 			at = *d.Index
 		}
 		if at < 0 || at >= len(out) || out[at] != nil {
-			return nil, errors.New("the backend returned embeddings with unusable positions")
+			return nil, malformed(opEmbeddings, "the backend returned embeddings with unusable positions")
 		}
 		out[at] = d.Embedding
 	}

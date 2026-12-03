@@ -12,11 +12,12 @@ failure reports.
 ### Requirement: Backend errors are classified
 
 A backend error SHALL be classified as transient, permanent, too large, or
-cancelled. A network failure, a timeout, and HTTP 408, 425, 429, 500, 502, 503,
-and 504 SHALL be transient. Another status, a redirect, a malformed response,
-a missing model, an invalid key, and a wrong embedding dimension SHALL be
-permanent. A request rejected as too large SHALL be too large. A cancelled
-context SHALL be cancelled.
+cancelled. A network failure that may pass, a timeout, and HTTP 408, 425, 429,
+500, 502, 503, and 504 SHALL be transient. Another status, a redirect, a
+malformed response, a missing model, an invalid key, a wrong embedding
+dimension, a certificate that does not verify, and a connection the tool
+refuses to make SHALL be permanent. A request rejected as too large SHALL be
+too large. A cancelled context SHALL be cancelled.
 
 #### Scenario: A rate limit is transient
 
@@ -27,6 +28,11 @@ context SHALL be cancelled.
 
 - **WHEN** a request answers HTTP 401
 - **THEN** the error is permanent and the request is not retried
+
+#### Scenario: A certificate that does not verify is permanent
+
+- **WHEN** the server's certificate cannot be verified
+- **THEN** the error is permanent and the request is not sent again
 
 #### Scenario: An unreadable response is permanent
 
@@ -65,7 +71,8 @@ once.
 
 When a retryable response carries `Retry-After`, in seconds or as an HTTP
 date, the retry SHALL wait at least that delay, up to a cap. A delay above the
-cap SHALL stop the retry, and the failure SHALL name the delay.
+cap SHALL stop the retry, and the failure SHALL name the delay it would not
+wait for: the server's value, or the cap when the server asked for more.
 
 #### Scenario: A short delay is waited
 
@@ -75,7 +82,8 @@ cap SHALL stop the retry, and the failure SHALL name the delay.
 #### Scenario: A long delay stops the retry
 
 - **WHEN** the delay the server asks for is above the cap
-- **THEN** the tool stops retrying at once and the failure names the delay
+- **THEN** the tool stops retrying at once and the failure names the delay, or
+  the cap when the value is above it
 
 ### Requirement: The embedding batch adapts to a size rejection
 
@@ -113,15 +121,26 @@ SHALL be reported and SHALL NOT be retried.
 
 ### Requirement: A final failure names its attempts
 
-A final failure SHALL name the number of attempts and the last cause, with the
-backend address, and SHALL NOT contain the API key. A success after retries
-SHALL NOT be reported as a failure.
+A final failure SHALL name the last cause and SHALL NOT contain the API key.
+When more than one attempt was made it SHALL name the attempts. An embedding
+failure SHALL also name the backend address. A success after retries SHALL NOT
+be reported as a failure.
 
 #### Scenario: The attempts are named
 
 - **WHEN** the retries end in failure
-- **THEN** the message names the attempts, the last cause, and the backend
-  address, and does not hold the key
+- **THEN** the message names the attempts and the last cause, and does not
+  hold the key
+
+#### Scenario: An embedding failure names the address
+
+- **WHEN** embedding ends after a retry
+- **THEN** the message also names the backend address
+
+#### Scenario: A single attempt is not counted
+
+- **WHEN** a permanent failure ends the request on its first attempt
+- **THEN** the message does not name an attempt count
 
 #### Scenario: A retried success is silent
 

@@ -667,6 +667,31 @@ without it.
   it needs free disk space of about the size of the index, and a large index
   takes a while. The thresholds (100 files, a tenth of the file free) are
   fixed. An interrupt during it stops it safely; the index stays complete.
+- **A temporary backend fault is retried, within fixed bounds.** A request
+  that gets no response, times out, or is answered HTTP 408, 425, 429, 500,
+  502, 503, or 504 is sent again: at most four times in all, with a random
+  wait that doubles from half a second, and at most 30 seconds of waiting per
+  request. A `Retry-After` header, in seconds or as a date, replaces the
+  random wait when it asks for 20 seconds or less; a longer delay is not
+  waited for, and the failure names it so you can run again later. Anything
+  else, such as a wrong key, a missing model, a redirect, or a response that
+  cannot be read, fails at once. The retries are silent when they succeed; a
+  failure after them starts with "after N attempts". They add to the
+  timeouts, so a service that accepts connections and never answers takes up
+  to four times as long to give up on; an interrupt stops a retry at once.
+  There is no setting for any of this, and no circuit breaker: every request
+  starts with a fresh budget.
+- **A retried request is sent whole again,** to the same address and nowhere
+  else, and an endpoint may bill it twice. A chat request is retried only
+  before the first text of the answer arrives. After that a failure is
+  reported and the text so far is kept, as before.
+- **The embedding batch only shrinks.** Passages are embedded 32 at a time.
+  When the backend rejects a batch as too large (HTTP 413) the batch is
+  halved, down to a single passage, and stays that small for the rest of the
+  run; the next run starts at 32 again. A single passage that is still too
+  large ends embedding for the run, which finishes with keyword search. Only
+  HTTP 413 counts: a backend that reports an oversized batch with another
+  status is not adapted to.
 - `pdftotext` runs on every PDF in the folder. A PDF from an untrusted source is
   parsed by poppler, so keep poppler up to date. idxr bounds each run in time
   (two minutes), in output (64 MiB), and, on Linux, in memory (4 GiB).

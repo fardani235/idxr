@@ -16,6 +16,7 @@ import (
 
 	"idxr/internal/config"
 	"idxr/internal/extract"
+	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
 )
 
@@ -32,6 +33,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// The commands run in this process do not sleep between retries. The
+	// binary the process tests start is the real one, and does.
+	llm.StubRetryWaits()
 	code := m.Run()
 	if headlessDir != "" {
 		os.RemoveAll(headlessDir)

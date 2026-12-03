@@ -179,6 +179,73 @@ context error, and no further request is made.
 - A server that asks for a delay above the cap is not obeyed. The failure says
   so, so the user can wait and run again.
 
+## Decisions made during implementation
+
+These were open when the code was written. Each was decided without asking,
+and is recorded here for the review.
+
+- **`Error` has an `Attempts` field.** The retry loop sets it, and
+  `Error()` puts "after N attempts: " in front of the cause when it is above
+  one. The key is removed when the cause is built, before the loop sees it.
+- **A connection this tool refuses, and an untrusted certificate, are
+  permanent.** The table calls a transport failure transient. The loopback
+  dial hook's refusal is a decision and a certificate that does not verify
+  is a property of the server, so neither is a network fault and neither is
+  sent again. Every other failure to get a response is transient, including
+  a refused connection and a name that does not resolve. The specification
+  now names both exceptions in the class.
+- **A wait that would pass the caller's deadline is not started.** The loop
+  returns the last failure at once instead. Without this the doctor's
+  3-second probe would sleep into its deadline and report "timed out" in
+  place of the status the service gave. A cancellation, and a deadline that
+  passes during a request, are still reported as the context's error; a
+  deadline keeps the text "timed out" and matches
+  `context.DeadlineExceeded`.
+- **A stalled stream is a timeout, so it is transient.** A chat whose
+  backend sends headers and then nothing for the idle timeout is tried again
+  while no text has arrived, like any other timeout. The error still matches
+  `ErrBackendStalled`. The cost is in Risks below.
+- **Other stream failures.** A connection that breaks while the stream is
+  read is transient. An error event, a line or event that is not valid JSON,
+  and one above the size limit are permanent: they are what the backend
+  said, not a fault on the way. A clean end with no text is still an empty
+  answer, not a failure, as before.
+- **The request and its stream share one budget.** The chat clients run one
+  loop around the request and the stream, not a second loop around
+  `postJSON`, so a chat makes at most four requests however they fail.
+- **`Retry-After` is read only on a retryable response.** Zero, a negative
+  number, a fraction, and a date in the past are "absent", so a server
+  cannot ask for an immediate repeat; the jittered wait applies. A number
+  too large to hold is treated as a very long delay, which stops the retry;
+  the specification allows the failure to name the cap in that case.
+- **A short last batch is halved from its own size.** When fewer than the
+  current size are pending and the backend rejects them, the next size is
+  half of what was sent, so every rejection makes progress.
+- **The chat failure does not gain the backend address.** The embedding
+  failures name it because their callers already did. The chat failure line
+  never did, and this change does not alter the callers; it names the
+  attempts and the cause, and a single attempt is not counted. The
+  specification now records this rule: the embedding failure names the
+  address, the chat failure names the attempts and the cause.
+- **`llm.StubRetryWaits` is exported.** The tests of the other packages run
+  failing backends through this one and must not sleep. It is a function,
+  not a setting: no file, flag, or environment variable reaches it, and the
+  program does not call it. The built binary used by the process tests waits
+  for real.
+- **The fake server** gained `Fail` and `FailWith` (a count, a status,
+  `Retry-After`, a body), `MaxEmbedBatch` (HTTP 413 above a size), and
+  `DropChat` with `DropAfter` (a stream cut after some tokens).
+
+Two risks follow from the spec as written and are accepted, not changed:
+
+- A timeout is retried, so a service that accepts a connection and never
+  answers costs up to four times the response or idle timeout (20 minutes
+  in place of 5) before the fallback. An interrupt ends it at once. Bounding
+  the time spent in attempts, not only in waits, would be a new rule.
+- A service that is down is noticed later than before: a refused connection
+  used to fail at once and now takes up to 3.5 seconds per request. The
+  doctor and the setup screen stay inside their 3-second deadline.
+
 ## Migration Plan
 
 None. No configuration, index, or file format changes.
