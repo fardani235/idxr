@@ -2,6 +2,7 @@ package llm_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -88,6 +89,54 @@ func TestLocalClient(t *testing.T) {
 	_, err = local.Embedder("absent").Embed(context.Background(), []string{"x"})
 	if err == nil || !strings.Contains(err.Error(), `model "absent" not found`) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A grounded answer must not be sampled creatively: both backends ask for
+// temperature 0, and a small model then copies the sources instead of
+// inventing, repeating, or dropping its citations.
+func TestChatRequestsAreGrounded(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("m", 1))
+	defer srv.Close()
+	local, err := llm.NewLocal(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(t, local.Chat("m"), context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	srv.Key = "sk-test"
+	remote, err := llm.NewRemote(srv.URL+"/v1", "sk-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(t, remote.Chat("m"), context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	var localBody, remoteBody struct {
+		Options struct {
+			Temperature *float64 `json:"temperature"`
+		} `json:"options"`
+		Temperature *float64 `json:"temperature"`
+	}
+	for _, r := range srv.Requests() {
+		switch r.Path {
+		case "/api/chat":
+			if err := json.Unmarshal([]byte(r.Body), &localBody); err != nil {
+				t.Fatal(err)
+			}
+		case "/v1/chat/completions":
+			if err := json.Unmarshal([]byte(r.Body), &remoteBody); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if localBody.Options.Temperature == nil || *localBody.Options.Temperature != 0 {
+		t.Fatalf("local temperature = %v", localBody.Options.Temperature)
+	}
+	if remoteBody.Temperature == nil || *remoteBody.Temperature != 0 {
+		t.Fatalf("remote temperature = %v", remoteBody.Temperature)
 	}
 }
 

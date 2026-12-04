@@ -123,9 +123,10 @@ func (c *remoteChat) Origin() string { return c.r.Host() }
 // retried while no text has been delivered; see retryStream.
 func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken func(string)) error {
 	data, err := marshalBody(opChat, map[string]any{
-		"model":    c.model,
-		"messages": messages,
-		"stream":   true,
+		"model":       c.model,
+		"messages":    messages,
+		"stream":      true,
+		"temperature": chatTemperature,
 	})
 	if err != nil {
 		return err

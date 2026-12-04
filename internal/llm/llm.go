@@ -40,6 +40,12 @@ type Chat interface {
 	Stream(ctx context.Context, messages []Message, onToken func(string)) error
 }
 
+// chatTemperature is how much freedom the model gets. A grounded answer
+// copies the numbered sources. A higher temperature makes a small model
+// invent facts, repeat itself, or drop the citation rule, and nothing in the
+// prompt rewards variety.
+const chatTemperature = 0.0
+
 // Limits on what a backend may send back. A backend is not trusted to be
 // well behaved: a broken or hostile one must not exhaust memory.
 const (

@@ -163,7 +163,7 @@ func (c *localChat) Stream(ctx context.Context, messages []Message, onToken func
 		"messages": messages,
 		"stream":   true,
 		"think":    false,
-		"options":  map[string]any{"num_ctx": 8192},
+		"options":  map[string]any{"num_ctx": 8192, "temperature": chatTemperature},
 	})
 	if err != nil {
 		return err
