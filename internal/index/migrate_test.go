@@ -47,10 +47,30 @@ func embeddedIndex(t *testing.T) string {
 	if err := ix.Store.SetMeta(MetaConfirmedEgress, "confirmed-here"); err != nil {
 		t.Fatal(err)
 	}
+	makeVersion1(t, ix.Store)
 	if err := ix.Store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return file
+}
+
+// makeVersion1 turns an index this build wrote into the index a version 1
+// build wrote: the same files, chunks, and vectors, without the tables of the
+// approximate vector index and the index that counts the vectors. The tests of the migration engine start there and
+// pretend their own later versions.
+func makeVersion1(t *testing.T, s *Store) {
+	t.Helper()
+	for _, q := range []string{
+		`DROP TABLE vector_map`,
+		`DROP TABLE vector_lists`,
+		`DROP INDEX vectors_dims`,
+		`DELETE FROM meta WHERE key LIKE 'vector_index_%'`,
+		`UPDATE meta SET value = '1' WHERE key = 'schema_version'`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
 }
 
 type rowCounts struct{ Files, Chunks, Vectors, FTS int }
@@ -172,8 +192,9 @@ func TestPlanUpgrade(t *testing.T) {
 	}
 }
 
-// The registry this build ships is sound, and empty: the current version is
-// current, an older one has no path, a newer one is refused.
+// The registry this build ships is sound: the current version is current,
+// version 1 has a path that keeps the index, version 0 has none, and a newer
+// one is refused.
 func TestShippedMigrations(t *testing.T) {
 	if err := checkMigrations(migrations, targetVersion); err != nil {
 		t.Fatal(err)
@@ -187,9 +208,12 @@ func TestShippedMigrations(t *testing.T) {
 	if plan, err := PlanUpgrade("0"); err != nil || !plan.Destructive || plan.Reason == "" {
 		t.Fatalf("version 0: %+v %v", plan, err)
 	}
+	if plan, err := PlanUpgrade("1"); err != nil || plan.Destructive || len(plan.Steps) != 1 || plan.Steps[0].To != 2 {
+		t.Fatalf("version 1: %+v %v", plan, err)
+	}
 	var newer *NewerSchemaError
-	if _, err := PlanUpgrade("2"); !errors.As(err, &newer) {
-		t.Fatalf("version 2: %v", err)
+	if _, err := PlanUpgrade("3"); !errors.As(err, &newer) {
+		t.Fatalf("version 3: %v", err)
 	}
 
 	noop := func(context.Context, *sql.Tx) error { return nil }
@@ -341,6 +365,7 @@ func TestFailedStepLeavesTheIndex(t *testing.T) {
 
 			// Not rebuilt, and usable by the build that wrote it.
 			restore()
+			defer SetMigrationsForTest(1, nil)()
 			st, err := Open(file)
 			if err != nil {
 				t.Fatalf("the index is not usable after the failed step: %v", err)
@@ -385,7 +410,7 @@ func TestUpgradeInterruptedInAStep(t *testing.T) {
 // Task 1.2: an index written by a newer build is refused, by every open, and
 // is not touched. It is refused at once, without waiting for a writer.
 func TestNewerIndexIsRefused(t *testing.T) {
-	for _, version := range []string{"2", "999", strings.Repeat("7", 64)} {
+	for _, version := range []string{"3", "999", strings.Repeat("7", 64)} {
 		file := embeddedIndex(t)
 		setVersion(t, file, version)
 		sum := fileSum(t, file)
@@ -402,12 +427,12 @@ func TestNewerIndexIsRefused(t *testing.T) {
 		if !errors.As(err, &newer) || s != nil || rebuilt != "" {
 			t.Fatalf("version %s: store %v, rebuilt %q, err %v", version, s, rebuilt, err)
 		}
-		if newer.Path != file || newer.Found != version || newer.Build != 1 {
+		if newer.Path != file || newer.Found != version || newer.Build != 2 {
 			t.Fatalf("newer = %+v", newer)
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "newer build") || !strings.Contains(msg, shortVersion(version)) ||
-			!strings.Contains(msg, "this build uses 1") || len(msg) > len(file)+300 {
+			!strings.Contains(msg, "this build uses 2") || len(msg) > len(file)+300 {
 			t.Fatalf("message: %s", msg)
 		}
 
@@ -651,6 +676,7 @@ func TestOpenReadOnlyReturnsThePlan(t *testing.T) {
 		unchanged("rebuild")
 	})
 	t.Run("current", func(t *testing.T) {
+		useMigrations(t, 1) // the build that wrote the fixture
 		s, err := OpenReadOnly(file)
 		if err != nil {
 			t.Fatal(err)

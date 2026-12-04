@@ -25,10 +25,19 @@ type Step struct {
 	Apply func(ctx context.Context, tx *sql.Tx) error
 }
 
-// migrations is the ordered list of schema steps. It is empty in this build:
-// the schema has not changed since version 1. The next schema change raises
+// migrations is the ordered list of schema steps. A schema change raises
 // SchemaVersion and adds one step here.
-var migrations []Step
+//
+//   - 2 adds the two tables of the approximate vector index, and an index
+//     that makes counting the vectors cheap. Nothing stored is touched, so an
+//     index keeps its chunks and vectors and embeds nothing again; the tables
+//     stay empty until an indexing run builds the approximate index.
+var migrations = []Step{
+	{To: 2, Apply: func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, vectorIndexSchema)
+		return err
+	}},
+}
 
 // targetVersion is SchemaVersion as a number. It is a variable only so a test
 // can pretend a later schema exists; see SetMigrationsForTest.

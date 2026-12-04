@@ -716,7 +716,7 @@ func TestIndexOfAnotherSchemaVersion(t *testing.T) {
 	// deletes it, so it is a failure with the two ways out.
 	before := tree(t, b.base)
 	r := b.run()
-	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 1); this build refuses it and leaves it as it is", "use the newer idxr")
+	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 2); this build refuses it and leaves it as it is", "use the newer idxr")
 	if r.OK() || !strings.Contains(c.Hint, "remove the index file and run idxr index") {
 		t.Fatalf("a newer index: %+v", c)
 	}
@@ -1565,6 +1565,7 @@ func TestInterruptedRunReportsWhatFinished(t *testing.T) {
 // the reason and what a rebuild embeds again. It reads the plan and writes
 // nothing.
 func TestOlderIndexSaysWhatComesNext(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	setVersion := func(b *bench, version string) {
 		t.Helper()
 		s, err := index.Open(b.indexFile())

@@ -452,7 +452,8 @@ func TestIndexJSON(t *testing.T) {
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
 	wantKeys := []string{"cancelled", "command", "error", "files", "folder", "index_bytes", "indexed", "maintained", "passages",
-		"problems", "rebuilt", "removed", "total", "unchanged", "vector_bytes", "version", "warning"}
+		"problems", "rebuilt", "removed", "total", "unchanged", "vector_build_ms", "vector_bytes", "vector_index",
+		"vector_index_bytes", "version", "warning"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}
@@ -460,6 +461,8 @@ func TestIndexJSON(t *testing.T) {
 		"version": 1.0, "command": "index", "folder": d.notes, "files": 2.0, "passages": 2.0, "total": 3.0,
 		"indexed": 3.0, "unchanged": 0.0, "removed": 0.0, "cancelled": false, "rebuilt": "", "warning": "", "error": "",
 		"maintained": false, "vector_bytes": 0.0,
+		// Keyword search holds no embeddings: there is no vector index.
+		"vector_index": "none", "vector_index_bytes": 0.0, "vector_build_ms": 0.0,
 	} {
 		if doc[k] != want {
 			t.Errorf("%s = %v, want %v", k, doc[k], want)

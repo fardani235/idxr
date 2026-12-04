@@ -188,3 +188,50 @@ func insert(top []Scored, c Scored, k int) []Scored {
 	}
 	return top
 }
+
+// Better reports whether a ranks before b: the higher score first, and the
+// lower chunk id between equal scores. It is a total order, so the best k of
+// any set of vectors is one list however the set was scanned.
+func Better(a, b Scored) bool { return better(a, b) }
+
+// Insert adds c to top, which is sorted best first and at most k long, and
+// returns it. It is the accumulator of every scan.
+func Insert(top []Scored, c Scored, k int) []Scored { return insert(top, c, k) }
+
+// QueryNorm is the length of a query vector. ok is false for a query that
+// cannot be ranked against anything: all zero, or not finite.
+func QueryNorm(query []float32) (norm float32, ok bool) {
+	var sum float64
+	for _, x := range query {
+		sum += float64(x) * float64(x)
+	}
+	norm = float32(math.Sqrt(sum))
+	if norm == 0 || math.IsNaN(float64(norm)) || math.IsInf(float64(norm), 0) {
+		return 0, false
+	}
+	return norm, true
+}
+
+// ScoreBlob is the cosine between a stored vector and a query, computed the
+// way Set.TopK computes it, so a vector scores the same whether it is read
+// from memory or from disk. blob is the stored form: one int8 per byte, and
+// as long as query. qnorm comes from QueryNorm. ok is false for a zero
+// vector, which has no direction.
+func ScoreBlob(blob []byte, query []float32, qnorm float32) (score float32, ok bool) {
+	query = query[:len(blob)]
+	var (
+		dot float32
+		sq  int64
+	)
+	for j, b := range blob {
+		x := int8(b)
+		dot += float32(x) * query[j]
+		sq += int64(x) * int64(x)
+	}
+	if sq == 0 {
+		return 0, false
+	}
+	// The sum of squares is exact in an integer and in the float64 that Add
+	// accumulates, so the norm is the same number.
+	return dot / (qnorm * float32(math.Sqrt(float64(sq)))), true
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"idxr/internal/chunk"
@@ -36,10 +37,6 @@ const (
 // such a file is refused before its chunks exist.
 const MaxChunksPerFile = 50_000
 
-// ChunkCeiling is the corpus size above which the brute-force vector scan is
-// no longer comfortably fast. Passing it produces a warning, not a failure.
-const ChunkCeiling = 200_000
-
 // maxEmbedBatch is the most chunks sent to the embedding backend at once. A
 // run starts there and halves the batch each time the backend rejects one as
 // too large.
@@ -57,8 +54,10 @@ type Embedder interface {
 
 // Progress is one step of an indexing run.
 type Progress struct {
-	// Phase is "files" while files are read, and "embed" while chunks are
-	// embedded.
+	// Phase is "files" while files are read, "embed" while chunks are
+	// embedded, "ivf" while the approximate vector index is built or brought
+	// up to date (Done and Total then count vectors), and "maintain" while
+	// the index is tidied.
 	Phase string
 	Done  int
 	Total int
@@ -82,7 +81,8 @@ type Summary struct {
 	Embedded int
 	// EmbedError reports an embedding failure once, with the backend address.
 	EmbedError string
-	// Warning is a non-fatal note, such as passing the chunk ceiling.
+	// Warning is a non-fatal note, such as an approximate vector index that
+	// could not be built.
 	Warning   string
 	Cancelled bool
 	// Maintained says the run was large enough to maintain the index after
@@ -93,6 +93,18 @@ type Summary struct {
 	Vacuumed    bool
 	IndexBytes  int64
 	VectorBytes int64
+	// VectorIndex is the kind of vector index a query uses after the run:
+	// one of the VectorKind constants. VectorIndexBytes estimates the memory
+	// one query needs with it.
+	VectorIndex      string
+	VectorIndexBytes int64
+	// VectorBuild is how long this run took to build the approximate index,
+	// and zero when it built none. VectorLists is the number of lists of the
+	// approximate index in use, and VectorAssigned the vectors this run added
+	// to an index that was already built.
+	VectorBuild    time.Duration
+	VectorLists    int
+	VectorAssigned int
 }
 
 // Indexer brings an index up to date with a folder.
@@ -110,6 +122,9 @@ type Indexer struct {
 	RebuildReason string
 	// OnProgress, when set, is called from the indexing goroutine.
 	OnProgress func(Progress)
+	// VectorLimits are the sizes the vector index is chosen with. The zero
+	// value is the defaults; it is a field so a test can use a small corpus.
+	VectorLimits VectorLimits
 }
 
 // Run updates the index. A file whose size and modification time match the
@@ -170,6 +185,16 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		sum.Removed++
 	}
 
+	// The record of the approximate index cannot outlive the vectors it was
+	// built from. When the folder has lost every vector, drop the record: a
+	// restored folder with the same count would otherwise make the old record
+	// valid while no vector is in any list.
+	if ix.Embedder != nil {
+		if err := ix.dropVectorIndexIfEmpty(ctx); err != nil {
+			return ix.finish(ctx, sum, err)
+		}
+	}
+
 	for i, f := range found {
 		if err := ctx.Err(); err != nil {
 			return ix.finish(ctx, sum, err)
@@ -209,8 +234,99 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 			return sum, err
 		}
 	}
+	if ix.Embedder != nil {
+		if err := ix.vectorIndex(ctx, &sum); err != nil {
+			return ix.finish(ctx, sum, err)
+		}
+	}
 	ix.maintain(ctx, &sum)
 	return ix.finish(ctx, sum, nil)
+}
+
+// vectorIndex keeps the approximate vector index in step with the vectors,
+// after embedding and still under the write lock:
+//
+//   - at or below the size an exact scan handles there is nothing to build;
+//     an index left from when the corpus was larger is not used and is left;
+//   - above it, without an index built for the stored vectors, one is built;
+//   - with one, the vectors it does not hold are assigned to their nearest
+//     lists, unless the vectors added since the build pass 20 percent of the
+//     corpus: the lists then no longer fit it, and the index is built again.
+//
+// The only error returned is an interrupted run, which leaves the index
+// marked as building or behind the vectors; either way no query uses it. Any
+// other failure is a warning: the exact scan answers.
+func (ix *Indexer) vectorIndex(ctx context.Context, sum *Summary) error {
+	limits := ix.VectorLimits.Filled()
+	failed := func(what string, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		sum.warn("the approximate vector index " + what + ", so meaning-based search scans every vector: " + reasonText(err))
+		return nil
+	}
+	st, err := ix.Store.Embedding()
+	if err != nil {
+		return failed("could not be checked", err)
+	}
+	if st.Vectors <= limits.ExactMax || st.Dims <= 0 {
+		return nil
+	}
+	state, err := ix.Store.VectorIndexState(ctx)
+	if err != nil {
+		return failed("could not be checked", err)
+	}
+	progress := func(done, total int) { ix.progress("ivf", done, total, "") }
+	if state.Matches(st) {
+		vectors, unmapped, err := ix.Store.unmappedVectors(ctx)
+		if err != nil {
+			return failed("could not be checked", err)
+		}
+		// The share is of the vectors assigned since the build, so many
+		// small runs add up to a rebuild as one large run does.
+		if unmapped >= 0 && (int64(state.Assigned)+int64(unmapped))*ivfRebuildDivisor <= int64(vectors) {
+			if unmapped == 0 && state.Count == vectors {
+				return nil
+			}
+			progress(0, unmapped)
+			n, err := ix.Store.AssignVectors(ctx, state, limits.Workers, func(done int) { progress(done, unmapped) })
+			if err == nil {
+				sum.VectorAssigned = n
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Lists that cannot take the new vectors are replaced below.
+		}
+	}
+	built, err := ix.Store.BuildVectorIndex(ctx, limits.Workers, progress)
+	if err != nil {
+		return failed("could not be built", err)
+	}
+	sum.VectorBuild = built.Took
+	return nil
+}
+
+// dropVectorIndexIfEmpty removes the approximate index when the index holds no
+// vectors. The record would otherwise survive a corpus that lost every vector
+// and come back as valid when a restored folder reaches the recorded count.
+func (ix *Indexer) dropVectorIndexIfEmpty(ctx context.Context) error {
+	st, err := ix.Store.Embedding()
+	if err != nil {
+		return err
+	}
+	if st.Vectors > 0 {
+		return nil
+	}
+	state, err := ix.Store.VectorIndexState(ctx)
+	if err != nil {
+		return err
+	}
+	if state.State == "" {
+		return nil
+	}
+	return ix.Store.dropVectorIndexNow(ctx)
 }
 
 // maintain tidies the index after a run that rebuilt it or changed a large
@@ -257,9 +373,15 @@ func (ix *Indexer) finish(ctx context.Context, sum Summary, runErr error) (Summa
 	if sum.Problems, err = ix.Store.Problems(); err != nil && runErr == nil {
 		runErr = err
 	}
-	if ix.Embedder != nil && sum.Chunks > ChunkCeiling {
-		sum.warn(fmt.Sprintf("%d chunks is above the %d this tool is designed for; meaning-based search will be slow",
-			sum.Chunks, ChunkCeiling))
+	// The vector index a query uses now. It is read after the run, also
+	// after one that was interrupted, whose context is over.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), measureTimeout)
+	defer cancel()
+	sum.VectorIndex = VectorKindNone
+	if st, err := ix.Store.Embedding(); err == nil {
+		if plan, err := ix.Store.PlanVectors(pctx, st, ix.VectorLimits); err == nil {
+			sum.VectorIndex, sum.VectorIndexBytes, sum.VectorLists = plan.Kind, plan.Bytes, plan.Lists
+		}
 	}
 	return sum, runErr
 }
@@ -290,6 +412,13 @@ func (ix *Indexer) syncMeta(sum *Summary) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM files`); err != nil {
+			return err
+		}
+		// The approximate index was built from the vectors these chunks held.
+		// Drop its record in the same transaction: the rebuilt corpus can
+		// reach the same vector count, and the old record would then look
+		// valid while no vector is in any list.
+		if err := dropVectorIndex(tx); err != nil {
 			return err
 		}
 		sum.Rebuilt = "the chunk settings changed"
@@ -539,6 +668,10 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 		}
 		defer tx.Rollback()
 		if _, err := tx.Exec(`DELETE FROM vectors`); err != nil {
+			return err
+		}
+		// The approximate index was built from those vectors.
+		if err := dropVectorIndex(tx); err != nil {
 			return err
 		}
 		for _, kv := range [][2]string{

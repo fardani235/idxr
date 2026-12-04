@@ -9,6 +9,7 @@ import (
 	"idxr/internal/index"
 	"idxr/internal/safetext"
 	"idxr/internal/vec"
+	"idxr/internal/vecindex"
 )
 
 // Mode is the search mode that produced a result.
@@ -66,17 +67,32 @@ type Engine struct {
 	Options  Options
 
 	mu       sync.Mutex
-	vectors  *vec.Set
+	vindex   vecindex.Index  // opened by the first meaning-based query
 	disabled bool            // meaning-based search is off for this run
 	noticed  map[string]bool // causes already reported
 }
 
-// Invalidate drops cached vectors and re-enables meaning-based search. Call
-// it after the index was rebuilt.
+// Invalidate closes the vector index and re-enables meaning-based search.
+// Call it after the index was rebuilt; the next question opens the index
+// that fits the corpus as it then is.
 func (e *Engine) Invalidate() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.vectors, e.disabled, e.noticed = nil, false, nil
+	if e.vindex != nil {
+		e.vindex.Close()
+	}
+	e.vindex, e.disabled, e.noticed = nil, false, nil
+}
+
+// VectorIndex is the kind of vector index in use, or "" before the first
+// meaning-based question.
+func (e *Engine) VectorIndex() vecindex.Kind {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.vindex == nil {
+		return ""
+	}
+	return e.vindex.Kind()
 }
 
 // VectorState reports whether meaning-based search can run against the
@@ -175,7 +191,8 @@ func (e *Engine) once(notice string) string {
 // vectorSearch returns the meaning-based ranking. ran is false when it could
 // not run, and notice then says why. A backend failure turns meaning-based
 // search off for the rest of the run, so the failure is reported once and
-// later questions do not wait on a dead backend.
+// later questions do not wait on a dead backend. A vector index that cannot
+// be opened or read does the same: keyword search still answers.
 func (e *Engine) vectorSearch(ctx context.Context, question string, opts Options) (scored []vec.Scored, notice string, ran bool, err error) {
 	usable, why, err := VectorState(e.Store, e.Embedder)
 	if err != nil {
@@ -184,43 +201,52 @@ func (e *Engine) vectorSearch(ctx context.Context, question string, opts Options
 	if !usable {
 		return nil, why, false, nil
 	}
-	set, err := e.loadVectors(ctx)
-	if err != nil {
-		return nil, "", false, err
-	}
-	vectors, err := e.Embedder.Embed(ctx, []string{question})
-	if err == nil && (len(vectors) != 1 || vec.Validate(vectors[0], set.Dims) != nil) {
-		err = fmt.Errorf("the backend returned an unusable embedding")
-	}
-	if err != nil {
+	// disable turns meaning-based search off for the run and says why, once.
+	disable := func(what string, err error) ([]vec.Scored, string, bool, error) {
 		if ctx.Err() != nil {
 			return nil, "", false, ctx.Err()
 		}
 		e.mu.Lock()
 		e.disabled = true
 		e.mu.Unlock()
-		return nil, fmt.Sprintf("Embedding backend %s failed (%s). Using keyword search for the rest of this run.",
-			safetext.Line(e.Embedder.Address()), safetext.Truncate(safetext.Line(err.Error()), 160)), false, nil
+		return nil, fmt.Sprintf("%s failed (%s). Using keyword search for the rest of this run.",
+			what, safetext.Truncate(safetext.Line(err.Error()), 160)), false, nil
 	}
-	scored, err = set.TopK(ctx, vectors[0], opts.Candidates, opts.MinCosine)
+	idx, err := e.openIndex()
 	if err != nil {
-		return nil, "", false, err
+		return disable("The vector index", err)
+	}
+	vectors, err := e.Embedder.Embed(ctx, []string{question})
+	if err == nil && (len(vectors) != 1 || vec.Validate(vectors[0], idx.Dims()) != nil) {
+		err = fmt.Errorf("the backend returned an unusable embedding")
+	}
+	if err != nil {
+		return disable("Embedding backend "+safetext.Line(e.Embedder.Address()), err)
+	}
+	scored, err = idx.TopK(ctx, vectors[0], opts.Candidates, opts.MinCosine)
+	if err != nil {
+		return disable("The vector index", err)
 	}
 	return scored, why, true, nil
 }
 
-func (e *Engine) loadVectors(ctx context.Context) (*vec.Set, error) {
+// openIndex returns the vector index, opening it on the first call.
+func (e *Engine) openIndex() (vecindex.Index, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.vectors != nil {
-		return e.vectors, nil
+	if e.vindex != nil {
+		return e.vindex, nil
 	}
-	set, err := e.Store.Vectors(ctx)
+	st, err := e.Store.Embedding()
 	if err != nil {
 		return nil, err
 	}
-	e.vectors = set
-	return set, nil
+	idx, err := vecindex.Open(e.Store, st, vecindex.Defaults())
+	if err != nil {
+		return nil, err
+	}
+	e.vindex = idx
+	return idx, nil
 }
 
 // Fuse merges two rankings with reciprocal rank fusion: each list adds

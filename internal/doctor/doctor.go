@@ -144,6 +144,9 @@ type Options struct {
 	// Probes replace the parts that look outside the process. A nil field is
 	// the real implementation.
 	Probes Probes
+	// Now is the clock the age of the approximate vector index is measured
+	// with; nil means the system clock.
+	Now func() time.Time
 }
 
 // Probes are the looks outside the process. A test replaces the ones it
@@ -522,7 +525,86 @@ func (d *run) index() Check {
 	if recorded == "" {
 		return warn(CheckIndex, file+" was created but never filled", hintIndex)
 	}
-	return ok(CheckIndex, fmt.Sprintf("%s, %s, %s", file, plural(files, "file", "files"), plural(passages, "passage", "passages")))
+	return ok(CheckIndex, fmt.Sprintf("%s, %s, %s", file, plural(files, "file", "files"), plural(passages, "passage", "passages"))+
+		d.vectorIndex(store))
+}
+
+// vectorIndex is the part of the index detail that names the vector index a
+// question would use: its kind, the memory a question needs, and for the
+// approximate index its lists, its probes, and when and how long it was
+// built. It is empty for an index without embeddings, and when the record
+// cannot be read: the index check has passed by then, and what cannot be
+// said is left out.
+func (d *run) vectorIndex(store *index.Store) string {
+	st, err := store.Embedding()
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := d.probeContext()
+	defer cancel()
+	limits := index.DefaultVectorLimits()
+	plan, err := store.PlanVectors(ctx, st, limits)
+	if err != nil {
+		return ""
+	}
+	memory := ", about " + index.FormatBytes(plan.Bytes) + " of memory a question"
+	switch plan.Kind {
+	case index.VectorKindMemory:
+		return "; vector index: exact scan in memory" + memory
+	case index.VectorKindExact:
+		out := "; vector index: exact scan from disk" + memory
+		if st.Vectors > limits.ExactMax {
+			out += "; the approximate index is missing or out of date, and the next idxr index builds it"
+		}
+		return out
+	case index.VectorKindIVF:
+		out := fmt.Sprintf("; vector index: approximate (ivf), %s, %s", plural(plan.Lists, "list", "lists"), plural(plan.Probes, "probe", "probes")) + memory
+		if !plan.Built.IsZero() {
+			out += ", built " + age(d.now().Sub(plan.Built))
+			if plan.Took > 0 {
+				out += " in " + roundDuration(plan.Took)
+			}
+		}
+		return out
+	}
+	return ""
+}
+
+// now is the time the build age is measured from.
+func (d *run) now() time.Time {
+	if d.opts.Now != nil {
+		return d.opts.Now()
+	}
+	return time.Now()
+}
+
+// age says how long ago something happened, coarsely. The time comes from
+// the index file, so one in the future, or absurdly far back, is not
+// believed.
+func age(d time.Duration) string {
+	switch {
+	case d < 0, d > 100*365*24*time.Hour:
+		return "at an unknown time"
+	case d < time.Minute:
+		return "less than a minute ago"
+	case d < time.Hour:
+		return plural(int(d/time.Minute), "minute", "minutes") + " ago"
+	case d < 48*time.Hour:
+		return plural(int(d/time.Hour), "hour", "hours") + " ago"
+	}
+	return plural(int(d/(24*time.Hour)), "day", "days") + " ago"
+}
+
+// roundDuration writes a build time with no more precision than it is read
+// with.
+func roundDuration(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return d.Round(time.Millisecond).String()
+	case d < time.Minute:
+		return d.Round(100 * time.Millisecond).String()
+	}
+	return d.Round(time.Second).String()
 }
 
 // rebuildCost says what a rebuild of the index repeats besides reading the

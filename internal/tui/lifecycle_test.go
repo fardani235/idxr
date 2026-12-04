@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"idxr/internal/config"
 	"idxr/internal/index"
@@ -102,6 +103,74 @@ func TestIndexingViewWhileTidying(t *testing.T) {
 	h.app.idxProgress = index.Progress{Phase: "maintain"}
 	view := plain(h.app.indexingView())
 	if !strings.Contains(view, "Tidying the index") || strings.Contains(view, "0/0") {
+		t.Fatalf("the view:\n%s", view)
+	}
+}
+
+// vector-search-at-scale 4.1: the run that builds the approximate index says
+// so once, with what it changes for a question; a later run does not repeat
+// it; and the status line still says keyword + meaning.
+func TestApproximateIndexIsNotedOnce(t *testing.T) {
+	needPdftotext(t)
+	t.Cleanup(index.SetVectorLimitsForTest(index.VectorLimits{MemoryMax: 1, ExactMax: 2}))
+	w := newWorld(t)
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen2.5-coder:3b", 10), llmtest.EmbedModel("nomic-embed-text:latest"))
+	defer srv.Close()
+	w.configure(func(c *config.Config) {
+		c.Local.URL = srv.URL
+		c.Chat.Backend, c.Chat.LocalModel = config.ChatLocal, "qwen2.5-coder:3b"
+		c.Search.Mode = config.SearchHybrid
+	})
+	h := w.start(120, 60)
+	h.untilChat()
+	const built = "Built the approximate vector index for meaning-based search: 12 lists in "
+	first := oneLine(h.screen())
+	if !strings.Contains(first, built) || !strings.Contains(first, "and can miss a passage an exact search would find.") {
+		t.Fatalf("the build is not noted:\n%s", h.screen())
+	}
+	if !strings.Contains(first, "keyword + meaning") {
+		t.Fatalf("the status line changed:\n%s", h.screen())
+	}
+	// A question is answered through it.
+	if kind := func() string { h.ask("what does a rollback do"); return string(h.app.engine.VectorIndex()) }(); kind != "ivf" {
+		t.Fatalf("the question used the %q index", kind)
+	}
+
+	// The next run builds nothing and says nothing about it.
+	h.keys("ctrl+r")
+	h.until("the second run to finish", func() bool {
+		return h.app.screen == scrChat && strings.Count(oneLine(h.screen()), "Indexed ") >= 2
+	})
+	if n := strings.Count(oneLine(h.screen()), built); n != 1 {
+		t.Fatalf("the build is noted %d times:\n%s", n, h.screen())
+	}
+}
+
+// The note is built from the summary, and the progress of the build is
+// shown as vectors.
+func TestVectorIndexNoteAndProgress(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	h := w.start(120, 40)
+	h.untilChat()
+	h.app.idxRun++
+	h.app.idxCancel = func() {}
+	h.send(indexDoneMsg{run: h.app.idxRun, sum: index.Summary{
+		VectorIndex: index.VectorKindIVF, VectorLists: 1000, VectorBuild: 83400 * time.Millisecond, VectorIndexBytes: 13_500_000}})
+	if screen := oneLine(h.screen()); !strings.Contains(screen,
+		"Built the approximate vector index for meaning-based search: 1000 lists in 1m23.4s. A question now reads about 12.9 MiB of vectors instead of all of them") {
+		t.Fatalf("the note:\n%s", h.screen())
+	}
+	// A run that only added vectors to the lists, or built nothing, has no note.
+	h.app.idxRun++
+	h.send(indexDoneMsg{run: h.app.idxRun, sum: index.Summary{VectorIndex: index.VectorKindIVF, VectorLists: 1000, VectorAssigned: 5}})
+	if n := strings.Count(oneLine(h.screen()), "Built the approximate vector index"); n != 1 {
+		t.Fatalf("noted %d times:\n%s", n, h.screen())
+	}
+
+	h.app.idxProgress = index.Progress{Phase: "ivf", Done: 30_000, Total: 1_000_000}
+	view := plain(h.app.indexingView())
+	if !strings.Contains(view, "Building the vector index") || !strings.Contains(view, "30000/1000000 vectors") {
 		t.Fatalf("the view:\n%s", view)
 	}
 }

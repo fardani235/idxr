@@ -190,14 +190,19 @@ when it fails:
 ```
 
 ```json
-{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false}
+{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0}
 ```
 
 `index_bytes` and `vector_bytes` are the size of the index and of the stored
 embeddings in bytes, measured after the run. `maintained` says the run was
 large enough for the index to be tidied afterwards. `rebuilt` is empty, or
 the reason every file was read again; see
-[The index over time](#the-index-over-time).
+[The index over time](#the-index-over-time). `vector_index` is how
+meaning-based search finds its passages after the run: `none` when the index
+holds no embeddings, `memory`, `exact`, or `ivf`. `vector_index_bytes`
+estimates the memory one question needs for it, and `vector_build_ms` is how
+long this run took to build the approximate index, zero when it built none;
+see [Meaning-based search in a large folder](#meaning-based-search-in-a-large-folder).
 
 ```sh
 ./idxr ask --json "what did we decide about pricing"
@@ -637,8 +642,96 @@ document carries them for every run. If tidying fails, for example because the
 disk is full, the run still succeeds with a warning: the index is complete
 without it.
 
+## Meaning-based search in a large folder
+
+Meaning-based search compares the question with the embedding of every
+passage. How it does that depends on how many passages are embedded, and is
+chosen for you; there is no setting.
+
+| Embedded passages | Vector index | How a question is answered |
+| --- | --- | --- |
+| up to 50,000 | `memory` | Every embedding is loaded into memory once and scanned. Exact. About 39 MB at 50,000 passages of 768 dimensions. |
+| up to 100,000 | `exact` | Every embedding is read from the index file in pages of 1,024 and scanned. Exact: the same passages, scores, and order as the scan in memory. The memory is a few pages, whatever the folder holds. |
+| more | `ivf` | An approximate index. Only the passages most likely to be near the question are read. Falls back to `exact` whenever the approximate index is missing or out of date. |
+
+**The approximate index** is an inverted file. An indexing run that leaves
+more than 100,000 embedded passages groups them into lists around k-means
+centroids: the number of lists is the square root of the number of passages,
+between 64 and 4,096; the centroids come from ten iterations over a random
+sample of at most 50,000 passages. A question is compared with the centroids,
+the 16 nearest lists are read, and the passages in them are scored exactly. So
+every score is the true cosine, and the relevance floor applies as before;
+what is approximate is that a near passage in a list that was not read is
+missed.
+
+- **Recall.** On a synthetic corpus of 20,000 passages of 64 dimensions, the
+  ten nearest passages found through 16 lists are, on average, at least 90
+  percent of the ten an exact scan finds. A test fails below that floor. It is
+  a floor on that corpus, not a promise about yours.
+- **The build** runs at the end of `idxr index`, after embedding, and shows
+  its progress. It reads every embedding twice and is slow: about a minute and
+  a half at 100,000 passages and 20 minutes at a million on a two-core laptop.
+  It is paid once, and again when the index no longer covers the folder: a
+  fifth of new passages, a change of model, backend, or chunk settings, a
+  build that did not finish, or a missing or damaged index. It can be
+  interrupted: a partly built index is never used, and the next run starts it
+  again. If the build fails, the run still succeeds with a warning and
+  questions use the exact scan.
+- **Keeping it fresh.** A later run adds the passages it embedded to their
+  nearest lists. Once the passages added since the build pass 20 percent of
+  the folder, the index is built again. Changing the embedding model, the
+  backend, or the chunk settings discards the embeddings and the approximate
+  index with them. An index that does not cover exactly the embeddings that
+  are stored is not used: a question then scans every embedding from disk,
+  which is slower and exact.
+- **No build outside indexing.** `idxr ask --no-index` and the doctor never
+  build or repair it.
+
+`idxr index` names the vector index on standard error when a run changed it,
+and the document carries it for every run:
+
+```text
+idxr: vector index: approximate index of 1000 lists, built in 20m11.992s, about 15.5 MiB of memory a question
+```
+
+The chat shows a note once, when a run builds the approximate index; the
+status line keeps saying "keyword + meaning". `idxr doctor` adds the vector
+index to the index check:
+
+```text
+ok    index            /home/you/.cache/idxr/3f0c…/index.sqlite, 9120 files, 1000000 passages; vector index: approximate (ivf), 1000 lists, 16 probes, about 15.5 MiB of memory a question, built 3 hours ago in 20m12s
+```
+
+Measured on a laptop with two cores (Intel i7-6600U) that was busy with other
+work, with synthetic embeddings of 768 dimensions. Times are the median for
+one question; read them as upper bounds for that machine. How to repeat them
+is in the design of the `vector-search-at-scale` change.
+
+| | 100,000 vectors | 1,000,000 vectors |
+| --- | --- | --- |
+| Vectors on disk | 73 MB | 732 MB |
+| `memory`: load once, then one question | 1.5 s, then 94 ms; 84 MB held | not used |
+| `exact`: one question, one reader | 1.33 s | 15.6 s |
+| `exact`: one question, four readers | 0.98 s; 6 MB | 11.9 s; 7 MB |
+| `ivf`: build | 1 min 21 s, 317 lists | 20 min 12 s, 1,000 lists |
+| `ivf`: one question, 8 lists read | 21 ms | 262 ms |
+| `ivf`: one question, 16 lists read | 33 ms; 3 MB | 380 ms; 2 MB |
+| `ivf`: one question, 32 lists read | 57 ms | 601 ms |
+| Counting the vectors | 5 ms | 12 ms |
+
+An index written before this version is upgraded in place the first time it
+is opened for writing: two empty tables and one small index are added, and
+nothing is read or embedded again.
+
 ## Limits
 
+- **Approximate search can miss a passage.** Above 100,000 embedded passages
+  meaning-based search reads 16 lists of the approximate index, not every
+  passage; see
+  [Meaning-based search in a large folder](#meaning-based-search-in-a-large-folder).
+  The sizes, the number of lists read, and the recall floor are fixed: there
+  is no setting for the kind of vector index, and no HNSW index or external
+  vector database.
 - **PDF tables** become plain text and may lose their structure. Check a figure
   taken from a table against the page.
 - **No optical character recognition (OCR).** A scanned PDF, or a page that is

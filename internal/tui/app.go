@@ -525,6 +525,13 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 		notes = append(notes, note{noteInfo, fmt.Sprintf("The index was tidied: index %s, vectors %s.",
 			index.FormatBytes(sum.IndexBytes), index.FormatBytes(sum.VectorBytes))})
 	}
+	if sum.VectorBuild > 0 {
+		// Said once, by the run that built it. The status line keeps saying
+		// "keyword + meaning": the mode is the same, only how it is searched.
+		notes = append(notes, note{noteInfo, fmt.Sprintf(
+			"Built the approximate vector index for meaning-based search: %s in %s. A question now reads about %s of vectors instead of all of them, and can miss a passage an exact search would find.",
+			plural(sum.VectorLists, "list", "lists"), sum.VectorBuild.Round(100*time.Millisecond), index.FormatBytes(sum.VectorIndexBytes))})
+	}
 	if sum.EmbedError != "" {
 		notes = append(notes, note{noteWarn, "Keyword search only for now: " + safetext.Line(sum.EmbedError) + "."})
 	}
@@ -570,6 +577,9 @@ func (a *App) indexingView() string {
 	unit, label := "files", "Reading"
 	if p.Phase == "embed" {
 		unit, label = "passages", "Embedding with "+safetext.Line(a.cfg.ActiveEmbeddingModel())
+	}
+	if p.Phase == "ivf" {
+		unit, label = "vectors", "Building the vector index"
 	}
 	count := fmt.Sprintf("  %d/%d %s", p.Done, p.Total, unit)
 	if p.Phase == "maintain" {

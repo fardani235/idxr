@@ -250,7 +250,7 @@ func TestSettingsAreRecordedInMeta(t *testing.T) {
 	ix := newIndexer(t, dir)
 	mustRun(t, ix)
 	want := map[string]string{
-		MetaSchemaVersion:    "1",
+		MetaSchemaVersion:    SchemaVersion,
 		MetaChunkMaxChars:    "1500",
 		MetaChunkOverlap:     "200",
 		MetaMinPageChars:     "40",

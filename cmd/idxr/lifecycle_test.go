@@ -104,6 +104,7 @@ func (d *desk) confirm(cfg config.Config) {
 // 2.1, 2.2: an index that cannot be upgraded is rebuilt, and the run says
 // why, how many passages it embedded again, and with what.
 func TestIndexDisclosesARebuild(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	d := newDesk(t)
 	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10), llmtest.EmbedModel("nomic-embed-text"))
 	defer srv.Close()
@@ -185,6 +186,7 @@ func TestIndexDisclosesARebuild(t *testing.T) {
 // endpoint's address. Neither the API key nor any text of the notes is in
 // the output.
 func TestRemoteRebuildNamesTheAddress(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	d := newDesk(t)
 	srv := llmtest.NewServer()
 	defer srv.Close()
@@ -283,6 +285,7 @@ func TestRemoteRebuildNamesTheAddress(t *testing.T) {
 // 1.2, 1.3: an index written by a newer build is refused by every command,
 // with a message that names the version, and is left exactly as it is.
 func TestCommandsRefuseANewerIndex(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	d := newDesk(t)
 	d.configure(nil)
 	wantStatus(t, d.run("index", "--quiet"), exitOK)
@@ -318,6 +321,7 @@ func TestCommandsRefuseANewerIndex(t *testing.T) {
 // 1.3: ask --no-index never upgrades or rebuilds. On an older index it
 // refuses and writes nothing, whatever the next writing run would do.
 func TestNoIndexNeverMigrates(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	d := newDesk(t)
 	d.configure(nil)
 	wantStatus(t, d.run("index", "--quiet"), exitOK)
@@ -362,6 +366,7 @@ func TestNoIndexNeverMigrates(t *testing.T) {
 
 // 2.1: a step that fails is reported, and the index is not rebuilt.
 func TestIndexReportsAFailedUpgrade(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	d := newDesk(t)
 	d.configure(nil)
 	wantStatus(t, d.run("index", "--quiet"), exitOK)
@@ -443,6 +448,7 @@ func TestIndexDocumentCarriesTheSizes(t *testing.T) {
 // A run that rebuilt the index and was then interrupted says so in the text
 // form as well, and the run that finishes the work says it again.
 func TestInterruptedRebuildIsDisclosed(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	d := newDesk(t)
 	d.configure(nil)
 	wantStatus(t, d.run("index", "--quiet"), exitOK)

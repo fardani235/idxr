@@ -2,15 +2,19 @@ package search
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"idxr/internal/index"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/settings"
+	"idxr/internal/vecindex"
 )
 
 type corpus struct {
@@ -432,6 +436,129 @@ func TestMalformedEmbeddingsAreRejected(t *testing.T) {
 			}
 			if st, _ := c.store.Embedding(); st.Vectors != 0 {
 				t.Fatalf("%d malformed vectors stored", st.Vectors)
+			}
+		})
+	}
+}
+
+// vector-search-at-scale 2.2, 3.2: hybrid search gives the same hits whether
+// the vectors are scanned in memory, scanned from disk, or found through the
+// approximate index, and the engine opens the index that fits the corpus
+// again after Invalidate.
+func TestHybridIsTheSameThroughEveryIndex(t *testing.T) {
+	c := newCorpus(t, notes)
+	emb := &llmtest.Embedder{Name: "nomic-embed-text"}
+	c.ix.Embedder = emb
+	c.index(t)
+	e := &Engine{Store: c.store, Embedder: emb, Options: DefaultOptions()}
+	questions := []string{"sourdough and what does it cost", "how do we roll back a release", "what is the minimum we charge", "zeppelin"}
+	search := func() [][]Hit {
+		t.Helper()
+		var out [][]Hit
+		for _, q := range questions {
+			r, err := e.Search(context.Background(), q)
+			if err != nil || r.Mode != ModeHybrid || r.Notice != "" {
+				t.Fatalf("%q: mode %v, notice %q, %v", q, r.Mode, r.Notice, err)
+			}
+			out = append(out, r.Hits)
+		}
+		return out
+	}
+	if e.VectorIndex() != "" {
+		t.Fatal("the index was opened before a question")
+	}
+	want := search()
+	if e.VectorIndex() != vecindex.Memory {
+		t.Fatalf("a small corpus uses %q", e.VectorIndex())
+	}
+
+	// The engine keeps the index it opened until it is told the index changed.
+	t.Cleanup(index.SetVectorLimitsForTest(index.VectorLimits{MemoryMax: 1, ExactMax: 1000, Page: 2}))
+	if search(); e.VectorIndex() != vecindex.Memory {
+		t.Fatal("the index was opened again without Invalidate")
+	}
+	e.Invalidate()
+	if e.VectorIndex() != "" {
+		t.Fatal("Invalidate kept the index")
+	}
+	if got := search(); e.VectorIndex() != vecindex.Exact || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the scan from disk (%s) differs:\n%v\n%v", e.VectorIndex(), got, want)
+	}
+
+	// Above the second size the next run builds the approximate index.
+	t.Cleanup(index.SetVectorLimitsForTest(index.VectorLimits{MemoryMax: 1, ExactMax: 2}))
+	e.Invalidate()
+	if search(); e.VectorIndex() != vecindex.Exact {
+		t.Fatalf("without an approximate index: %q", e.VectorIndex())
+	}
+	if sum := c.index(t); sum.VectorIndex != index.VectorKindIVF || sum.VectorBuild <= 0 {
+		t.Fatalf("the run built nothing: %+v", sum)
+	}
+	e.Invalidate()
+	if got := search(); e.VectorIndex() != vecindex.IVF || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the approximate index (%s) differs:\n%v\n%v", e.VectorIndex(), got, want)
+	}
+}
+
+// vector-search-at-scale 2.2: a vector index that cannot be opened, or
+// cannot be read, turns meaning-based search off for the run with one
+// notice, as a failing backend does. Keyword search still answers.
+func TestFailingVectorIndexDegradesToKeyword(t *testing.T) {
+	for name, limits := range map[string]index.VectorLimits{
+		"the open fails":    {},                             // memory: the vectors are loaded by the open
+		"the ranking fails": {MemoryMax: 1, ExactMax: 1000}, // disk: they are read by the query
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(index.SetVectorLimitsForTest(limits))
+			c := newCorpus(t, notes)
+			emb := &llmtest.Embedder{Name: "nomic-embed-text", Addr: "http://127.0.0.1:11434"}
+			c.ix.Embedder = emb
+			c.index(t)
+			e := &Engine{Store: c.store, Embedder: emb, Options: DefaultOptions()}
+			if r, err := e.Search(context.Background(), "what does it cost"); err != nil || r.Mode != ModeHybrid {
+				t.Fatalf("before: %v %v", r.Mode, err)
+			}
+			e.Invalidate()
+
+			// The vectors can be counted and no longer read.
+			db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(c.store.Path()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`ALTER TABLE vectors RENAME COLUMN blob TO gone`); err != nil {
+				t.Fatal(err)
+			}
+
+			r, err := e.Search(context.Background(), "sourdough and what does it cost")
+			if err != nil {
+				t.Fatalf("the failure was returned, not reported: %v", err)
+			}
+			if r.Mode != ModeKeyword || !contains(hitPaths(r), "recipes.md") {
+				t.Fatalf("mode %v, hits %v", r.Mode, hitPaths(r))
+			}
+			if !strings.HasPrefix(r.Notice, "The vector index failed (") ||
+				!strings.HasSuffix(r.Notice, "). Using keyword search for the rest of this run.") || strings.ContainsAny(r.Notice, "\n\x1b") {
+				t.Fatalf("notice %q", r.Notice)
+			}
+			// Later questions do not try again, and are not told again.
+			calls, _ := emb.Counts()
+			r, err = e.Search(context.Background(), "sourdough")
+			if after, _ := emb.Counts(); err != nil || r.Notice != "" || r.Mode != ModeKeyword || after != calls {
+				t.Fatalf("second question: notice %q, mode %v, %d embedding calls, %v", r.Notice, r.Mode, after-calls, err)
+			}
+			// An interrupted question is an interruption, not a failed index.
+			if _, err := db.Exec(`ALTER TABLE vectors RENAME COLUMN gone TO blob`); err != nil {
+				t.Fatal(err)
+			}
+			e.Invalidate()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if _, err := e.Search(ctx, "sourdough"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("a cancelled question: %v", err)
+			}
+			if r, err := e.Search(context.Background(), "what does it cost"); err != nil || r.Mode != ModeHybrid || r.Notice != "" {
+				t.Fatalf("after the index was repaired: %v %q %v", r.Mode, r.Notice, err)
 			}
 		})
 	}

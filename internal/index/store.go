@@ -20,7 +20,7 @@ import (
 
 // SchemaVersion is written to meta. An index of an older version is upgraded
 // in place or rebuilt, and one of a newer version is refused; see OpenUpgrade.
-const SchemaVersion = "1"
+const SchemaVersion = "2"
 
 // Meta keys.
 const (
@@ -105,6 +105,33 @@ CREATE TABLE vectors(
   scale    REAL NOT NULL,
   blob     BLOB NOT NULL
 );
+` + vectorIndexSchema
+
+// vectorIndexSchema is what schema version 2 added: the approximate vector
+// index, an inverted file. vector_lists holds one k-means centroid per list
+// and vector_map says which list a vector is in. Both are derived from the
+// vectors table and go with it: a deleted vector leaves the map, and a deleted
+// list takes its part of the map along. The index on the list is also the
+// order a list is read in, because it ends in the chunk id.
+//
+// vectors_dims is there for counting. A vector is stored inline, so counting
+// the vectors walks every page of the table, close to a gigabyte at a million
+// vectors of 768 dimensions; every question counts them, to know whether
+// meaning-based search is usable and whether the approximate index still
+// covers them. The index holds a few bytes per vector and answers instead.
+const vectorIndexSchema = `
+CREATE TABLE vector_lists(
+  list_id  INTEGER PRIMARY KEY,
+  centroid BLOB NOT NULL,
+  scale    REAL NOT NULL,
+  count    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE vector_map(
+  chunk_id INTEGER PRIMARY KEY REFERENCES vectors(chunk_id) ON DELETE CASCADE,
+  list_id  INTEGER NOT NULL REFERENCES vector_lists(list_id) ON DELETE CASCADE
+);
+CREATE INDEX vector_map_list ON vector_map(list_id);
+CREATE INDEX vectors_dims ON vectors(dims);
 `
 
 // SchemaError reports an index file whose schema this build cannot use as it

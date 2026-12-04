@@ -48,6 +48,7 @@ func (w *world) setSchema(version string) {
 // index-migrations-and-maintenance 2.1: an older index with a step that
 // keeps its data is upgraded by the open, and nothing is reported rebuilt.
 func TestOpenUpgradesAnOlderIndex(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	w := newWorld(t)
 	w.configure(nil)
 	first := w.indexed(w.options())
@@ -82,6 +83,7 @@ func TestOpenUpgradesAnOlderIndex(t *testing.T) {
 // 2.1: the reason an index was discarded comes back from the open as text,
 // reaches the indexer, and is in the summary of the run.
 func TestOpenReportsWhyItRebuilt(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	w := newWorld(t)
 	w.configure(nil)
 	w.indexed(w.options())
@@ -123,6 +125,7 @@ func TestOpenReportsWhyItRebuilt(t *testing.T) {
 // 1.2: a newer index is refused by the open and left alone, and a step that
 // fails is an error, not a rebuild.
 func TestOpenRefusesWhatItCannotUpgrade(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	w := newWorld(t)
 	w.configure(nil)
 	w.indexed(w.options())
@@ -164,6 +167,7 @@ func TestOpenRefusesWhatItCannotUpgrade(t *testing.T) {
 // index. Nothing is sent until it is confirmed again; an upgrade in place
 // keeps the confirmation.
 func TestRebuildNeedsTheEgressConfirmedAgain(t *testing.T) {
+	t.Cleanup(index.SetMigrationsForTest(1, nil)) // the tests pretend later versions from version 1
 	w := newWorld(t)
 	srv := llmtest.NewServer()
 	defer srv.Close()

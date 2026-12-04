@@ -49,6 +49,14 @@ type indexDocument struct {
 	IndexBytes  int64 `json:"index_bytes"`
 	VectorBytes int64 `json:"vector_bytes"`
 	Maintained  bool  `json:"maintained"`
+	// VectorIndex is the vector index a question uses after the run: "none"
+	// when the index holds no embeddings, "memory" or "exact" for the exact
+	// scans, "ivf" for the approximate index. VectorIndexBytes estimates the
+	// memory one question needs with it. VectorBuildMS is how long this run
+	// took to build the approximate index, and zero when it built none.
+	VectorIndex      string `json:"vector_index"`
+	VectorIndexBytes int64  `json:"vector_index_bytes"`
+	VectorBuildMS    int64  `json:"vector_build_ms"`
 }
 
 // sizesTimeout bounds measuring the index for the document of a run that did
@@ -78,6 +86,8 @@ func (e *cmdEnv) progressLines(quiet bool) func(index.Progress) {
 		last = time.Now()
 		switch p.Phase {
 		case "maintain":
+		case "ivf":
+			e.say(fmt.Sprintf("placed %d of %d vectors in the approximate index", p.Done, p.Total))
 		case "embed":
 			e.say(fmt.Sprintf("embedded %d of %d passages", p.Done, p.Total))
 		default:
@@ -114,11 +124,47 @@ func rebuildWarning(sum index.Summary, embeddedWith string) string {
 	return w
 }
 
+// buildMillis is a build time in whole milliseconds. A build that ran is
+// never reported as zero, which means that none ran.
+func buildMillis(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return max(d.Milliseconds(), 1)
+}
+
+// vectorIndexLine says which vector index answers after a run that embedded
+// or reorganised something, and "" otherwise: an exact scan of a small
+// corpus that nothing changed is not news.
+func vectorIndexLine(sum index.Summary) string {
+	var what string
+	switch sum.VectorIndex {
+	case index.VectorKindMemory:
+		what = "exact scan in memory"
+	case index.VectorKindExact:
+		what = "exact scan from disk"
+	case index.VectorKindIVF:
+		what = fmt.Sprintf("approximate index of %s", plural(sum.VectorLists, "list", "lists"))
+	default:
+		return ""
+	}
+	switch {
+	case sum.VectorBuild > 0:
+		what += ", built in " + sum.VectorBuild.Round(time.Millisecond).String()
+	case sum.VectorAssigned > 0:
+		what += fmt.Sprintf(", %s added", plural(sum.VectorAssigned, "vector", "vectors"))
+	case sum.Embedded == 0:
+		return ""
+	}
+	return fmt.Sprintf("vector index: %s, about %s of memory a question", what, index.FormatBytes(sum.VectorIndexBytes))
+}
+
 const cancelledText = "Indexing was cancelled. The previous index is still in use, with %s updated before the cancel."
 
 func runIndex(e *cmdEnv, args []string) int {
 	c := newFlags("index")
-	doc := indexDocument{Version: documentVersion, Command: "index", Problems: []problemDocument{}}
+	doc := indexDocument{Version: documentVersion, Command: "index", Problems: []problemDocument{},
+		VectorIndex: index.VectorKindNone}
 	// end reports a failure, if any, writes the document, and returns status.
 	end := func(status int, failure string) int {
 		if failure != "" {
@@ -176,6 +222,10 @@ func runIndex(e *cmdEnv, args []string) int {
 	doc.Indexed, doc.Unchanged, doc.Removed = sum.Indexed, sum.Unchanged, sum.Removed
 	doc.Rebuilt = sum.Rebuilt
 	doc.Maintained, doc.IndexBytes, doc.VectorBytes = sum.Maintained, sum.IndexBytes, sum.VectorBytes
+	if sum.VectorIndex != "" {
+		doc.VectorIndex = sum.VectorIndex
+	}
+	doc.VectorIndexBytes, doc.VectorBuildMS = sum.VectorIndexBytes, buildMillis(sum.VectorBuild)
 	if c.json && !sum.Maintained {
 		// The document carries the sizes of every run. A run too small to
 		// maintain the index did not measure it, and a run that was
@@ -238,6 +288,10 @@ func runIndex(e *cmdEnv, args []string) int {
 	// does not hide the rebuild warning.
 	if sum.Maintained {
 		e.say(fmt.Sprintf("index %s, vectors %s", index.FormatBytes(sum.IndexBytes), index.FormatBytes(sum.VectorBytes)))
+	}
+	// So is the vector index: which one answers, and what a question costs.
+	if line := vectorIndexLine(sum); line != "" {
+		e.say(line)
 	}
 	if !c.json {
 		if _, err := fmt.Fprintln(e.stdout, indexSummary(sess.RootPath, sum)); err != nil {
