@@ -178,6 +178,14 @@ func TestConfigHasNoSecretField(t *testing.T) {
 	walk = func(prefix string, m map[string]any) {
 		for k, v := range m {
 			lower := strings.ToLower(k)
+			if prefix+k == "chat.context_tokens" {
+				// A count of tokens, not a token: it is a number, and a number
+				// is all the field can hold.
+				if _, isNumber := v.(json.Number); !isNumber {
+					t.Errorf("chat.context_tokens is a %T, not a number", v)
+				}
+				continue
+			}
 			for _, word := range []string{"key", "secret", "token", "password"} {
 				if strings.Contains(lower, word) && !strings.HasPrefix(lower, "keyring_") {
 					t.Errorf("configuration field %s%s could hold a secret", prefix, k)

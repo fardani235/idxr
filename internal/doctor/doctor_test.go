@@ -290,7 +290,19 @@ func TestRunBuildsTheReportFromFakes(t *testing.T) {
 		t.Error("the remote endpoint was asked by a local configuration")
 		return nil, nil
 	}
+	var sized []string
+	b.probes.ChatContext = func(_ context.Context, cfg config.Config, remote *llm.Remote) (int, llm.ContextSource) {
+		if remote != nil {
+			t.Error("the window of a local model was resolved with a remote endpoint")
+		}
+		sized = append(sized, cfg.Chat.LocalModel)
+		return 40960, llm.ContextFromLocal
+	}
 	r := b.run()
+	if strings.Join(sized, ",") != "qwen-test" {
+		t.Fatalf("the context window was resolved for %v", sized)
+	}
+	want(t, r, CheckChatModel, OK, "qwen-test (local); context window 40,960 tokens, reported by the local service", "")
 	if got := names(r); strings.Join(got, ",") != strings.Join(allChecks, ",") {
 		t.Fatalf("checks %v", got)
 	}
@@ -952,9 +964,12 @@ func TestLocalServiceCheck(t *testing.T) {
 	if !r.OK() {
 		t.Fatalf("%+v", r.Checks)
 	}
-	// One request, for the model list, and it carries nothing.
+	// Two requests: one for the model list, which carries nothing, and one
+	// for the description of the chat model, which carries its name and
+	// nothing else. Neither carries a key.
 	reqs := srv.Requests()
-	if len(reqs) != 1 || reqs[0].Method != "GET" || reqs[0].Path != "/api/tags" || reqs[0].Body != "" || reqs[0].Auth != "" {
+	if len(reqs) != 2 || reqs[0].Method != "GET" || reqs[0].Path != "/api/tags" || reqs[0].Body != "" || reqs[0].Auth != "" ||
+		reqs[1].Method != "POST" || reqs[1].Path != "/api/show" || reqs[1].Body != `{"model":"qwen-test"}` || reqs[1].Auth != "" {
 		t.Fatalf("requests: %+v", reqs)
 	}
 

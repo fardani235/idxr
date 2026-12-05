@@ -1,11 +1,11 @@
-# Spec Delta
+# token-budget Specification
 
 ## Purpose
 
 Defines how a prompt is counted, fitted to the chat model's context window, and
 trimmed, and what the tool reports about the cost.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: The token count is estimated per model
 
@@ -60,16 +60,16 @@ fallback. The doctor SHALL report the window and its source.
 
 The tool SHALL reserve part of the context for the answer, count the system
 rules and the question first, and then admit the previous exchanges and the
-highest-ranked passages. It SHALL drop the lowest-ranked passage when the
-passages do not fit, and the oldest exchange when the history does not fit,
-until the prompt fits. It SHALL call the model only when at least one passage
-fits.
+highest-ranked passages. It SHALL drop the passage that does not fit and
+every lower-ranked passage, and the oldest exchange when the history does not
+fit, until the prompt fits. It SHALL call the model only when at least one
+passage fits.
 
 #### Scenario: The lowest passages are dropped
 
 - **WHEN** the passages do not all fit
-- **THEN** the lowest-ranked are dropped, the highest-ranked stay, and the
-  prompt fits
+- **THEN** the passage that does not fit and every lower-ranked passage are
+  dropped, the highest-ranked stay, and the prompt fits
 
 #### Scenario: The oldest exchange is dropped
 
@@ -79,7 +79,7 @@ fits.
 #### Scenario: No passage fits
 
 - **WHEN** the system rules, the question, and the reserve leave no room for
-  one passage
+  the highest-ranked passage
 - **THEN** the model is not called, and the outcome names the context as too
   small
 

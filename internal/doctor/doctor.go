@@ -164,6 +164,12 @@ type Probes struct {
 	// RemoteModels asks the remote endpoint for its model list, which also
 	// checks its address and key.
 	RemoteModels func(ctx context.Context, remote *llm.Remote) ([]string, error)
+	// ChatContext resolves the context window a prompt for the configured
+	// chat model is sized to, and where the number came from. remote is the
+	// checked endpoint and is nil for a local model. For a local model with
+	// no window configured it asks the local service; for a remote one it
+	// contacts nothing.
+	ChatContext func(ctx context.Context, cfg config.Config, remote *llm.Remote) (int, llm.ContextSource)
 }
 
 func (p Probes) withDefaults() Probes {
@@ -189,6 +195,9 @@ func (p Probes) withDefaults() Probes {
 		p.RemoteModels = func(ctx context.Context, remote *llm.Remote) ([]string, error) {
 			return remote.Models(ctx)
 		}
+	}
+	if p.ChatContext == nil {
+		p.ChatContext = chatContext
 	}
 	return p
 }
@@ -778,6 +787,50 @@ func (d *run) localService() Check {
 	return ok(CheckLocalService, detail)
 }
 
+// chatContext is the window the commands would size a prompt to: the same
+// chat, asked the same way.
+func chatContext(ctx context.Context, cfg config.Config, remote *llm.Remote) (int, llm.ContextSource) {
+	var chat llm.Chat
+	switch {
+	case remote != nil:
+		chat = remote.ChatWithContext(cfg.Chat.RemoteModel, cfg.Chat.ContextTokens)
+	case cfg.Chat.Backend == config.ChatLocal:
+		if local, err := llm.NewLocal(cfg.Local.URL); err == nil {
+			chat = local.ChatWithContext(cfg.Chat.LocalModel, cfg.Chat.ContextTokens)
+		}
+	}
+	return llm.Context(ctx, chat, cfg.Chat.ContextTokens)
+}
+
+// contextDetail names the context window the prompt is sized to and where
+// the number came from, to end the chat model check's detail.
+func (d *run) contextDetail(remote *llm.Remote) string {
+	// The same bound a question gives the lookup, so the doctor does not
+	// name the fallback while a question would get the real window.
+	ctx, cancel := context.WithTimeout(d.ctx, llm.ContextLookupBound())
+	defer cancel()
+	tokens, source := d.opts.Probes.ChatContext(ctx, *d.cfg, remote)
+	window := "; context window " + grouped(tokens) + " tokens, "
+	switch source {
+	case llm.ContextFromSetting:
+		return window + "from the setting chat.context_tokens"
+	case llm.ContextFromLocal:
+		return window + "reported by the local service"
+	case llm.ContextFromTable:
+		return window + "from the table of known models"
+	}
+	return window + "the fallback, as the model's window is not known; set chat.context_tokens to the real one"
+}
+
+// grouped writes n with a comma between each three digits.
+func grouped(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 func (d *run) chatModel() Check {
 	if d.cfg == nil {
 		return skip(CheckChatModel, noConfiguration)
@@ -799,7 +852,7 @@ func (d *run) chatModel() Check {
 		case !found.Chat:
 			return fail(CheckChatModel, model+" is offered by the local service, but not as a chat model", hintSetup)
 		}
-		return ok(CheckChatModel, model+" (local)")
+		return ok(CheckChatModel, model+" (local)"+d.contextDetail(nil))
 
 	case config.ChatRemote:
 		model := d.cfg.Chat.RemoteModel
@@ -812,11 +865,11 @@ func (d *run) chatModel() Check {
 		}
 		switch {
 		case len(d.remoteList) == 0:
-			return warn(CheckChatModel, model+" at "+remote.Host()+", "+d.keySource+"; the endpoint lists no models, so it was not verified", "")
+			return warn(CheckChatModel, model+" at "+remote.Host()+", "+d.keySource+"; the endpoint lists no models, so it was not verified"+d.contextDetail(remote), "")
 		case !listed(d.remoteList, model):
-			return warn(CheckChatModel, model+" is not among the "+plural(len(d.remoteList), "model", "models")+" the endpoint lists; it may still work", hintSetup)
+			return warn(CheckChatModel, model+" is not among the "+plural(len(d.remoteList), "model", "models")+" the endpoint lists; it may still work"+d.contextDetail(remote), hintSetup)
 		}
-		return ok(CheckChatModel, model+" at "+remote.Host()+", "+d.keySource+", listed by the endpoint")
+		return ok(CheckChatModel, model+" at "+remote.Host()+", "+d.keySource+", listed by the endpoint"+d.contextDetail(remote))
 	}
 	return ok(CheckChatModel, "none is configured; questions are answered with ranked passages, and idxr ask writes no answer")
 }

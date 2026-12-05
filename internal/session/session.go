@@ -339,14 +339,17 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 			s.Notes = append(s.Notes, Note{RemoteUnusable, "The API endpoint cannot be used: " + err.Error() + "."})
 		}
 	}
+	// The chat carries the context setting. A window that is not set is
+	// learned when the first question needs it, not here: building the
+	// clients contacts nothing.
 	switch cfg.Chat.Backend {
 	case config.ChatLocal:
 		if local != nil && cfg.Chat.LocalModel != "" {
-			s.Chat = local.Chat(cfg.Chat.LocalModel)
+			s.Chat = local.ChatWithContext(cfg.Chat.LocalModel, cfg.Chat.ContextTokens)
 		}
 	case config.ChatRemote:
 		if remote != nil && cfg.Chat.RemoteModel != "" {
-			s.Chat = remote.Chat(cfg.Chat.RemoteModel)
+			s.Chat = remote.ChatWithContext(cfg.Chat.RemoteModel, cfg.Chat.ContextTokens)
 		}
 	}
 	if cfg.Search.Mode == config.SearchHybrid {

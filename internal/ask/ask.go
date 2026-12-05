@@ -1,8 +1,13 @@
 // Package ask answers one question over the index: it composes the retrieval
-// query, searches, builds the prompt from the retrieved passages, streams the
+// query, searches, fits the prompt to the model's context window, streams the
 // model's answer, and checks the answer's citation markers. It also decides
-// what a question ends as when there is no passage, no model, a model
-// failure, a cancellation, or an answer that passes the size limit.
+// what a question ends as when there is no passage, no model, no room for a
+// passage, a model failure, a cancellation, or an answer that passes the size
+// limit.
+//
+// The prompt set is the citation set. The passages that fit the token budget
+// are the ones that are numbered, sent, and reported; a passage the budget
+// dropped has no number, so a marker that would name it is an invented one.
 //
 // Boundary rule: this package returns data and kinds, never presentation. It
 // holds no sentence meant for a screen, no styling, and no terminal type. The
@@ -45,8 +50,8 @@ type Request struct {
 type EventKind int
 
 const (
-	// Retrieved carries the search result. It is emitted once, after a
-	// search that succeeded and before any Token.
+	// Retrieved carries the search result as the answer uses it. It is
+	// emitted once, after a search that succeeded and before any Token.
 	Retrieved EventKind = iota + 1
 	// Token carries one piece of the answer as it arrives.
 	Token
@@ -54,9 +59,20 @@ const (
 
 // Event is one step of answering, passed to the emit callback.
 type Event struct {
-	Kind   EventKind
-	Result search.Result // set for Retrieved
-	Token  string        // set for Token
+	Kind EventKind
+	// Result is set for Retrieved. When a model is about to answer, its Hits
+	// are the passages in the prompt, in prompt order: source n is Hits[n-1].
+	// Without a model they are every passage found.
+	Result search.Result
+	// Dropped is set for Retrieved: the lower-ranked passages the search
+	// found and the token budget left out of the prompt. They have no number
+	// and are not sources of the answer.
+	Dropped []search.Hit
+	// Cost is set for Retrieved when a prompt was built: what the prompt
+	// costs against the model's context window. Its Context is 0 when no
+	// prompt was built.
+	Cost  llm.Cost
+	Token string // set for Token
 }
 
 // OutcomeKind says how a question ended.
@@ -78,6 +94,10 @@ const (
 	// Answered: there is answer text, complete or partial. Stopped, TooLong,
 	// and Err say whether and why it is partial.
 	Answered
+	// NoRoom: passages were found, and the system rules, the question, and
+	// the answer reserve leave no room in the model's context window for even
+	// the best one. The model was not called. Cost says what did not fit.
+	NoRoom
 )
 
 // Outcome is how a question ended. Only the fields its Kind names are set.
@@ -93,6 +113,11 @@ type Outcome struct {
 	// removed, the cited source numbers, and whether a marker was removed.
 	// Source n is the n-th hit of the Retrieved event.
 	Citations llm.Citations
+	// Cost is what the prompt cost against the model's context window, and
+	// how many passages it used and dropped. It is set when a prompt was
+	// built: for NoRoom, ModelFailed, ModelEmpty, and Answered. Its Context is
+	// 0 otherwise.
+	Cost llm.Cost
 	// Stopped reports that the caller cancelled the question.
 	Stopped bool
 	// TooLong reports that the answer was cut off at llm.MaxAnswerBytes.
@@ -115,14 +140,14 @@ func New(searcher Searcher, chat llm.Chat) *Service {
 var errNoSearcher = errors.New("ask: no searcher")
 
 // Answer runs the pipeline for one question and returns how it ended. It
-// calls emit, on the calling goroutine, with exactly one Retrieved event once
-// the search has succeeded and then with one Token event per piece of answer
-// text. emit may be nil.
+// calls emit, on the calling goroutine, with one Retrieved event once the
+// search has succeeded and the prompt is fitted, and then with one Token
+// event per piece of answer text. emit may be nil.
 //
 // Answer blocks until the question is finished. The caller owns the goroutine
 // and any buffering. Cancelling ctx stops the question: the context is
-// checked before the search, before the stream, and on every token, and no
-// event is emitted after it is cancelled.
+// checked before the search, before the prompt is fitted, before the stream,
+// and on every token, and no event is emitted after it is cancelled.
 func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Outcome {
 	if emit == nil {
 		emit = func(Event) {}
@@ -143,16 +168,31 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	if err := ctx.Err(); err != nil {
 		return ended(err, SearchFailed, 0)
 	}
-	emit(Event{Kind: Retrieved, Result: res})
-	n := len(res.Hits)
 	switch {
-	case n == 0:
+	case len(res.Hits) == 0:
+		emit(Event{Kind: Retrieved, Result: res})
 		return Outcome{Kind: NoPassages}
 	case s.chat == nil:
+		// No prompt is built, so nothing is dropped: every passage is shown.
+		emit(Event{Kind: Retrieved, Result: res})
 		return Outcome{Kind: NoModel}
 	}
+
+	// The prompt is fitted to the model's window. The passages that fit are
+	// the ones the rest of the question knows: they are numbered, sent,
+	// reported, and checked against. Learning the window can take a request
+	// to the local service, so the context is checked again after it.
+	budget := llm.BudgetFor(ctx, s.chat)
 	if err := ctx.Err(); err != nil {
-		return ended(err, ModelFailed, n)
+		return ended(err, ModelFailed, 0)
+	}
+	prompt := llm.BuildPrompt(req.History, sources(res.Hits), req.Question, budget)
+	n := len(prompt.Sources)
+	dropped := res.Hits[n:]
+	res.Hits = res.Hits[:n:n]
+	emit(Event{Kind: Retrieved, Result: res, Dropped: dropped, Cost: prompt.Cost})
+	if n == 0 {
+		return Outcome{Kind: NoRoom, Cost: prompt.Cost}
 	}
 
 	// The backends enforce the answer size limit themselves. It is enforced
@@ -162,7 +202,7 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	defer cancel()
 	var text strings.Builder
 	over := false
-	err = s.chat.Stream(streamCtx, llm.BuildMessages(req.History, sources(res.Hits), req.Question), func(tok string) {
+	err = s.chat.Stream(streamCtx, prompt.Messages, func(tok string) {
 		if over || ctx.Err() != nil {
 			return
 		}
@@ -182,7 +222,9 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 		// partial even though the stream reported a clean end.
 		err = ctx.Err()
 	}
-	return conclude(text.String(), n, err)
+	out := conclude(text.String(), n, err)
+	out.Cost = prompt.Cost
+	return out
 }
 
 // Interrupted is the outcome of a question the caller stopped after text had
@@ -225,7 +267,8 @@ func conclude(text string, n int, err error) Outcome {
 	return out
 }
 
-// sources numbers the retrieved chunks for the prompt. Citation n in the
+// sources offers the retrieved chunks to the prompt, in rank order. The
+// prompt keeps the first ones that fit and numbers them: citation n in the
 // answer is hits[n-1], and nothing else is shown to the model.
 func sources(hits []search.Hit) []llm.Source {
 	out := make([]llm.Source, len(hits))

@@ -19,6 +19,8 @@ server, no daemon, no database service, and no upload.
   embedding endpoint, and merges both result lists.
 - Answers through a local Ollama chat model or an OpenAI-compatible endpoint.
   With no model at all, it answers with ranked, cited passages.
+- Fits every prompt to the chat model's context window, keeps part of the
+  window for the answer, and shows what each prompt cost.
 - Numbers every citation, then opens it in a full-screen source view: line
   numbers for Markdown, page numbers for PDF.
 - Highlights fenced code blocks inside answers.
@@ -153,6 +155,14 @@ We decided on usage tiers with a floor of twenty dollars a month [1].
 [1] pricing.md lines 5-10 Pricing / Decision
 ```
 
+Before the answer, two lines on standard error name the model and what the
+prompt costs; see [The token budget](#the-token-budget):
+
+```text
+idxr: asking llama3.2 (local) with 4 passages
+idxr: Prompt: about 1,234 of 131,072 tokens; answer reserve 4,096; sources 4 of 6.
+```
+
 The question is one argument, so quote it. With no argument it is read from
 standard input. An empty question, or one longer than 2000 characters, is a
 usage error; standard input is read to at most 64 KiB.
@@ -209,16 +219,32 @@ see [Meaning-based search in a large folder](#meaning-based-search-in-a-large-fo
 ```
 
 ```json
-{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"warnings":[],"error":""}
+{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"warnings":[],"error":""}
 ```
 
 `error` is empty exactly when the status is 0. `outcome` is one of `answered`,
 `too_long` (the answer was cut off at the size limit), `no_passages`,
-`no_model`, `model_failed`, `model_empty`, `search_failed`, `interrupted`, or
-`error` (the command failed before the question was asked). When no answer
-was written because there is no chat model or the model failed, `citations`
-holds the passages that were found. The keys are stable; `version` changes
-only with a breaking change.
+`no_room` (passages were found and the model's context window holds none of
+them), `no_model`, `model_failed`, `model_empty`, `search_failed`,
+`interrupted`, or `error` (the command failed before the question was asked).
+When no answer was written because there is no chat model or the model
+failed, `citations` holds the passages that were in the prompt (or every
+passage found, when no prompt was built). The keys are stable;
+`version` changes only with a breaking change.
+
+The document carries the prompt cost; see
+[The token budget](#the-token-budget). `prompt_tokens` is the size of the
+prompt, `context_tokens` the model's context window, and `answer_tokens` the
+part of the window kept for the answer, which is also the limit the model is
+asked to stop at. The token counts are estimates, counted high on purpose,
+not the model's own. `sources_used` is the number of passages in the prompt
+and `sources_dropped` the number the search found and the prompt had no room
+for. `citations` only ever holds passages that were in the prompt. All five
+are 0 when there is no passage, no chat model, or a failure before the
+question was asked. The `no_room` outcome sends no prompt, but its budget
+keys are still set: `context_tokens`, `answer_tokens`, and `prompt_tokens`
+describe the window and the fixed parts, and `sources_dropped` counts the
+passages that did not fit.
 
 A script that needs the citations should read them from the document. In the
 text form the answer is the model's own words, which can contain blank lines
@@ -235,12 +261,14 @@ unchanged; the text form has them removed.
 | 0 | the index run finished, or an answer was written |
 | 1 | a failure: configuration, folder, index, model, or an unconfirmed remote endpoint |
 | 2 | a usage error: unknown flag, missing or empty question, extra argument |
-| 3 | `ask` found no passage for the question |
+| 3 | `ask` found no passage for the question, or the model's context window has no room for one |
 | 130, 143 | interrupted by `SIGINT` or `SIGTERM` (128 plus the signal number) |
 
-An answer cut off at the size limit is status 0 with a warning. With no chat
-model configured, `ask` exits 1 whatever the search finds; it also exits 1
-when the model fails, returns nothing, or stops part way through an answer.
+The two cases of status 3 differ in the document's `outcome`: `no_passages`
+and `no_room`. An answer cut off at the size limit is status 0 with a warning.
+With no chat model configured, `ask` exits 1 whatever the search finds; it
+also exits 1 when the model fails, returns nothing, or stops part way through
+an answer.
 
 ```sh
 ./idxr ask --quiet "what did we decide about pricing" > answer.txt || echo "no answer: status $?"
@@ -274,7 +302,7 @@ without a terminal: it shows the settings, checks them, and writes the file.
 ```text
 configuration  /home/you/.config/idxr/config.json, version 1
 folder         /home/you/notes
-chat           none
+chat           none, context window automatic (0)
 search         keyword
 local          http://localhost:11434
 remote         https://api.openai.com/v1
@@ -293,7 +321,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":""},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":""},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":""},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -314,6 +342,7 @@ their flags. A variable that is empty is not set.
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
+| `IDXR_CONTEXT_TOKENS` | `--context-tokens` | `chat.context_tokens` | the chat model's context window in tokens, 0 to 1000000; 0 is automatic |
 | `IDXR_LOCAL_URL` | `--local-url` | `local.url` | an address on this machine |
 | `IDXR_REMOTE_URL` | `--remote-url` | `remote.url` | an `https` address |
 | `IDXR_SEARCH` | `--search` | `search.mode` | `keyword`, `hybrid` |
@@ -396,6 +425,76 @@ versions named, and is not written by anything: use the newer idxr. Keys
 that this idxr does not know are kept through every write, at every level,
 so an older idxr that reads the file ignores `version` and keeps it.
 
+## The token budget
+
+A chat model reads a fixed number of tokens at once: its context window. The
+prompt idxr sends, with the rules, the question, the previous exchanges, and
+the passages, has to fit in it together with the answer. idxr sizes each
+prompt to the window instead of sending it and hoping.
+
+**The window.** idxr takes the first of these that gives a number:
+
+1. `chat.context_tokens`, when it is above 0. An explicit number wins, for a
+   local model and for a remote one.
+2. The local service. idxr asks Ollama to describe the model and reads its
+   context length. This is one request to the service on this machine, made
+   once per run before the first question, and given up after five seconds.
+3. A small table of known API models, by the start of the name: `gpt-4o`,
+   `gpt-4.1`, `gpt-4-turbo`, `gpt-4`, `gpt-3.5-turbo`, and `claude-`. It
+   applies to the API endpoint only.
+4. 8192 tokens, when nothing is known.
+
+`idxr doctor` shows the window and which of the four it came from. The table
+is a convenience and goes out of date; for a model it does not list, set the
+number:
+
+```sh
+./idxr config set --context-tokens 32768
+```
+
+`--context-tokens 0` goes back to automatic.
+
+**The answer reserve.** A quarter of the window is kept for the answer, never
+less than 512 tokens and never more than 4096. The model is asked to stop at
+that size: `num_predict` for the local service and `max_tokens` for the API
+endpoint, so what a remote question can cost is known before it is sent. The
+local service is also given the window itself, as `num_ctx`.
+
+**What goes in.** The rules and the question are counted first and always go
+in. Of the room that is left after the reserve, the previous exchanges may
+use a quarter: the newest first, and an exchange that does not fit is left
+out with every older one. The passages take the rest, best first. The first
+passage that does not fit ends the list; a passage is never cut to fit. When
+the history leaves no room for even the best passage, the oldest exchanges go
+until it fits.
+
+**Dropped passages are not sources.** A passage the prompt had no room for
+is not numbered, cannot be cited, and is not listed, in the chat or by `ask`.
+The answer is about the passages the model read, and the cost line says how
+many of the ones found those were.
+
+**No room.** When the window is so small that the rules, the question, and
+the reserve leave no room for the best passage, the model is not called. The
+passages below it are dropped without being tried, and the chat says so, and
+`ask` exits with status 3 and `outcome` `no_room`. Set a larger window or
+choose another model.
+
+**The cost.** Every answer shows it, after the text and above the sources:
+
+```text
+· Prompt: about 1,234 of 131,072 tokens; answer reserve 4,096; sources 4 of 6.
+```
+
+`ask` writes the same line to standard error (not with `--quiet`) and puts
+the numbers in its JSON document.
+
+**The counts are estimates.** idxr has no tokenizer for any model. It counts
+one token for every three letters and spaces, one for every digit and every
+ASCII punctuation mark, and one and a half for every other character, which
+is above what the models count for prose in English, Indonesian, Chinese,
+Japanese, Korean, and other languages, and for emoji. That is why the line
+says "about". See [Limits](#limits) for the text it counts too low.
+
 ## Checking the machine
 
 When a run goes wrong, `doctor` shows in one place what the machine has and
@@ -436,6 +535,18 @@ line below it. The last line counts the statuses.
 | local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
 | chat model | the configured local model is not installed, the endpoint does not answer, there is no API key, or sending to the endpoint was never confirmed | the endpoint lists no models, or does not list the configured one (it may still work) |
 | embedding model | the configured local model is not installed, or the endpoint cannot be used | the endpoint lists no models or not the configured one, the index was embedded with another model, is out of date, or holds no embeddings |
+
+When the chat model check passes, its line ends with the context window the
+prompts are sized to and where the number came from:
+
+```text
+ok    chat model       llama3.2 (local); context window 131,072 tokens, reported by the local service
+```
+
+The source is one of `from the setting chat.context_tokens`, `reported by the
+local service`, `from the table of known models`, or `the fallback`, which
+means the window is not known and 8192 is used; see
+[The token budget](#the-token-budget).
 
 `doctor` examines the settings the commands run with: the file under the
 `IDXR_` variables of [Configuration](#configuration). When a variable is
@@ -484,8 +595,9 @@ the index, not every byte of its content. There is no repair mode: each hint
 names the command to run.
 
 It sends no note text, no question, and no file name anywhere. It asks the
-local service for its model list, and a remote endpoint for its model list
-and nothing else. That one request carries the API key, so `doctor` holds to
+local service for its model list and, for a local chat model with no window
+set, for the description of that model; and a remote endpoint for its model
+list and nothing else. That one request carries the API key, so `doctor` holds to
 the rule of the other commands: an endpoint is contacted only when sending
 to it was confirmed in the setup screen for that folder. Otherwise the check
 fails, says so, and nothing is sent. When the endpoint lists its models, the
@@ -750,6 +862,31 @@ nothing is read or embedded again.
 - **Very deeply nested answers are shown as plain text.** An answer with more
   than six levels of nested quotes or lists is not passed to the Markdown
   renderer, whose cost explodes with nesting.
+- **The token counts are estimates, and some text costs more.** The estimate
+  is above the model's own count for prose, and counts each digit and each
+  ASCII punctuation mark as a token, so tables of numbers and JSON are
+  covered. A long hexadecimal number or base64 run is mostly letters, which
+  idxr counts at a third of a token while a model spends close to one, so
+  such a passage can cost up to three times the estimate. A prompt made
+  mostly of it can therefore be larger than the line says, and can pass the
+  window: the local service then cuts the prompt, and an API endpoint refuses
+  it. For such notes, set `chat.context_tokens` below the model's real window
+  to leave the difference free.
+- **A large window costs memory on the local service.** The local service is
+  asked for the model's whole window, where idxr used to ask for 8192 tokens.
+  A model loaded at its whole window needs far more memory and loads more
+  slowly: a 0.5 GB model with a window of 40,960 tokens took 5.5 GB in a
+  test, against 1.5 GB at 8192. If the model no longer fits your machine,
+  set `chat.context_tokens` to a size that does, for example
+  `./idxr config set --context-tokens 8192`; the prompt and the request both
+  follow it.
+- **The answer reserve can end a long answer.** The model stops at the
+  reserve, a quarter of the window and at most 4096 tokens. The reserve is
+  not a setting, and idxr does not mark an answer that the reserve cut; the
+  cost line above the answer gives the reserve.
+- **An endpoint must accept `max_tokens`.** Every remote question carries it.
+  An endpoint or model that rejects the field fails the question with the
+  endpoint's own message; there is no setting to leave it out.
 - **Keyword search stems English words** (a question with "decide" finds
   "decided"). Other languages match on exact words.
 - No multi-hop answers across many documents.
@@ -816,6 +953,12 @@ nothing is read or embedded again.
   ignores the variables. What `idxr config` prints is cleaned like every
   other output, and keys in the file that idxr does not know are kept but
   never printed.
+- What the local service says about a model's context window is checked
+  before it is used: only a whole number above zero is a window, a number
+  above 1,000,000 is taken as 1,000,000, the description is read up to 8 MiB,
+  and anything else means the fallback. The lookup goes to the local service
+  only and carries the model name and nothing else. A remote endpoint is
+  never asked for a window.
 - An endpoint that quotes the API key back in an error message does not get
   it onto the screen or into a log: the key is removed from backend errors.
 - `idxr doctor` is read-only and holds to the rules above: it opens the index

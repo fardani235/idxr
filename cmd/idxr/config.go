@@ -66,6 +66,7 @@ Flags, each with the environment variable that sets the same value:
     --chat backend              IDXR_CHAT                none, local, or remote
     --local-model model         IDXR_LOCAL_MODEL         chat model of the local service
     --remote-model model        IDXR_REMOTE_MODEL        chat model of the API endpoint
+    --context-tokens number     IDXR_CONTEXT_TOKENS      context window of the chat model; 0 is automatic
   Search
     --search mode               IDXR_SEARCH              keyword or hybrid
     --embed-backend backend     IDXR_EMBED_BACKEND       local or remote
@@ -94,6 +95,7 @@ var configFlags = []configFlag{
 	{"chat", false, func(o *config.Overrides) **string { return &o.Chat }},
 	{"local-model", true, func(o *config.Overrides) **string { return &o.LocalModel }},
 	{"remote-model", true, func(o *config.Overrides) **string { return &o.RemoteModel }},
+	{"context-tokens", false, func(o *config.Overrides) **string { return &o.ContextTokens }},
 	{"local-url", false, func(o *config.Overrides) **string { return &o.LocalURL }},
 	{"remote-url", false, func(o *config.Overrides) **string { return &o.RemoteURL }},
 	{"search", false, func(o *config.Overrides) **string { return &o.Search }},
@@ -327,6 +329,13 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		chat += ", model " + orNone(cfg.Chat.LocalModel)
 	case config.ChatRemote:
 		chat += ", model " + orNone(cfg.Chat.RemoteModel)
+	}
+	// The window is shown whatever the backend, so the value a later switch
+	// of backend would run with is not a surprise.
+	if cfg.Chat.ContextTokens > 0 {
+		chat += fmt.Sprintf(", context window %d tokens", cfg.Chat.ContextTokens)
+	} else {
+		chat += ", context window automatic (0)"
 	}
 	search := cfg.Search.Mode
 	if cfg.Search.Mode == config.SearchHybrid {

@@ -2,7 +2,10 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	"idxr/internal/safetext"
 )
 
 // Overrides are the settings a command was given as flags. A nil field was
@@ -10,14 +13,40 @@ import (
 type Overrides struct {
 	Folder, Chat, LocalModel, RemoteModel, LocalURL, RemoteURL     *string
 	Search, EmbeddingBackend, EmbeddingModel, RemoteEmbeddingModel *string
+	// ContextTokens is the number as it was written, so a value that is not
+	// a number is reported with the flag that gave it.
+	ContextTokens *string
 }
 
 // overlayField ties one setting to its key in the file, its environment
-// variable, and its flag.
+// variable, and its flag. A text setting has a target; a setting of another
+// type has a set function, which reads the text and may refuse it.
 type overlayField struct {
 	key, env, flag string
 	override       func(*Overrides) *string
 	target         func(*Config) *string
+	set            func(*Config, string) error
+}
+
+// assign gives the setting the value v.
+func (f overlayField) assign(cfg *Config, v string) error {
+	if f.set != nil {
+		return f.set(cfg, v)
+	}
+	*f.target(cfg) = v
+	return nil
+}
+
+// setContextTokens reads chat.context_tokens from text: digits only, with an
+// optional minus sign so that a negative number is refused as out of range,
+// with the range named, by Normalize. Anything else is not a number.
+func setContextTokens(cfg *Config, v string) error {
+	n, err := strconv.Atoi(v)
+	if err != nil || strings.HasPrefix(v, "+") {
+		return fmt.Errorf("%s is not a whole number of tokens", strconv.Quote(safetext.Truncate(v, 40)))
+	}
+	cfg.Chat.ContextTokens = n
+	return nil
 }
 
 // overlayFields are the settings the environment and the flags can set. The
@@ -25,25 +54,27 @@ type overlayField struct {
 // the file only, and the API key is never a setting.
 var overlayFields = []overlayField{
 	{"folder", "IDXR_FOLDER", "--folder",
-		func(o *Overrides) *string { return o.Folder }, func(c *Config) *string { return &c.Folder }},
+		func(o *Overrides) *string { return o.Folder }, func(c *Config) *string { return &c.Folder }, nil},
 	{"chat.backend", "IDXR_CHAT", "--chat",
-		func(o *Overrides) *string { return o.Chat }, func(c *Config) *string { return &c.Chat.Backend }},
+		func(o *Overrides) *string { return o.Chat }, func(c *Config) *string { return &c.Chat.Backend }, nil},
 	{"chat.local_model", "IDXR_LOCAL_MODEL", "--local-model",
-		func(o *Overrides) *string { return o.LocalModel }, func(c *Config) *string { return &c.Chat.LocalModel }},
+		func(o *Overrides) *string { return o.LocalModel }, func(c *Config) *string { return &c.Chat.LocalModel }, nil},
 	{"chat.remote_model", "IDXR_REMOTE_MODEL", "--remote-model",
-		func(o *Overrides) *string { return o.RemoteModel }, func(c *Config) *string { return &c.Chat.RemoteModel }},
+		func(o *Overrides) *string { return o.RemoteModel }, func(c *Config) *string { return &c.Chat.RemoteModel }, nil},
+	{"chat.context_tokens", "IDXR_CONTEXT_TOKENS", "--context-tokens",
+		func(o *Overrides) *string { return o.ContextTokens }, nil, setContextTokens},
 	{"local.url", "IDXR_LOCAL_URL", "--local-url",
-		func(o *Overrides) *string { return o.LocalURL }, func(c *Config) *string { return &c.Local.URL }},
+		func(o *Overrides) *string { return o.LocalURL }, func(c *Config) *string { return &c.Local.URL }, nil},
 	{"remote.url", "IDXR_REMOTE_URL", "--remote-url",
-		func(o *Overrides) *string { return o.RemoteURL }, func(c *Config) *string { return &c.Remote.URL }},
+		func(o *Overrides) *string { return o.RemoteURL }, func(c *Config) *string { return &c.Remote.URL }, nil},
 	{"search.mode", "IDXR_SEARCH", "--search",
-		func(o *Overrides) *string { return o.Search }, func(c *Config) *string { return &c.Search.Mode }},
+		func(o *Overrides) *string { return o.Search }, func(c *Config) *string { return &c.Search.Mode }, nil},
 	{"search.embedding_backend", "IDXR_EMBED_BACKEND", "--embed-backend",
-		func(o *Overrides) *string { return o.EmbeddingBackend }, func(c *Config) *string { return &c.Search.EmbeddingBackend }},
+		func(o *Overrides) *string { return o.EmbeddingBackend }, func(c *Config) *string { return &c.Search.EmbeddingBackend }, nil},
 	{"search.embedding_model", "IDXR_EMBED_MODEL", "--embed-model",
-		func(o *Overrides) *string { return o.EmbeddingModel }, func(c *Config) *string { return &c.Search.EmbeddingModel }},
+		func(o *Overrides) *string { return o.EmbeddingModel }, func(c *Config) *string { return &c.Search.EmbeddingModel }, nil},
 	{"search.remote_embedding_model", "IDXR_REMOTE_EMBED_MODEL", "--remote-embed-model",
-		func(o *Overrides) *string { return o.RemoteEmbeddingModel }, func(c *Config) *string { return &c.Search.RemoteEmbeddingModel }},
+		func(o *Overrides) *string { return o.RemoteEmbeddingModel }, func(c *Config) *string { return &c.Search.RemoteEmbeddingModel }, nil},
 }
 
 // EnvNames are the environment variables Apply reads, in the order of the
@@ -88,17 +119,34 @@ func Sources(getenv func(string) string, o Overrides) []string {
 // An error about a value that came from the environment or a flag names the
 // variable or the flag.
 //
-// Apply contacts nothing and reads only the ten variables of EnvNames. It
-// does not read the API key.
+// Apply contacts nothing and reads only the variables of EnvNames. It does
+// not read the API key.
 func Apply(cfg Config, getenv func(string) string, o Overrides) (Config, error) {
 	source := map[string]string{}
+	// unread is the first value that could not be read as its setting's
+	// type. A flag overrides its variable, so a variable that cannot be read
+	// is not a problem when the flag gives a value that can.
+	var unread error
 	for _, f := range overlayFields {
+		var bad error
 		if v := envValue(getenv, f.env); v != "" {
-			*f.target(&cfg), source[f.key] = v, f.env
+			source[f.key] = f.env
+			if err := f.assign(&cfg, v); err != nil {
+				bad = fmt.Errorf("%s: %w (set by %s)", f.key, err, f.env)
+			}
 		}
 		if v := f.override(&o); v != nil {
-			*f.target(&cfg), source[f.key] = strings.TrimSpace(*v), f.flag
+			source[f.key], bad = f.flag, nil
+			if err := f.assign(&cfg, strings.TrimSpace(*v)); err != nil {
+				bad = fmt.Errorf("%s: %w (set by %s)", f.key, err, f.flag)
+			}
 		}
+		if unread == nil {
+			unread = bad
+		}
+	}
+	if unread != nil {
+		return cfg, unread
 	}
 	if err := cfg.Normalize(); err != nil {
 		// Normalize starts its message with the key it rejects.

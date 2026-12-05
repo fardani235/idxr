@@ -13,6 +13,7 @@ import (
 	"idxr/internal/config"
 	"idxr/internal/index"
 	"idxr/internal/llm"
+	"idxr/internal/llm/llmtest"
 )
 
 // world is an isolated machine: a notes folder, a configuration file, and a
@@ -513,5 +514,88 @@ func TestSecretsIsBoundToTheEndpointHost(t *testing.T) {
 	cfg.Remote.URL = "not a url"
 	if Secrets(cfg, lookup) != nil || len(asked) != 1 {
 		t.Fatalf("an unusable endpoint was looked up: %v", asked)
+	}
+}
+
+// Token budgeting, task 2.1: the context setting reaches the chat. A session
+// with a window set sizes its chat to it without contacting anything, and one
+// with none leaves the lookup to the first question: building the clients
+// makes no request.
+func TestApplyCarriesTheContextSetting(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10))
+	defer srv.Close()
+	srv.ContextLength = 40960
+	w := newWorld(t)
+	local := func(tokens int) func(*config.Config) {
+		return func(c *config.Config) {
+			c.Chat.Backend, c.Chat.LocalModel, c.Local.URL = config.ChatLocal, "qwen-test", srv.URL
+			c.Chat.ContextTokens = tokens
+		}
+	}
+
+	w.configure(local(6000))
+	s, err := Open(w.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if b := s.Chat.Budget(); b.Context != 6000 || b.Answer != 1500 {
+		t.Fatalf("budget %+v", b)
+	}
+	if n := len(srv.Requests()); n != 0 {
+		t.Fatalf("a set window made %d requests", n)
+	}
+
+	// Automatic: opening asks nothing, and the first use asks once.
+	cfg := w.configure(local(0))
+	if err := s.Apply(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(srv.Requests()); n != 0 {
+		t.Fatalf("building the clients made %d requests", n)
+	}
+	if b := s.Chat.Budget(); b.Context != 40960 || b.Answer != 4096 {
+		t.Fatalf("budget %+v", b)
+	}
+	s.Chat.Budget()
+	if n := srv.Count("/api/show"); n != 1 {
+		t.Fatalf("the window was looked up %d times", n)
+	}
+
+	// The environment sets it for a command, like any other setting.
+	opts := w.options()
+	opts.Getenv = func(k string) string {
+		if k == "IDXR_CONTEXT_TOKENS" {
+			return "2048"
+		}
+		return ""
+	}
+	s2, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if b := s2.Chat.Budget(); b.Context != 2048 || b.Answer != 512 {
+		t.Fatalf("budget from the environment %+v", b)
+	}
+	// A value that is not a window stops the session from opening.
+	opts.Getenv = func(k string) string {
+		if k == "IDXR_CONTEXT_TOKENS" {
+			return "-1"
+		}
+		return ""
+	}
+	if s3, err := Open(opts); err == nil || !strings.Contains(err.Error(), "chat.context_tokens") || !strings.Contains(err.Error(), "IDXR_CONTEXT_TOKENS") {
+		s3.Close()
+		t.Fatalf("a negative window was accepted: %v", err)
+	}
+
+	// The window is not part of what is sent or where: changing it does not
+	// change the egress identity, so it never asks for a new confirmation.
+	a, b := config.Default(), config.Default()
+	a.Chat.Backend, b.Chat.Backend = config.ChatRemote, config.ChatRemote
+	b.Chat.ContextTokens = 32768
+	if a.EgressIdentity() == "" || a.EgressIdentity() != b.EgressIdentity() {
+		t.Fatalf("%q and %q", a.EgressIdentity(), b.EgressIdentity())
 	}
 }

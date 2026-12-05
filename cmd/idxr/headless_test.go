@@ -566,9 +566,10 @@ func TestAskAnswersWithACitation(t *testing.T) {
 			t.Errorf("standard error lacks %q:\n%s", want, r.stderr)
 		}
 	}
-	// The prompt held the question and the passage.
-	reqs := srv.Requests()
-	if len(reqs) != 1 || !strings.Contains(reqs[0].Body, "what did we decide about the pricing floor") || !strings.Contains(reqs[0].Body, "usage tiers") {
+	// The prompt held the question and the passage. The one other request
+	// asked the local service for the model's context window.
+	reqs := chatRequests(srv)
+	if len(reqs) != 1 || srv.Count("/api/show") != 1 || !strings.Contains(reqs[0].Body, "what did we decide about the pricing floor") || !strings.Contains(reqs[0].Body, "usage tiers") {
 		t.Fatalf("requests: %+v", reqs)
 	}
 
@@ -578,6 +579,18 @@ func TestAskAnswersWithACitation(t *testing.T) {
 	if r.stderr != "" {
 		t.Fatalf("--quiet standard error: %s", r.stderr)
 	}
+}
+
+// chatRequests are the chat requests the fake service received, without the
+// lookups of the model's context window.
+func chatRequests(srv *llmtest.Server) []llmtest.Request {
+	var out []llmtest.Request
+	for _, r := range srv.Requests() {
+		if r.Path == "/api/chat" || r.Path == "/v1/chat/completions" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func TestAskQuestionFromAPipe(t *testing.T) {
@@ -592,7 +605,7 @@ func TestAskQuestionFromAPipe(t *testing.T) {
 	if doc["question"] != "how much sun do tomatoes need" || doc["outcome"] != outcomeAnswered {
 		t.Fatalf("%v", doc)
 	}
-	if reqs := srv.Requests(); len(reqs) != 1 || !strings.Contains(reqs[0].Body, "how much sun do tomatoes need") {
+	if reqs := chatRequests(srv); len(reqs) != 1 || !strings.Contains(reqs[0].Body, "how much sun do tomatoes need") {
 		t.Fatalf("requests: %+v", reqs)
 	}
 
@@ -833,7 +846,8 @@ func TestAskJSON(t *testing.T) {
 	r := d.run("ask", "--json", "pricing floor")
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
-	wantKeys := []string{"answer", "citations", "command", "error", "mode", "model", "outcome", "question", "version", "warnings"}
+	wantKeys := []string{"answer", "answer_tokens", "citations", "command", "context_tokens", "error", "mode", "model", "outcome",
+		"prompt_tokens", "question", "sources_dropped", "sources_used", "version", "warnings"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}

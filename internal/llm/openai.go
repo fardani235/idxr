@@ -108,16 +108,31 @@ func (r *Remote) Check(ctx context.Context) error {
 	return err
 }
 
-// Chat returns a Chat that answers with model.
-func (r *Remote) Chat(model string) Chat { return &remoteChat{r: r, model: model} }
+// Chat returns a Chat that answers with model, sized to the window the
+// table of known models gives it, or to the fallback.
+func (r *Remote) Chat(model string) Chat { return r.ChatWithContext(model, 0) }
+
+// ChatWithContext returns a Chat that answers with model. contextTokens is
+// chat.context_tokens: a positive number is the context window, and 0 means
+// the table of known models, then the fallback.
+func (r *Remote) ChatWithContext(model string, contextTokens int) Chat {
+	return &remoteChat{r: r, model: model, configured: contextTokens}
+}
 
 type remoteChat struct {
-	r     *Remote
-	model string
+	r          *Remote
+	model      string
+	configured int
 }
 
 func (c *remoteChat) Model() string  { return c.model }
 func (c *remoteChat) Origin() string { return c.r.Host() }
+
+// Budget is the window and the answer reserve. Nothing is contacted for it.
+func (c *remoteChat) Budget() Budget {
+	window, _ := Context(context.Background(), c, c.configured)
+	return NewBudget(window)
+}
 
 // Stream sends the request and reads the answer. A transient failure is
 // retried while no text has been delivered; see retryStream.
@@ -127,6 +142,9 @@ func (c *remoteChat) Stream(ctx context.Context, messages []Message, onToken fun
 		"messages":    messages,
 		"stream":      true,
 		"temperature": chatTemperature,
+		// The answer stops at the reserve, so what a question can cost is
+		// known before it is sent.
+		"max_tokens": c.Budget().Answer,
 	})
 	if err != nil {
 		return err

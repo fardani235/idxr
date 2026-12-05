@@ -39,7 +39,25 @@ func TestLiveOllama(t *testing.T) {
 	}, "What is the minimum an account pays each month?")
 	var answer strings.Builder
 	tokens := 0
-	if err := local.Chat(name).Stream(ctx, msgs, func(tok string) { answer.WriteString(tok); tokens++ }); err != nil {
+	// The real service describes the model, and the description holds its
+	// context window where the lookup reads it.
+	window, ok := local.ContextLength(ctx, name)
+	if !ok || window < 512 || window > llm.MaxContextTokens {
+		t.Fatalf("the service reports no usable context window for %s: %d, %v", name, window, ok)
+	}
+	if got, source := llm.Context(ctx, local.Chat(name), 0); got != window || source != llm.ContextFromLocal {
+		t.Fatalf("the window resolves to %d from %q, and the service reports %d", got, source, window)
+	}
+	t.Logf("context window %d tokens, reported by the service", window)
+
+	// The answer is streamed with a window of 8192, set as chat.context_tokens
+	// would set it: the test is about the stream, and a model loaded at its
+	// whole window can need more memory than the machine has.
+	chat := local.ChatWithContext(name, 8192)
+	if b := chat.Budget(); b.Context != 8192 || b.Answer != 2048 {
+		t.Fatalf("budget %+v", b)
+	}
+	if err := chat.Stream(ctx, msgs, func(tok string) { answer.WriteString(tok); tokens++ }); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("%d tokens: %s", tokens, answer.String())

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Model is one model the fake service lists.
@@ -64,6 +65,19 @@ type Server struct {
 	BlockTags bool
 	// FailModels makes the /v1 model list answer HTTP 500.
 	FailModels bool
+	// ContextLength, when positive, is the context window the local service
+	// reports for every model, as "<architecture>.context_length" in the
+	// model's description. Zero reports none.
+	ContextLength int
+	// ShowBody, when set, is the whole answer to a model description request,
+	// for a service that answers with something unexpected.
+	ShowBody string
+	// BlockShow makes a model description request wait until the client goes
+	// away or Release is closed, before it answers.
+	BlockShow bool
+	// ShowDelay makes a model description request wait this long before it
+	// answers, for a service that is slow but does answer.
+	ShowDelay time.Duration
 	// SplitAt is the size of the pieces an event stream is written in, to
 	// split events across reads. Zero writes whole events.
 	SplitAt int
@@ -209,6 +223,7 @@ func NewServer(models ...Model) *Server {
 	s := &Server{Models: models, Release: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/tags", s.tags)
+	mux.HandleFunc("POST /api/show", s.show)
 	mux.HandleFunc("POST /api/chat", s.ollamaChat)
 	mux.HandleFunc("POST /api/embed", s.ollamaEmbed)
 	mux.HandleFunc("GET /v1/models", s.openaiModels)
@@ -280,6 +295,49 @@ func (s *Server) tags(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	json.NewEncoder(w).Encode(map[string]any{"models": models})
+}
+
+// show describes one model, as the local service does: the architecture and,
+// when ContextLength is set, the context window under the architecture's key.
+// A model that is not installed is HTTP 404.
+func (s *Server) show(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+	}
+	json.Unmarshal(s.record(r), &req)
+	s.mu.Lock()
+	models, length, body, block, delay := append([]Model(nil), s.Models...), s.ContextLength, s.ShowBody, s.BlockShow, s.ShowDelay
+	s.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if block {
+		s.wait(r)
+		if r.Context().Err() != nil {
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if body != "" {
+		io.WriteString(w, body)
+		return
+	}
+	installed := false
+	for _, m := range models {
+		if m.Name == req.Model || m.Name == req.Model+":latest" {
+			installed = true
+		}
+	}
+	if !installed {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprintf(w, `{"error":"model '%s' not found"}`, strings.NewReplacer(`"`, "", `\`, "").Replace(req.Model))
+		return
+	}
+	info := map[string]any{"general.architecture": "fake"}
+	if length > 0 {
+		info["fake.context_length"] = length
+	}
+	json.NewEncoder(w).Encode(map[string]any{"model_info": info, "capabilities": []string{"completion"}})
 }
 
 // DefaultAnswer cites the first source, and the second when there is one.

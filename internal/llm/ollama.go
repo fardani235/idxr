@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // DefaultLocalURL is where an Ollama service listens by default.
@@ -144,26 +146,143 @@ func SameModel(a, b string) bool {
 	return norm(a) == norm(b)
 }
 
-// Chat returns a Chat that answers with model.
-func (l *Local) Chat(model string) Chat { return &localChat{l: l, model: model} }
+// maxShowBytes bounds the description of a model that is read to find its
+// context window. A description holds the model's template, license, and
+// metadata; one larger than this is not read.
+const maxShowBytes = 8 << 20
+
+// ContextLength asks the service for the context window of model: the
+// model_info value whose key ends in ".context_length". It is false when the
+// service does not answer in time, does not know the model, or reports no
+// usable number. A number above MaxContextTokens is taken as that bound.
+//
+// The request is made once, without a retry, and is bounded in time and in
+// the size of the answer.
+func (l *Local) ContextLength(ctx context.Context, model string) (int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, contextLookupTimeout)
+	defer cancel()
+	data, err := marshalBody(opModels, map[string]any{"model": model})
+	if err != nil {
+		return 0, false
+	}
+	resp, err := sendOnce(ctx, l.http, opModels, http.MethodPost, l.base+"/api/show", "", data)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxShowBytes+1))
+	if err != nil || len(raw) > maxShowBytes {
+		return 0, false
+	}
+	var body struct {
+		ModelInfo map[string]json.RawMessage `json:"model_info"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return 0, false
+	}
+	return contextLength(body.ModelInfo)
+}
+
+// contextLength picks the context window out of a model's metadata. The key
+// is "<architecture>.context_length". When the metadata names its
+// architecture that key is the one; otherwise, and when several keys end the
+// same way, the smallest usable value is taken, so the prompt is never sized
+// to more than the model holds.
+func contextLength(info map[string]json.RawMessage) (int, bool) {
+	const suffix = ".context_length"
+	var arch string
+	if raw, ok := info["general.architecture"]; ok {
+		_ = json.Unmarshal(raw, &arch)
+	}
+	if arch != "" {
+		if n, ok := contextValue(info[arch+suffix]); ok {
+			return n, true
+		}
+	}
+	best, found := 0, false
+	for key, raw := range info {
+		if !strings.HasSuffix(key, suffix) {
+			continue
+		}
+		if n, ok := contextValue(raw); ok && (!found || n < best) {
+			best, found = n, true
+		}
+	}
+	return best, found
+}
+
+// contextValue reads one reported window: a whole number above zero, written
+// as a JSON number in plain digits. Anything else is not a window, and
+// neither is a number too large to be one at all.
+func contextValue(raw json.RawMessage) (int, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return int(min(n, MaxContextTokens)), true
+}
+
+// Chat returns a Chat that answers with model, sized to the window the
+// service reports for it.
+func (l *Local) Chat(model string) Chat { return l.ChatWithContext(model, 0) }
+
+// ChatWithContext returns a Chat that answers with model. contextTokens is
+// chat.context_tokens: a positive number is the context window, and 0 means
+// the window is learned from the service.
+func (l *Local) ChatWithContext(model string, contextTokens int) Chat {
+	return &localChat{l: l, model: model, configured: contextTokens}
+}
 
 type localChat struct {
-	l     *Local
-	model string
+	l          *Local
+	model      string
+	configured int
+
+	// The service is asked for the window once; see reportedContext.
+	mu       sync.Mutex
+	asked    bool
+	reported int
 }
 
 func (c *localChat) Model() string  { return c.model }
 func (c *localChat) Origin() string { return "local" }
 
+// Budget resolves the window, asking the service the first time when no
+// window is configured, and reserves the answer.
+func (c *localChat) Budget() Budget { return c.budget(context.Background()) }
+
+func (c *localChat) budget(ctx context.Context) Budget {
+	window, _ := Context(ctx, c, c.configured)
+	return NewBudget(window)
+}
+
+// reportedContext asks the service for the model's window, once for this
+// chat. A lookup that ctx interrupted is not an answer and is made again.
+func (c *localChat) reportedContext(ctx context.Context) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.asked {
+		n, _ := c.l.ContextLength(ctx, c.model)
+		if ctx.Err() != nil {
+			return 0, false
+		}
+		c.asked, c.reported = true, n
+	}
+	return c.reported, c.reported > 0
+}
+
 // Stream sends the request and reads the answer. A transient failure is
 // retried while no text has been delivered; see retryStream.
 func (c *localChat) Stream(ctx context.Context, messages []Message, onToken func(string)) error {
+	// The service is told the window the prompt was sized to, and to stop
+	// the answer at the reserve.
+	b := c.budget(ctx)
 	data, err := marshalBody(opChat, map[string]any{
 		"model":    c.model,
 		"messages": messages,
 		"stream":   true,
 		"think":    false,
-		"options":  map[string]any{"num_ctx": 8192, "temperature": chatTemperature},
+		"options":  map[string]any{"num_ctx": b.Context, "num_predict": b.Answer, "temperature": chatTemperature},
 	})
 	if err != nil {
 		return err

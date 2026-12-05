@@ -98,3 +98,27 @@ func SetNow(at time.Time) (restore func()) {
 	now = func() time.Time { return at }
 	return func() { now = old }
 }
+
+// SetContextLookupTimeout changes the bound on the context window lookup for
+// a test and returns a function that restores it.
+func SetContextLookupTimeout(d time.Duration) (restore func()) {
+	old := contextLookupTimeout
+	contextLookupTimeout = d
+	return func() { contextLookupTimeout = old }
+}
+
+// The parts of the token budget, for tests that check them.
+const (
+	MessageTokens = messageTokens
+	PromptMargin  = promptMargin
+	HistoryShare  = historyShare
+	MaxShowBytes  = maxShowBytes
+)
+
+// AnswerReserve, KnownContext, and ContextLength expose the budget parts.
+var (
+	AnswerReserve = answerReserve
+	KnownContext  = knownContext
+	ContextLength = contextLength
+	SourceBlock   = sourceBlock
+)

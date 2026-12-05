@@ -153,7 +153,7 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 // streamEvent is one step of answering a question, sent from the goroutine
 // that searches and calls the model.
 type streamEvent struct {
-	retrieved *search.Result
+	retrieved *ask.Event
 	token     string
 	outcome   *ask.Outcome
 }
@@ -239,7 +239,7 @@ func (a *App) ask(question string) tea.Cmd {
 		out := svc.Answer(ctx, req, func(ev ask.Event) {
 			switch ev.Kind {
 			case ask.Retrieved:
-				send(streamEvent{retrieved: &ev.Result})
+				send(streamEvent{retrieved: &ev})
 			case ask.Token:
 				send(streamEvent{token: ev.Token})
 			}
@@ -279,16 +279,18 @@ func allCitations(n int) []int {
 	return out
 }
 
-// onRetrieved records the search result. When a model is about to answer,
-// the exchange shows as streaming; every other case is settled by the outcome
-// that follows.
-func (a *App) onRetrieved(ex *exchange, res search.Result) {
+// onRetrieved records the search result. Its hits are the passages in the
+// prompt, so a passage the token budget dropped is never numbered, listed in
+// the rail, or opened. When a model is about to answer, the exchange shows as
+// streaming; every other case is settled by the outcome that follows.
+func (a *App) onRetrieved(ex *exchange, ev ask.Event) {
+	res := ev.Result
 	ex.touch()
 	a.mode = res.Mode
 	if res.Notice != "" {
 		ex.notes = append(ex.notes, note{noteWarn, res.Notice})
 	}
-	ex.hits = res.Hits
+	ex.hits, ex.cost = res.Hits, ev.Cost
 	if len(res.Hits) > 0 && a.be.chat != nil {
 		ex.state = stStreaming
 		ex.model, ex.origin = a.be.chat.Model(), a.be.chat.Origin()
@@ -309,7 +311,13 @@ func (a *App) showPassages(ex *exchange, why string, level noteLevel) {
 // against the chunks that were in the prompt.
 func (a *App) conclude(ex *exchange, out ask.Outcome) {
 	ex.touch()
+	if out.Cost.Context > 0 {
+		ex.cost = out.Cost
+	}
 	switch out.Kind {
+	case ask.NoRoom:
+		ex.body = bodyNoRoom
+		ex.notes = append(ex.notes, note{noteWarn, noRoomNote(ex.cost)})
 	case ask.SearchFailed:
 		ex.body = bodyNothing
 		ex.notes = append(ex.notes, note{noteWarn, "The search failed: " + safetext.Line(cause(out.Err))})
@@ -341,7 +349,45 @@ func (a *App) conclude(ex *exchange, out ask.Outcome) {
 			ex.notes = append(ex.notes, note{noteInfo, "This answer cites no source. The passages the model was given are listed below."})
 		}
 	}
+	// What the prompt cost, whenever a prompt was sent: after the answer and
+	// its other notes, and above the rail.
+	if ex.cost.Context > 0 && ex.cost.Used > 0 {
+		ex.notes = append(ex.notes, note{noteInfo, costNote(ex.cost)})
+	}
 	a.settle(ex)
+}
+
+// costNote says what a prompt cost: its size against the model's window, the
+// answer reserve, and how many of the passages found are in it. A count that
+// is an estimate is named as one.
+func costNote(c llm.Cost) string {
+	about := ""
+	if c.Estimated {
+		about = "about "
+	}
+	return fmt.Sprintf("Prompt: %s%s of %s tokens; answer reserve %s; sources %d of %d.",
+		about, grouped(c.Prompt), grouped(c.Context), grouped(c.Answer), c.Used, c.Used+c.Dropped)
+}
+
+// noRoomNote says that the model's window holds no passage.
+func noRoomNote(c llm.Cost) string {
+	return fmt.Sprintf("The chat model's context window is too small for the prompt, so no answer was written: "+
+		"the window is %s tokens, %s are reserved for the answer, and the rules and the question take about %s. "+
+		"Set a larger window with idxr config set --context-tokens, or choose another model with ctrl+s.",
+		grouped(c.Context), grouped(c.Answer), grouped(c.Prompt))
+}
+
+// grouped writes n with a comma between each three digits.
+func grouped(n int) string {
+	s := itoa(n)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return sign + s
 }
 
 // cause is the message of err, and empty for a nil error.

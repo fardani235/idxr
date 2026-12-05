@@ -724,6 +724,10 @@ func TestStreamContentErrorsAreNotRetried(t *testing.T) {
 
 	var count atomic.Int32
 	raw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			http.NotFound(w, r) // the context window lookup is not a chat request
+			return
+		}
 		count.Add(1)
 		io.WriteString(w, "this is not JSON\n")
 	}))
@@ -744,6 +748,10 @@ func TestStalledStreamIsRetriedBeforeText(t *testing.T) {
 	var count atomic.Int32
 	answerAt := int32(0)
 	stall := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			http.NotFound(w, r) // the context window lookup is not a chat request
+			return
+		}
 		n := count.Add(1)
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()

@@ -191,7 +191,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 	want := strings.Join([]string{
 		"configuration  " + d.cfgPath + ", version 1",
 		"folder         " + d.notes,
-		"chat           none",
+		"chat           none, context window automatic (0)",
 		"search         keyword",
 		"local          http://localhost:11434",
 		"remote         https://api.openai.com/v1",
@@ -222,7 +222,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 	r = d.run("config", "--chat", "local", "--local-model", "llama3.2", "--search", "hybrid")
 	wantStatus(t, r, exitOK)
 	for _, line := range []string{
-		"chat           local, model llama3.2\n", "search         hybrid, embeddings local, model nomic-embed-text\n",
+		"chat           local, model llama3.2, context window automatic (0)\n", "search         hybrid, embeddings local, model nomic-embed-text\n",
 		"overrides      --chat, --local-model, --search\n",
 	} {
 		if !strings.Contains(r.stdout, line) {
@@ -568,7 +568,7 @@ func TestConfigSetDoesNotConfirmSending(t *testing.T) {
 			t.Fatalf("the warning lacks %q: %s", want, r.stderr)
 		}
 	}
-	if !strings.HasSuffix(r.stdout, "\nwritten\n") || !strings.Contains(r.stdout, "chat           remote, model gpt-test\n") {
+	if !strings.HasSuffix(r.stdout, "\nwritten\n") || !strings.Contains(r.stdout, "chat           remote, model gpt-test, context window automatic (0)\n") {
 		t.Fatalf("%s", r.stdout)
 	}
 	if cfg, _, _ := config.Load(d.cfgPath); cfg.Chat.Backend != config.ChatRemote || cfg.Remote.URL != endpoint {

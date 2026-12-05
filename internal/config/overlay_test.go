@@ -24,14 +24,14 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		"IDXR_FOLDER": "/env", "IDXR_CHAT": "remote", "IDXR_LOCAL_MODEL": "llama3.2", "IDXR_REMOTE_MODEL": "gpt-x",
 		"IDXR_LOCAL_URL": "http://127.0.0.1:9", "IDXR_REMOTE_URL": "https://api.example.com/v1",
 		"IDXR_SEARCH": "hybrid", "IDXR_EMBED_BACKEND": "remote", "IDXR_EMBED_MODEL": "embed-local",
-		"IDXR_REMOTE_EMBED_MODEL": "embed-remote",
+		"IDXR_REMOTE_EMBED_MODEL": "embed-remote", "IDXR_CONTEXT_TOKENS": "32768",
 	}
 	if len(values) != len(EnvNames()) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
 	}
 	want := base()
 	want.Folder = "/env"
-	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x"}
+	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x", ContextTokens: 32768}
 	want.Local.URL, want.Remote.URL = "http://127.0.0.1:9", "https://api.example.com/v1"
 	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote"}
 
@@ -47,7 +47,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		Folder: str("/env"), Chat: str("remote"), LocalModel: str("llama3.2"), RemoteModel: str("gpt-x"),
 		LocalURL: str("http://127.0.0.1:9"), RemoteURL: str("https://api.example.com/v1"),
 		Search: str("hybrid"), EmbeddingBackend: str("remote"), EmbeddingModel: str("embed-local"),
-		RemoteEmbeddingModel: str("embed-remote"),
+		RemoteEmbeddingModel: str("embed-remote"), ContextTokens: str("32768"),
 	}
 	got, err = Apply(base(), nil, o)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -121,6 +121,21 @@ func TestApplyRejectsABadValueAndNamesItsSource(t *testing.T) {
 		{nil, Overrides{RemoteModel: str("gpt\x1b[2J")}, []string{"chat.remote_model", "control character", "--remote-model"}},
 		{nil, Overrides{EmbeddingModel: str("$(id)")}, []string{"search.embedding_model", "--embed-model"}},
 		{nil, Overrides{RemoteEmbeddingModel: str(strings.Repeat("m", 300))}, []string{"search.remote_embedding_model", "--remote-embed-model"}},
+		// Token budgeting, task 2.2: the context window is a whole number
+		// from 0 up, and a value that is not one names the setting and where
+		// it was set.
+		{map[string]string{"IDXR_CONTEXT_TOKENS": "-1"}, Overrides{}, []string{"chat.context_tokens", "-1", "IDXR_CONTEXT_TOKENS"}},
+		{nil, Overrides{ContextTokens: str("-4096")}, []string{"chat.context_tokens", "--context-tokens"}},
+		{nil, Overrides{ContextTokens: str("1000001")}, []string{"chat.context_tokens", "1000000", "--context-tokens"}},
+		{map[string]string{"IDXR_CONTEXT_TOKENS": "lots"}, Overrides{}, []string{"chat.context_tokens", "whole number", "IDXR_CONTEXT_TOKENS"}},
+		{nil, Overrides{ContextTokens: str("8k")}, []string{"chat.context_tokens", "--context-tokens"}},
+		{nil, Overrides{ContextTokens: str("4096.5")}, []string{"chat.context_tokens", "--context-tokens"}},
+		{nil, Overrides{ContextTokens: str("+4096")}, []string{"chat.context_tokens", "--context-tokens"}},
+		{nil, Overrides{ContextTokens: str("0x1000")}, []string{"chat.context_tokens", "--context-tokens"}},
+		{nil, Overrides{ContextTokens: str("99999999999999999999999")}, []string{"chat.context_tokens", "--context-tokens"}},
+		{nil, Overrides{ContextTokens: str("")}, []string{"chat.context_tokens", "--context-tokens"}},
+		// The flag is what is used, so the flag is what is blamed.
+		{map[string]string{"IDXR_CONTEXT_TOKENS": "4096"}, Overrides{ContextTokens: str("many")}, []string{"many", "--context-tokens"}},
 	}
 	for _, c := range cases {
 		_, err := Apply(base(), env(c.env), c.o)
@@ -143,7 +158,52 @@ func TestApplyRejectsABadValueAndNamesItsSource(t *testing.T) {
 	}
 }
 
-// The overlay reads its ten variables and nothing else: not the API key, and
+// Token budgeting, task 2.2: 0 is automatic and is accepted, a positive
+// number is used, a flag overrides its variable even when the variable cannot
+// be read, and a value that is not a number is cleaned before it is quoted.
+func TestApplyContextTokens(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		flag *string
+		want int
+	}{
+		{"", nil, 0},
+		{"0", nil, 0},
+		{"8192", nil, 8192},
+		{" 8192 ", nil, 8192},
+		{"", str("1000000"), 1000000},
+		{"8192", str("0"), 0},
+		{"lots", str("4096"), 4096},
+		{"-5", str("4096"), 4096},
+	} {
+		got, err := Apply(base(), env(map[string]string{"IDXR_CONTEXT_TOKENS": c.env}), Overrides{ContextTokens: c.flag})
+		if err != nil || got.Chat.ContextTokens != c.want {
+			t.Errorf("env %q, flag %v: %d, %v; want %d", c.env, c.flag, got.Chat.ContextTokens, err, c.want)
+		}
+	}
+	// The file's value stays when nothing overrides it.
+	with := base()
+	with.Chat.ContextTokens = 16384
+	if got, err := Apply(with, env(nil), Overrides{}); err != nil || got.Chat.ContextTokens != 16384 {
+		t.Fatalf("%d, %v", got.Chat.ContextTokens, err)
+	}
+	// A value that cannot be read leaves the setting as the file had it.
+	got, err := Apply(with, env(map[string]string{"IDXR_CONTEXT_TOKENS": "lots"}), Overrides{})
+	if err == nil || got.Chat.ContextTokens != 16384 {
+		t.Fatalf("%d, %v", got.Chat.ContextTokens, err)
+	}
+	// What is quoted back is escaped and short: the value can come from the
+	// environment, and the message is printed.
+	_, err = Apply(base(), env(map[string]string{"IDXR_CONTEXT_TOKENS": "\x1b[2J" + strings.Repeat("9", 500) + "x"}), Overrides{})
+	_, err2 := Apply(base(), nil, Overrides{ContextTokens: str("[2J" + strings.Repeat("z", 500))})
+	for _, e := range []error{err, err2} {
+		if e == nil || strings.ContainsAny(e.Error(), "") || len(e.Error()) > 200 {
+			t.Fatalf("%q", e)
+		}
+	}
+}
+
+// The overlay reads its own variables and nothing else: not the API key, and
 // not a variable the file names.
 func TestApplyReadsOnlyItsOwnVariables(t *testing.T) {
 	allowed := map[string]bool{}

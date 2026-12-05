@@ -60,6 +60,10 @@ type Chat struct {
 	Backend     string `json:"backend"`
 	LocalModel  string `json:"local_model"`
 	RemoteModel string `json:"remote_model"`
+	// ContextTokens is the chat model's context window, in tokens. 0 means
+	// automatic: the window is learned from the local service or from the
+	// table of known models, and is a fixed fallback otherwise.
+	ContextTokens int `json:"context_tokens"`
 }
 
 // Search selects how passages are found.
@@ -194,6 +198,10 @@ func (c *Config) Normalize() error {
 	case ChatNone, ChatLocal, ChatRemote:
 	default:
 		return fmt.Errorf("chat.backend %q is not one of none, local, remote", c.Chat.Backend)
+	}
+	if c.Chat.ContextTokens < 0 || c.Chat.ContextTokens > llm.MaxContextTokens {
+		return fmt.Errorf("chat.context_tokens %d is not a whole number from 0 to %d; 0 means automatic",
+			c.Chat.ContextTokens, llm.MaxContextTokens)
 	}
 	switch c.Search.Mode {
 	case SearchKeyword, SearchHybrid:

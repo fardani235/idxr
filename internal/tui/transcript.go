@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 )
@@ -22,6 +23,7 @@ const (
 	bodyProse    bodyMode = iota // an answer written by a model
 	bodyPassages                 // ranked passages, no model
 	bodyNothing                  // nothing reached the relevance floor
+	bodyNoRoom                   // passages were found and none fits the model's window
 )
 
 type noteLevel int
@@ -47,7 +49,9 @@ type exchange struct {
 	text     string // finished answer with its citation markers checked
 	// hits are the chunks retrieved for the question, in prompt order:
 	// citation n is hits[n-1].
-	hits  []search.Hit
+	hits []search.Hit
+	// cost is what the prompt cost; its Context is 0 when no prompt was built.
+	cost  llm.Cost
 	cited []int // the citation numbers listed in the rail
 	notes []note
 	// model and origin identify what produced the answer; both are empty
@@ -84,6 +88,8 @@ func (ex *exchange) source() string {
 		return fmt.Sprintf("%s (%s)", safetext.Line(ex.model), safetext.Line(ex.origin))
 	case ex.body == bodyNothing:
 		return "no result"
+	case ex.body == bodyNoRoom:
+		return "no answer"
 	default:
 		return "search results, no model"
 	}
@@ -160,6 +166,8 @@ func (ex *exchange) render(w int, selected, focused bool, th theme, md *markdown
 		out = append(out, indent(md.render(ex.text, inner), "  ")...)
 	case ex.body == bodyPassages:
 		out = append(out, ex.passages(inner, th)...)
+	case ex.body == bodyNoRoom:
+		out = append(out, "  No answer was written.")
 	default:
 		out = append(out, "  Nothing relevant to that question was found in this folder.")
 	}

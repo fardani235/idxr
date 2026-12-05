@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"idxr/internal/ask"
+	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 )
@@ -25,8 +26,12 @@ is given. The answer and its citations go to standard output, and only when
 the status is 0; progress and warnings go to standard error. Run idxr --setup
 in a terminal once before the first use.
 
-Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found, 130 or
-143 interrupted.
+The prompt is fitted to the chat model's context window: the lowest-ranked
+passages are left out when they do not all fit, and only the passages in the
+prompt are cited. A line on standard error says what the prompt cost.
+
+Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found or no
+room for one in the model's context window, 130 or 143 interrupted.
 
 Flags:
 `
@@ -44,6 +49,7 @@ const (
 	outcomeAnswered     = "answered"
 	outcomeTooLong      = "too_long"
 	outcomeNoPassages   = "no_passages"
+	outcomeNoRoom       = "no_room"
 	outcomeNoModel      = "no_model"
 	outcomeModelFailed  = "model_failed"
 	outcomeModelEmpty   = "model_empty"
@@ -64,8 +70,16 @@ type askDocument struct {
 	Answer    string             `json:"answer"`
 	Model     string             `json:"model"`
 	Citations []citationDocument `json:"citations"`
-	Warnings  []string           `json:"warnings"`
-	Error     string             `json:"error"`
+	// The prompt cost. The token counts are upper estimates: no model has a
+	// local tokenizer in this build. They are 0 when no prompt was built.
+	PromptTokens   int `json:"prompt_tokens"`
+	ContextTokens  int `json:"context_tokens"`
+	AnswerTokens   int `json:"answer_tokens"`
+	SourcesUsed    int `json:"sources_used"`
+	SourcesDropped int `json:"sources_dropped"`
+
+	Warnings []string `json:"warnings"`
+	Error    string   `json:"error"`
 }
 
 type citationDocument struct {
@@ -93,6 +107,39 @@ func citationLine(c citationDocument) string {
 		line += " " + safetext.Line(c.Heading)
 	}
 	return line
+}
+
+// costLine says what a prompt cost: its size against the model's window, the
+// answer reserve, and how many of the passages found are in it. A count that
+// is an estimate is named as one.
+func costLine(c llm.Cost) string {
+	about := ""
+	if c.Estimated {
+		about = "about "
+	}
+	return fmt.Sprintf("Prompt: %s%s of %s tokens; answer reserve %s; sources %d of %d.",
+		about, grouped(c.Prompt), grouped(c.Context), grouped(c.Answer), c.Used, c.Used+c.Dropped)
+}
+
+// grouped writes n with a comma between each three digits.
+func grouped(n int) string {
+	s := fmt.Sprint(n)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return sign + s
+}
+
+// noRoomText says that the model's context window holds no passage.
+func noRoomText(c llm.Cost) string {
+	return fmt.Sprintf("The chat model's context window is too small for the prompt, so no answer was written: "+
+		"the window is %s tokens, %s are reserved for the answer, and the rules and the question take about %s, "+
+		"which leaves no room for a passage. Set a larger window with idxr config set --context-tokens, or choose another model.",
+		grouped(c.Context), grouped(c.Answer), grouped(c.Prompt))
 }
 
 const noModelText = "No chat model is configured, so no answer was written. Run idxr --setup in a terminal to choose one."
@@ -245,6 +292,9 @@ func runAsk(e *cmdEnv, args []string) int {
 		}
 	}
 
+	// hits are the passages in the prompt, or every passage found when there
+	// is no model. A passage the token budget dropped is not among them, so
+	// it is never numbered or listed.
 	var hits []search.Hit
 	out := ask.New(sess.Engine, sess.Chat).Answer(e.ctx, ask.Request{Question: question}, func(ev ask.Event) {
 		if ev.Kind != ask.Retrieved {
@@ -255,10 +305,15 @@ func runAsk(e *cmdEnv, args []string) int {
 		if ev.Result.Notice != "" {
 			warn(ev.Result.Notice)
 		}
+		if cost := ev.Cost; cost.Context > 0 {
+			doc.PromptTokens, doc.ContextTokens, doc.AnswerTokens = cost.Prompt, cost.Context, cost.Answer
+			doc.SourcesUsed, doc.SourcesDropped = cost.Used, cost.Dropped
+		}
 		if len(hits) > 0 && sess.Chat != nil {
 			doc.Model = sess.Chat.Model()
 			if !c.quiet {
 				e.say(fmt.Sprintf("asking %s (%s) with %s", sess.Chat.Model(), sess.Chat.Origin(), plural(len(hits), "passage", "passages")))
+				e.say(costLine(ev.Cost))
 			}
 		}
 	})
@@ -297,6 +352,11 @@ func runAsk(e *cmdEnv, args []string) int {
 		}
 		doc.Outcome = outcomeNoPassages
 		return end(exitNoPassage, "Nothing relevant to that question was found in this folder.")
+	case ask.NoRoom:
+		// Passages were found and none fits the model's window. Nothing was
+		// sent, and no passage is listed: none was in a prompt.
+		doc.Outcome = outcomeNoRoom
+		return end(exitNoPassage, noRoomText(out.Cost))
 	case ask.NoModel:
 		// The passages are a result a script can still use; they are in the
 		// document.

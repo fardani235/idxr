@@ -34,6 +34,10 @@ type Chat interface {
 	Model() string
 	// Origin says where the model runs: "local" or the remote host name.
 	Origin() string
+	// Budget is the context window the prompt is sized to and the part of it
+	// reserved for the answer. Stream asks the backend for the same limits.
+	// The first call may ask the local service for the model's window.
+	Budget() Budget
 	// Stream sends the messages and calls onToken for each piece of text as
 	// it arrives. It returns when the answer is complete, ctx is cancelled,
 	// or the backend fails.
