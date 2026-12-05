@@ -5,6 +5,7 @@ idxr · first-run setup
     ~/notes
     Markdown and PDF files in it are indexed into a local cache. Nothing in the
     folder is created, changed, or deleted.
+    ctrl+o opens a folder browser.
 
   Chat backend
     (•) None                      always available · ranked passages
@@ -27,8 +28,7 @@ idxr · first-run setup
 
 
 
-
- ↑/↓ move · ←/→ choose · enter next/confirm · ctrl+r check again · ctrl+c quit
+ ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+r check · ctrl+c quit
 
 === after indexing ===
   Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0

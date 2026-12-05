@@ -685,6 +685,33 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) updateSetup(msg tea.Msg) tea.Cmd {
+	if a.setup.browse != nil {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
+			return tea.Quit
+		}
+		result, path := a.setup.browse.update(msg)
+		switch result {
+		case browseChoose:
+			// The field is a text input, and its sanitizer drops some control
+			// characters. A path it cannot hold exactly is refused rather
+			// than silently replaced by a different, existing folder.
+			old := a.setup.folder.Value()
+			a.setup.folder.SetValue(path)
+			if a.setup.folder.Value() != path {
+				a.setup.folder.SetValue(old)
+				a.setup.browse.err = "This folder's name has characters the field cannot show. Choose another folder."
+				return nil
+			}
+			a.setup.browse = nil
+			a.setup.row = rowFolder
+			a.setup.focus()
+		case browseCancel:
+			a.setup.browse = nil
+			a.setup.row = rowFolder
+			a.setup.focus()
+		}
+		return nil
+	}
 	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "ctrl+c":
@@ -720,6 +747,9 @@ func (a *App) View() tea.View {
 		content = strings.Join(wrap(a.fatal, a.w-2), "\n") + "\n\n" + a.th.dim.Render("Press any key to quit.")
 	case a.screen == scrSetup:
 		content = a.setup.view(a.w, a.h, a.th)
+		if a.setup.browse != nil {
+			content = a.setup.browse.overlay(content, a.w, a.h, a.th)
+		}
 	case a.screen == scrIndexing:
 		content = a.indexingView()
 	case a.screen == scrSource:

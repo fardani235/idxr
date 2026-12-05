@@ -98,6 +98,8 @@ type setupModel struct {
 	key     textinput.Model
 	saving  bool
 	errText string
+	// browse is the folder browser panel, when it is open.
+	browse *browseModel
 	// check validates a folder beyond existing: it must not contain the
 	// tool's own directories.
 	check func(folder string) error
@@ -393,6 +395,11 @@ func (s *setupModel) update(msg tea.Msg) (confirm bool, cmd tea.Cmd) {
 			return false, nil
 		}
 		return len(s.problems()) == 0 && !s.saving, nil
+	case "ctrl+o":
+		if s.row == rowFolder {
+			s.browse = newBrowse(s.folder.Value())
+			return false, nil
+		}
 	case "left", "right":
 		dir := 1
 		if key.String() == "left" {
@@ -473,7 +480,8 @@ func (s *setupModel) view(w, h int, th theme) string {
 
 	field(rowFolder, "Folder to index", &s.folder)
 	add(th.dim.Render("    Markdown and PDF files in it are indexed into a local cache. Nothing in the"))
-	add(th.dim.Render("    folder is created, changed, or deleted."), "")
+	add(th.dim.Render("    folder is created, changed, or deleted."))
+	add(th.dim.Render("    ctrl+o opens a folder browser."), "")
 
 	checking := !s.det.Done
 	addr := strings.TrimPrefix(strings.TrimPrefix(safetext.Line(s.det.LocalAddr), "http://"), "https://")
@@ -615,9 +623,9 @@ func (s *setupModel) view(w, h int, th theme) string {
 		}
 	}
 
-	help := " ↑/↓ move · ←/→ choose · enter next/confirm · ctrl+r check again · ctrl+c quit"
+	help := " ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+r check · ctrl+c quit"
 	if !s.first {
-		help = " ↑/↓ move · ←/→ choose · enter next/confirm · ctrl+r check again · esc cancel"
+		help = " ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+r check · esc cancel"
 	}
 
 	body := h - 2
