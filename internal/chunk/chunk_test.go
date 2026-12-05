@@ -3,6 +3,7 @@ package chunk
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -191,7 +192,7 @@ func TestPDFChunksStayOnOnePage(t *testing.T) {
 func TestWindowsBoundaries(t *testing.T) {
 	for _, n := range []int{0, 1, 299, 300, 301, 349, 350, 351, 550, 551, 1000} {
 		text := strings.Repeat("é", n)
-		ws := windows(text, 300, 50, -1)
+		ws := slices.Collect(windows(text, 300, 50, -1))
 		if n <= 300 {
 			if len(ws) != 1 || ws[0].runeEnd != n {
 				t.Fatalf("n=%d: %v", n, ws)
@@ -266,7 +267,7 @@ func TestChunkLimit(t *testing.T) {
 		}
 	}
 	// One section cut into many windows stops cutting at the limit.
-	if ws := windows(strings.Repeat("x", 10000), 300, 50, 3); len(ws) != 3 {
+	if ws := slices.Collect(windows(strings.Repeat("x", 10000), 300, 50, 3)); len(ws) != 3 {
 		t.Fatalf("%d windows, want 3", len(ws))
 	}
 }

@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -36,6 +37,19 @@ const (
 // while the file is parsed and chunked, not to the finished chunk list, so
 // such a file is refused before its chunks exist.
 const MaxChunksPerFile = 50_000
+
+// MaxHeadingBytesPerFile bounds the heading paths one Markdown file holds:
+// the sum, over its sections, of the heading path its chunks carry. A path is
+// clipped to a few hundred characters, but a file of many small sections
+// under long headings would otherwise hold one such path per section, about
+// 100 MB from a file of under 1 MB. The bound is checked after parsing and
+// before any chunk exists.
+const MaxHeadingBytesPerFile = 16 << 20
+
+// MaxCodeBlocksPerFile bounds the fenced code blocks of one Markdown file.
+// The parser keeps a record per block; a file of nothing but minimal blocks
+// would hold several times its size in records.
+const MaxCodeBlocksPerFile = 50_000
 
 // maxEmbedBatch is the most chunks sent to the embedding backend at once. A
 // run starts there and halves the batch each time the backend rejects one as
@@ -125,6 +139,14 @@ type Indexer struct {
 	// VectorLimits are the sizes the vector index is chosen with. The zero
 	// value is the defaults; it is a field so a test can use a small corpus.
 	VectorLimits VectorLimits
+
+	// Test seams. readFile replaces the reader of one file; nil is the real
+	// one. readers, readBudget, and pdfSlots replace the fixed bounds; zero
+	// is the default.
+	readFile   readFunc
+	readers    int
+	readBudget int64
+	pdfSlots   int
 }
 
 // Run updates the index. A file whose size and modification time match the
@@ -195,26 +217,13 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		}
 	}
 
-	for i, f := range found {
-		if err := ctx.Err(); err != nil {
-			return ix.finish(ctx, sum, err)
+	// Files are read by a pool of readers and written here in the folder's
+	// order; see files.
+	if err := ix.files(ctx, found, known, &sum); err != nil {
+		if we, ok := errors.AsType[errWrite](err); ok {
+			return sum, we.err
 		}
-		rec, ok := known[f.Rel]
-		// An unreadable file is retried: the cause may be gone, for example
-		// pdftotext was installed since the last run.
-		if ok && rec.Size == f.Size && rec.MTimeNS == f.ModTimeNS && rec.Status != StatusUnreadable {
-			sum.Unchanged++
-		} else {
-			res, err := ix.read(ctx, f)
-			if err != nil {
-				return ix.finish(ctx, sum, err)
-			}
-			if err := ix.writeFile(rec.ID, ok, res); err != nil {
-				return sum, fmt.Errorf("write %s to the index: %w", f.Rel, err)
-			}
-			sum.Indexed++
-		}
-		ix.progress("files", i+1, sum.Total, f.Rel)
+		return ix.finish(ctx, sum, err)
 	}
 
 	if ix.Embedder != nil {
@@ -446,7 +455,11 @@ type fileResult struct {
 // read loads and chunks one file. A file that cannot be used is not an
 // error: it comes back with a status and a reason and no chunks. The only
 // error returned is a cancelled context.
-func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error) {
+//
+// allow is the most bytes read, the size the file was charged for. A file
+// that grew past it since the walk is recorded as unreadable, which the next
+// run retries. pdf bounds the pdftotext runs at once; nil means no bound.
+func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf chan struct{}) (fileResult, error) {
 	res := fileResult{rec: FileRecord{
 		Path: f.Rel, Kind: string(f.Kind), Size: f.Size, MTimeNS: f.ModTimeNS, Status: StatusOK,
 	}}
@@ -460,16 +473,18 @@ func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error)
 		return fail(StatusTooLarge, fmt.Sprintf("splits into at least %d passages, more than the limit of %d", MaxChunksPerFile+1, MaxChunksPerFile))
 	}
 
-	limit := int64(MaxMarkdownBytes)
-	if f.Kind == extract.KindPDF {
-		limit = MaxPDFBytes
+	limit := readLimit(f.Kind)
+	if allow <= 0 || allow > limit {
+		allow = limit
 	}
-	data, info, err := ReadFile(ix.Root, f.Rel, limit)
+	data, info, err := ReadFile(ix.Root, f.Rel, allow)
 	if info != nil {
 		// Record what was read, not what the walk saw a moment earlier.
 		res.rec.Size, res.rec.MTimeNS = info.Size(), info.ModTime().UnixNano()
 	}
 	switch {
+	case errors.Is(err, ErrTooLarge) && allow < limit && (info == nil || info.Size() <= limit):
+		return fail(StatusUnreadable, "changed while the folder was indexed; it is read again on the next run")
 	case errors.Is(err, ErrTooLarge):
 		return fail(StatusTooLarge, fmt.Sprintf("larger than the %d MiB limit", limit>>20))
 	case err != nil:
@@ -480,29 +495,44 @@ func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error)
 
 	switch f.Kind {
 	case extract.KindMarkdown:
-		if !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 {
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 			return fail(StatusUnreadable, "not UTF-8 text")
 		}
 		src := string(data)
+		data = nil // the text is the one copy kept from here on
 		if n := chunk.Letters(src); n < ix.Settings.MinFileLetters {
 			return fail(StatusNoText, fmt.Sprintf("too little text: %d letters, the minimum is %d", n, ix.Settings.MinFileLetters))
 		}
-		sections, more := extract.ParseMarkdownLimit(src, MaxChunksPerFile)
+		sections, more, moreBlocks := extract.ParseMarkdownLimits(src, MaxChunksPerFile, MaxCodeBlocksPerFile)
 		if more {
 			return tooManyChunks()
+		}
+		if moreBlocks {
+			return fail(StatusTooLarge, fmt.Sprintf("holds more code blocks than the limit of %d", MaxCodeBlocksPerFile))
+		}
+		if headingBytes(sections) > MaxHeadingBytesPerFile {
+			return fail(StatusTooLarge, fmt.Sprintf("its headings repeat into its passages more than the limit of %d MiB", MaxHeadingBytesPerFile>>20))
 		}
 		if res.chunks, more = chunk.MarkdownLimit(src, sections, ix.Settings, MaxChunksPerFile); more {
 			return tooManyChunks()
 		}
 
 	case extract.KindPDF:
+		if err := acquire(ctx, pdf); err != nil {
+			return res, err
+		}
 		pages, err := ix.PDF.Pages(ctx, data)
+		release(pdf)
 		if err != nil {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
+			if errors.Is(err, extract.ErrTooManyPages) {
+				return fail(StatusTooLarge, fmt.Sprintf("has more pages than the limit of %d", extract.MaxPDFPages))
+			}
 			return fail(StatusUnreadable, reasonText(err))
 		}
+		data = nil // only the extracted text is kept from here on
 		res.rec.Pages = len(pages)
 		letters := 0
 		for _, p := range pages {
@@ -526,12 +556,42 @@ func (ix *Indexer) read(ctx context.Context, f extract.File) (fileResult, error)
 	return res, nil
 }
 
+// headingBytes is at least the memory the heading paths of the chunks of
+// sections take: one path per section, as chunk.MarkdownLimit shares it, each
+// counted with what the allocator adds when it rounds a string up to a size
+// it keeps, at most an eighth and 16 bytes. It allocates nothing.
+func headingBytes(sections []extract.Section) int64 {
+	const most = 4 * extract.MaxHeadingPathChars // the clip counts characters
+	var total int64
+	for _, sec := range sections {
+		n := 0
+		for i, h := range sec.HeadingPath {
+			if i > 0 {
+				n += len(" / ")
+			}
+			n += len(h)
+			if n >= most {
+				break
+			}
+		}
+		if n = min(n, most); n > 0 {
+			total += int64(n + n/8 + 16)
+		}
+	}
+	return total
+}
+
 // ErrTooLarge is returned by ReadFile for a file above the limit.
 var ErrTooLarge = errors.New("file is larger than the limit")
 
 // ReadFile reads a regular file below root. root refuses any path that
 // leaves the folder, including through a symbolic link, so a relative path
 // taken from the index can never open a file outside the indexed folder.
+//
+// The file is read into one buffer of its size, so reading holds the bytes of
+// the file once. Only a file that holds more than its size when it is read,
+// because something is appending to it or the file system reports a size
+// that is too small, takes a second buffer, of the limit.
 func ReadFile(root *os.Root, rel string, limit int64) ([]byte, os.FileInfo, error) {
 	f, err := root.OpenFile(filepath.FromSlash(rel), os.O_RDONLY|openFlags, 0)
 	if err != nil {
@@ -548,14 +608,35 @@ func ReadFile(root *os.Root, rel string, limit int64) ([]byte, os.FileInfo, erro
 	if info.Size() > limit {
 		return nil, info, ErrTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, info, err
+	data, err := readSized(f, info.Size(), limit)
+	return data, info, err
+}
+
+// readSized reads a source that is expected to hold size bytes, and at most
+// limit. It allocates one buffer of size and one byte, which shows whether
+// the source holds more. If it does, the rest is read into a second buffer
+// of limit and one byte, and a source that fills that too is ErrTooLarge.
+// What it holds at once is therefore at most size+limit+2 bytes, and what it
+// returns at most limit+1.
+func readSized(r io.Reader, size, limit int64) ([]byte, error) {
+	buf := make([]byte, size+1)
+	n, err := io.ReadFull(r, buf)
+	if err == nil && size < limit {
+		// The source holds more than its size.
+		grown := make([]byte, limit+1)
+		copy(grown, buf)
+		buf = grown
+		var more int
+		more, err = io.ReadFull(r, buf[n:])
+		n += more
 	}
-	if int64(len(data)) > limit {
-		return nil, info, ErrTooLarge
+	switch {
+	case err == nil:
+		return nil, ErrTooLarge
+	case err == io.EOF || err == io.ErrUnexpectedEOF:
+		return buf[:n], nil
 	}
-	return data, info, nil
+	return nil, err
 }
 
 func reasonText(err error) string {

@@ -3,7 +3,7 @@
 package chunk
 
 import (
-	"sort"
+	"iter"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -45,7 +45,9 @@ func Markdown(src string, sections []extract.Section, s settings.Settings) []Chu
 // chunks are then incomplete and must not be indexed. A negative maxChunks
 // means no limit.
 func MarkdownLimit(src string, sections []extract.Section, s settings.Settings, maxChunks int) (chunks []Chunk, more bool) {
-	lines := lineStarts(src)
+	// Chunks come in file order, so two cursors that only move forward find
+	// the first and the last line of each without a table of line starts.
+	var first, last lineCursor
 	runePos, bytePos := 0, 0
 	for _, sec := range sections {
 		runePos += utf8.RuneCountInString(src[bytePos:sec.Start])
@@ -54,16 +56,18 @@ func MarkdownLimit(src string, sections []extract.Section, s settings.Settings, 
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
+		// One heading path string serves every chunk of the section.
+		path := sec.Path()
 		// Windows and blocks are both in order: firstBlock only moves forward.
 		firstBlock := 0
-		for _, w := range windows(text, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
+		for w := range windows(text, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
 			bs, be := sec.Start+w.byteStart, sec.Start+w.byteEnd
 			c := Chunk{
 				Ordinal:     len(chunks),
 				Text:        src[bs:be],
-				HeadingPath: sec.Path(),
-				FirstLine:   lineAt(lines, bs),
-				LastLine:    lineAt(lines, be-1),
+				HeadingPath: path,
+				FirstLine:   first.at(src, bs),
+				LastLine:    last.at(src, be-1),
 				CharStart:   runePos + w.runeStart,
 				CharEnd:     runePos + w.runeEnd,
 			}
@@ -101,7 +105,7 @@ func PDFLimit(pages []string, s settings.Settings, maxChunks int) (chunks []Chun
 			emptyPages = append(emptyPages, i+1)
 			continue
 		}
-		for _, w := range windows(page, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
+		for w := range windows(page, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
 			chunks = append(chunks, Chunk{
 				Ordinal:   len(chunks),
 				Text:      page[w.byteStart:w.byteEnd],
@@ -197,52 +201,79 @@ type window struct {
 // parts together cover the text in order, and the last part is always longer
 // than the overlap, so it adds text the previous part did not have.
 //
-// At most limit parts are returned when limit is not negative; the caller
+// At most limit parts are produced when limit is not negative; the caller
 // passes the room left under its chunk limit, so a section cut into tiny
 // windows stops as soon as the limit is passed.
-func windows(text string, max, overlap, limit int) []window {
-	if len(text) <= max { // bytes >= characters, so this fits without counting
-		return []window{{0, len(text), 0, utf8.RuneCountInString(text)}}
-	}
-	// Byte offset of every character, plus the end.
-	offsets := make([]int, 0, len(text)+1)
-	for i := range text {
-		offsets = append(offsets, i)
-	}
-	n := len(offsets)
-	offsets = append(offsets, len(text))
-	if n <= max {
-		return []window{{0, len(text), 0, n}}
-	}
-	step := max - overlap
-	if step < 1 {
-		step = 1
-	}
-	var ws []window
-	for start := 0; limit < 0 || len(ws) < limit; start += step {
-		end := start + max
-		if end >= n {
-			ws = append(ws, window{offsets[start], offsets[n], start, n})
-			break
+//
+// The parts are produced one at a time and nothing is kept per character:
+// two positions walk the text, one for the start of a part and one for its
+// end. A table of the byte offset of every character would cost eight bytes
+// per byte of text, several hundred megabytes for one large section or page.
+func windows(text string, max, overlap, limit int) iter.Seq[window] {
+	return func(yield func(window) bool) {
+		if len(text) <= max { // bytes >= characters, so this fits without counting
+			yield(window{0, len(text), 0, utf8.RuneCountInString(text)})
+			return
 		}
-		ws = append(ws, window{offsets[start], offsets[end], start, end})
-	}
-	return ws
-}
-
-func lineStarts(src string) []int {
-	starts := []int{0}
-	for i := 0; i < len(src); i++ {
-		if src[i] == '\n' {
-			starts = append(starts, i+1)
+		step := max - overlap
+		if step < 1 {
+			step = 1
+		}
+		var startByte, startRune, endByte, endRune int
+		for n := 0; ; n++ {
+			endByte, endRune = advance(text, endByte, endRune, startRune+max)
+			if endByte == len(text) {
+				// The text ends here: this is the last part, or the only one.
+				if n == 0 || limit < 0 || n < limit {
+					yield(window{startByte, endByte, startRune, endRune})
+				}
+				return
+			}
+			if limit >= 0 && n >= limit {
+				return
+			}
+			if !yield(window{startByte, endByte, startRune, endRune}) {
+				return
+			}
+			startByte, startRune = advance(text, startByte, startRune, startRune+step)
 		}
 	}
-	return starts
 }
 
-// lineAt returns the 1-based number of the line containing byte offset off.
-func lineAt(starts []int, off int) int {
-	return sort.Search(len(starts), func(i int) bool { return starts[i] > off })
+// advance moves a position in text, given as a byte offset and the number of
+// characters before it, forward to the character numbered target or to the
+// end of the text. It counts characters as a range over the string does: an
+// invalid byte is one character.
+func advance(text string, byteOff, runeOff, target int) (int, int) {
+	for runeOff < target && byteOff < len(text) {
+		if text[byteOff] < utf8.RuneSelf {
+			byteOff++
+		} else {
+			_, size := utf8.DecodeRuneInString(text[byteOff:])
+			byteOff += size
+		}
+		runeOff++
+	}
+	return byteOff, runeOff
+}
+
+// lineCursor finds the 1-based line of a byte offset, for offsets asked in
+// rising order. It remembers the last offset and the newlines before it, so
+// a file is scanned once however many offsets are asked.
+type lineCursor struct {
+	pos      int // the last offset asked
+	newlines int // newlines before pos
+}
+
+// at returns the number of the line containing byte offset off of src.
+func (c *lineCursor) at(src string, off int) int {
+	if off < c.pos {
+		// Not in rising order: count again from the start.
+		c.pos, c.newlines = 0, 0
+	}
+	c.newlines += strings.Count(src[c.pos:off], "\n")
+	c.pos = off
+	return c.newlines + 1
 }
 
 func contains(list []string, s string) bool {

@@ -41,7 +41,18 @@ None.
 ## Impact
 
 - `internal/index`: the per-file loop in `Indexer.Run` becomes a reader pool
-  and an ordered collector, with a byte budget and a PDF semaphore.
+  and an ordered collector, with a byte budget and a PDF semaphore. A
+  per-file bound on heading-path bytes makes the Markdown charge a true
+  upper bound, and the parser's heading records are part of that charge (see
+  design.md, Implementation notes 6 and 11).
+- `internal/chunk`: a section's heading path is built once and shared by its
+  chunks, and the chunker keeps no table of characters or lines. The output
+  is unchanged.
+- `internal/extract`: the Markdown parser bounds its code block records, and
+  PDF extraction bounds its page list and the text it returns (see design.md,
+  Implementation notes 10).
+- `index.ReadFile` reads a file into one buffer of its size. What it returns
+  is unchanged.
 - Tests for the same index, progress in file order, the bounds, and
   cancellation. A benchmark on a PDF-heavy folder records the speedup.
 - No change to the configuration file, the index schema, the embedding loop,

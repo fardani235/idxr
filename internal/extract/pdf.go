@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"idxr/internal/safetext"
 )
@@ -26,6 +27,14 @@ const (
 	DefaultPDFTimeout   = 2 * time.Minute
 	DefaultPDFMaxOutput = 64 << 20
 )
+
+// MaxPDFPages bounds the pages of one document. The page list costs a string
+// header per page whatever the page holds, so output of nothing but page
+// breaks, at the output limit, would be a list of a gigabyte.
+const MaxPDFPages = 100_000
+
+// ErrTooManyPages is returned by Pages for a document above MaxPDFPages.
+var ErrTooManyPages = fmt.Errorf("more than %d pages", MaxPDFPages)
 
 // PDFExtractor runs pdftotext. The zero value looks the program up on PATH at
 // each call.
@@ -53,6 +62,15 @@ func (e PDFExtractor) Pages(ctx context.Context, data []byte) ([]string, error) 
 	out, err := e.run(ctx, data, 0)
 	if err != nil {
 		return nil, err
+	}
+	// Counted before the list is built, so a refused document costs nothing.
+	// Text after the last page break is a page too.
+	n := strings.Count(out, "\f")
+	if !strings.HasSuffix(out, "\f") {
+		n++
+	}
+	if n > MaxPDFPages {
+		return nil, ErrTooManyPages
 	}
 	pages := strings.Split(out, "\f")
 	// pdftotext ends every page, including the last, with a form feed.
@@ -146,8 +164,67 @@ func (e PDFExtractor) run(ctx context.Context, data []byte, page int) (string, e
 		}
 		return "", fmt.Errorf("%s failed: %s", PdftotextName, msg)
 	}
-	text := strings.ToValidUTF8(string(out), "�")
-	return strings.ReplaceAll(text, "\x00", ""), nil
+	text, ok := cleanText(out, maxOut)
+	if !ok {
+		return "", fmt.Errorf("%s produced more than %d MiB of text", PdftotextName, maxOut>>20)
+	}
+	return text, nil
+}
+
+// cleanText turns the output into text: each run of invalid UTF-8 becomes
+// one replacement character, and NUL characters are dropped. The second
+// result is false when the text would be longer than max; replacing invalid
+// bytes can make it up to twice the output.
+//
+// The text is one allocation of exactly its length. The length is counted
+// first, so text that is refused costs nothing, and the text that is kept,
+// which lives until the file is written, holds no spare capacity.
+func cleanText(out []byte, max int64) (string, bool) {
+	if utf8.Valid(out) && bytes.IndexByte(out, 0) < 0 {
+		return string(out), int64(len(out)) <= max
+	}
+	const replacement = "\uFFFD"
+	// each calls keep for every part of the text, in order.
+	each := func(keep func(part []byte, replaced bool)) {
+		invalid := false
+		for i := 0; i < len(out); {
+			r, size := utf8.DecodeRune(out[i:])
+			switch {
+			case r == utf8.RuneError && size == 1:
+				if !invalid {
+					keep(nil, true)
+				}
+				invalid = true
+			case r == 0:
+				invalid = false
+			default:
+				keep(out[i:i+size], false)
+				invalid = false
+			}
+			i += size
+		}
+	}
+	var n int64
+	each(func(part []byte, replaced bool) {
+		if replaced {
+			n += int64(len(replacement))
+		} else {
+			n += int64(len(part))
+		}
+	})
+	if n > max {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(int(n))
+	each(func(part []byte, replaced bool) {
+		if replaced {
+			b.WriteString(replacement)
+		} else {
+			b.Write(part)
+		}
+	})
+	return b.String(), true
 }
 
 func firstLine(s string) string {

@@ -33,7 +33,11 @@ interrupted run SHALL leave the previous index usable.
 
 Indexing SHALL bound the memory held by files that are read but not yet
 written by a fixed budget, whatever the number and size of the files, and
-SHALL bound the number of concurrent PDF extractions.
+SHALL bound the number of concurrent PDF extractions. The budget SHALL cover
+what a file holds while it is read and chunked, not only its result: apart
+from a PDF extraction in progress, which the extraction bound covers, no
+memory a file holds SHALL grow with its size or its text beyond what the file
+is charged.
 
 #### Scenario: Many large PDFs stay within the bounds
 
@@ -45,3 +49,25 @@ SHALL bound the number of concurrent PDF extractions.
 
 - **WHEN** one file is larger than the byte budget
 - **THEN** it is read alone, not refused, and the run completes
+
+#### Scenario: Headings that would repeat into every passage
+
+- **WHEN** a Markdown file within the size and chunk limits holds many small
+  sections under long headings, so that their heading paths would hold more
+  than the per-file heading limit
+- **THEN** indexing refuses the file as too large while it is read, the reason
+  names the limit, and no chunk is built for it
+
+#### Scenario: One large section or one large page
+
+- **WHEN** a Markdown file at the size limit is a single section, or a PDF
+  yields a single page of text near the output limit
+- **THEN** what the file holds while it is chunked stays within what it is
+  charged, and its chunks are the same as before
+
+#### Scenario: More code blocks or pages than the limits
+
+- **WHEN** a Markdown file holds more fenced code blocks than the per-file
+  limit, or a PDF yields more pages than the per-document limit
+- **THEN** indexing refuses the file as too large, the reason names the limit,
+  and the run completes with the other files indexed

@@ -741,8 +741,12 @@ nothing is read or embedded again.
   `.pdf` are indexed. Hidden files and directories (names starting with a dot)
   are skipped, and symbolic links are not followed.
 - **Size.** A Markdown file above 16 MiB or a PDF above 256 MiB is reported and
-  skipped, and so is a file that would split into more than 50,000 passages.
+  skipped, and so is a file that would split into more than 50,000 passages,
+  a Markdown file with more than 50,000 fenced code blocks or whose heading
+  paths add up to more than 16 MiB, and a PDF of more than 100,000 pages.
   Markdown must be UTF-8.
+- **A file that grows by more than 1 MiB** while the folder is indexed is
+  reported as changed and read on the next run.
 - **Very deeply nested answers are shown as plain text.** An answer with more
   than six levels of nested quotes or lists is not passed to the Markdown
   renderer, whose cost explodes with nesting.

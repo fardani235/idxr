@@ -2,6 +2,7 @@ package extract
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -198,5 +199,106 @@ func TestParseMarkdownLimit(t *testing.T) {
 	}
 	if _, more := ParseMarkdownLimit("no headings at all\n", 0); more {
 		t.Fatal("a file with no heading stopped early")
+	}
+}
+
+// The parser's records are bounded by the limits: a file past the code block
+// limit is refused, and each section's blocks are a part of one list that an
+// append to one section cannot write into the next.
+func TestParseMarkdownLimits(t *testing.T) {
+	src := "# A\n```go\na\n```\n```py\nb\n```\n# B\n```rs\nc\n```\ntext\n```sh\nunclosed\n"
+	want := ParseMarkdown(src)
+	for max := -1; max <= 5; max++ {
+		got, moreHeadings, moreBlocks := ParseMarkdownLimits(src, -1, max)
+		over := max >= 0 && max < 4
+		if moreHeadings || moreBlocks != over {
+			t.Fatalf("max %d: more headings %v, more blocks %v", max, moreHeadings, moreBlocks)
+		}
+		if over && got != nil {
+			t.Fatalf("max %d: refused but returned sections", max)
+		}
+		if !over && !reflect.DeepEqual(got, want) {
+			t.Fatalf("max %d: sections differ from ParseMarkdown", max)
+		}
+	}
+	// The unclosed block at the end counts.
+	if _, _, more := ParseMarkdownLimits("```a\nx\n```\n```b\nunclosed", -1, 1); !more {
+		t.Fatal("the unclosed block was not counted")
+	}
+	// The heading limit is still reported as itself.
+	if _, moreHeadings, moreBlocks := ParseMarkdownLimits(src, 1, 0); !moreHeadings && !moreBlocks {
+		t.Fatal("no limit reported")
+	}
+	if len(want) != 2 || len(want[0].Blocks) != 2 || len(want[1].Blocks) != 2 {
+		t.Fatalf("sections %+v", want)
+	}
+	next := want[1].Blocks[0]
+	_ = append(want[0].Blocks, CodeBlock{Lang: "clobber"})
+	if want[1].Blocks[0] != next {
+		t.Fatal("an append to one section's blocks wrote into the next section's")
+	}
+	// A section without blocks has none, not an empty list.
+	if s := ParseMarkdown("# A\ntext\n"); s[0].Blocks != nil {
+		t.Fatalf("blocks %v", s[0].Blocks)
+	}
+}
+
+// The sections, their heading paths, and the blocks are allocated at their
+// final size: parsing a file of many sections allocates a small multiple of
+// what it returns, and nothing by the size of the text.
+func TestParseMarkdownAllocation(t *testing.T) {
+	const sections = 20_000
+	src := "# a\n## b\n" + strings.Repeat("### x\n```go\n```\n"+strings.Repeat("words ", 50)+"\n", sections)
+	var got []Section
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got = ParseMarkdown(src)
+	runtime.ReadMemStats(&after)
+	if len(got) != sections+2 {
+		t.Fatalf("%d sections", len(got))
+	}
+	total := after.TotalAlloc - before.TotalAlloc
+	t.Logf("%d bytes of text, %d sections, allocated %d bytes (%d per section)", len(src), len(got), total, total/sections)
+	// A section, its path of three titles, a heading, and a block, with the
+	// growth of the two lists that are not known in advance: under 600 bytes.
+	if total > 600*sections {
+		t.Fatalf("parsing %d sections allocated %d bytes", sections, total)
+	}
+}
+
+// A clipped heading path is a copy of what is kept. As a part of the joined
+// string it would keep the whole of it in memory, several times what it
+// shows.
+func TestClippedPathHoldsOnlyItself(t *testing.T) {
+	title := strings.Repeat("\U0001F600", MaxHeadingChars)
+	long := Section{HeadingPath: []string{title, title, title, title, title, "x"}}
+	short := Section{HeadingPath: []string{"Pricing", "Floor"}}
+	if got := short.Path(); got != "Pricing / Floor" {
+		t.Fatalf("path %q", got)
+	}
+	var path string
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	paths := make([]string, 2000)
+	for i := range paths {
+		paths[i] = long.Path()
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	path = paths[0]
+	if n := len([]rune(path)); n != MaxHeadingPathChars || len(path) > 4*MaxHeadingPathChars {
+		t.Fatalf("%d characters in %d bytes", n, len(path))
+	}
+	held := (int64(after.HeapAlloc) - int64(before.HeapAlloc)) / int64(len(paths))
+	t.Logf("a path of %d bytes holds %d", len(path), held)
+	// The path, rounded up by the allocator, and its place in the list.
+	if held > int64(len(path)+len(path)/8+16+16) {
+		t.Fatalf("a path of %d bytes holds %d bytes", len(path), held)
+	}
+	runtime.KeepAlive(paths)
+	if ParseMarkdown("") != nil {
+		t.Fatal("no text gives a list, not nil")
 	}
 }

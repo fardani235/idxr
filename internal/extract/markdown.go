@@ -53,8 +53,16 @@ type Section struct {
 }
 
 // Path joins the heading path the way it is stored and shown.
+//
+// The result holds no more than it shows: a clipped path is a copy, not a
+// part of the longer joined string, which would stay in memory behind it.
 func (s Section) Path() string {
-	return clip(strings.Join(s.HeadingPath, " / "), MaxHeadingPathChars)
+	joined := strings.Join(s.HeadingPath, " / ")
+	path := clip(joined, MaxHeadingPathChars)
+	if len(path) < len(joined) {
+		path = strings.Clone(path)
+	}
+	return path
 }
 
 type heading struct {
@@ -78,6 +86,21 @@ func ParseMarkdown(src string) []Section {
 // line, so more headings than a chunk limit means more chunks than that limit
 // too. A negative maxHeadings means no limit.
 func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more bool) {
+	sections, more, _ = ParseMarkdownLimits(src, maxHeadings, -1)
+	return sections, more
+}
+
+// ParseMarkdownLimits is ParseMarkdownLimit with a second bound, on the
+// number of fenced code blocks. The parser keeps one record per block, and a
+// file of nothing but minimal blocks would hold several times its size in
+// records. It stops at the first block past maxBlocks and reports that with
+// moreBlocks set; the sections are then incomplete and must not be indexed. A
+// negative bound means no limit.
+//
+// What the parser holds is bounded by the two limits and not by the size of
+// src: the sections are allocated once, at their final number, and each
+// section's blocks are a part of one shared list, not a copy.
+func ParseMarkdownLimits(src string, maxHeadings, maxBlocks int) (sections []Section, moreHeadings, moreBlocks bool) {
 	var (
 		heads      []heading
 		blocks     []CodeBlock
@@ -112,6 +135,9 @@ func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more b
 		if inFence {
 			if indent <= 3 && isFenceClose(rest, fenceChar, fenceLen) {
 				blocks = append(blocks, CodeBlock{Lang: blockLang, Start: blockStart, End: next})
+				if maxBlocks >= 0 && len(blocks) > maxBlocks {
+					return nil, false, true
+				}
 				inFence = false
 			}
 			prevStart = -1
@@ -130,7 +156,7 @@ func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more b
 			if level, title, ok := atxHeading(rest); ok {
 				heads = append(heads, heading{offset: pos, level: level, title: title})
 				if overLimit(heads, maxHeadings) {
-					return nil, true
+					return nil, true, false
 				}
 				prevStart = -1
 				pos = next
@@ -140,7 +166,7 @@ func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more b
 				if level, ok := setextUnderline(rest); ok {
 					heads = append(heads, heading{offset: prevStart, level: level, title: clip(strings.TrimSpace(prevText), MaxHeadingChars)})
 					if overLimit(heads, maxHeadings) {
-						return nil, true
+						return nil, true, false
 					}
 					prevStart = -1
 					pos = next
@@ -158,7 +184,11 @@ func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more b
 	}
 	if inFence {
 		blocks = append(blocks, CodeBlock{Lang: blockLang, Start: blockStart, End: len(src)})
+		if maxBlocks >= 0 && len(blocks) > maxBlocks {
+			return nil, false, true
+		}
 	}
+	sections = make([]Section, 0, len(heads)+1)
 
 	var stack []heading
 	// Sections and blocks are both in file order, and a block never spans a
@@ -175,19 +205,23 @@ func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more b
 			}
 			stack = append(stack, *h)
 			s.Level = h.level
-			for _, e := range stack {
-				s.HeadingPath = append(s.HeadingPath, e.title)
+			s.HeadingPath = make([]string, len(stack))
+			for i, e := range stack {
+				s.HeadingPath[i] = e.title
 			}
 		}
+		firstBlock := nextBlock
 		for nextBlock < len(blocks) && blocks[nextBlock].Start < end {
-			s.Blocks = append(s.Blocks, blocks[nextBlock])
 			nextBlock++
+		}
+		if nextBlock > firstBlock {
+			s.Blocks = blocks[firstBlock:nextBlock:nextBlock]
 		}
 		sections = append(sections, s)
 	}
 	if len(heads) == 0 {
 		add(0, len(src), nil)
-		return sections, false
+		return noSections(sections), false, false
 	}
 	add(0, heads[0].offset, nil)
 	for i := range heads {
@@ -197,7 +231,15 @@ func ParseMarkdownLimit(src string, maxHeadings int) (sections []Section, more b
 		}
 		add(heads[i].offset, end, &heads[i])
 	}
-	return sections, false
+	return sections, false, false
+}
+
+// noSections is the result for a source without text, as it always was.
+func noSections(sections []Section) []Section {
+	if len(sections) == 0 {
+		return nil
+	}
+	return sections
 }
 
 func overLimit(heads []heading, max int) bool {
