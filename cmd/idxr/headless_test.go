@@ -22,6 +22,7 @@ import (
 	"idxr/internal/extract"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
+	"idxr/internal/mail"
 	idxsession "idxr/internal/session"
 )
 
@@ -41,6 +42,10 @@ type desk struct {
 	secrets *llm.MemorySecrets
 	// probes replace what doctor looks at on the machine.
 	probes doctor.Probes
+	// mailSource and readPassword replace the Gmail connection and the
+	// password prompt of the mail command.
+	mailSource   func(address, password string) mail.Source
+	readPassword func() (string, error)
 }
 
 const (
@@ -139,6 +144,9 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		cacheBase:       d.cache,
 		secretsFor:      func(string) llm.SecretStore { return d.secrets },
 		probes:          d.probes,
+		dataBase:        filepath.Join(d.base, "data"),
+		mailSource:      d.mailSource,
+		readPassword:    d.readPassword,
 	}
 	if e.stdin == nil {
 		e.stdin = strings.NewReader("")

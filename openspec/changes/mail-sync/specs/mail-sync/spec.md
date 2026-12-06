@@ -174,16 +174,23 @@ parsed SHALL be reported, recorded as failed, and tried again on the next run.
 ### Requirement: A date bound and a later backfill
 
 `--since DATE` SHALL limit the messages fetched to those the server received
-on or after DATE, and SHALL record the bound. DATE SHALL be `YYYY-MM-DD`. A
-later run SHALL keep the bound until `--all` clears it. `--all` SHALL fetch
-every message that is not recorded, including older mail. The summary SHALL
-state the bound.
+on or after DATE, except new mail above the highest recorded UID, and SHALL
+record the bound. DATE SHALL be `YYYY-MM-DD`. A later run SHALL keep the bound
+until `--all` clears it. `--all` SHALL fetch every message that is not
+recorded, including older mail. The summary SHALL state the bound.
 
 #### Scenario: A date bound is used
 
 - **WHEN** `--since` names a date
 - **THEN** only messages the server received on or after that date are
-  written, and the summary says so
+  written, except new mail above the highest recorded UID, and the summary
+  says so
+
+#### Scenario: New mail before the bound
+
+- **WHEN** a message above the highest recorded UID has a server date before
+  the bound
+- **THEN** it is fetched anyway
 
 #### Scenario: The bound is lifted later
 

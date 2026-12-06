@@ -50,6 +50,8 @@ type Config struct {
 	Local      Local      `json:"local"`
 	Remote     Remote     `json:"remote"`
 	Credential Credential `json:"credential"`
+	// Mail is the mail account idxr mail syncs into a folder of its own.
+	Mail Mail `json:"mail"`
 	// Chunking overrides the chunk settings. It is absent by default and is
 	// only set by editing the file.
 	Chunking *Chunking `json:"chunking,omitempty"`
@@ -161,6 +163,9 @@ func (c *Config) Normalize() error {
 	}
 	if c.Credential.Env == "" {
 		c.Credential.Env = d.Credential.Env
+	}
+	if err := c.Mail.normalize(); err != nil {
+		return err
 	}
 	if c.Credential.KeyringService != llm.KeyringService {
 		return fmt.Errorf("credential.keyring_service must be %q", llm.KeyringService)

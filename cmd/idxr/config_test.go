@@ -196,6 +196,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		"local          http://localhost:11434",
 		"remote         https://api.openai.com/v1",
 		"credential     keyring idxr, account api-key, env IDXR_API_KEY",
+		"mail           address (none), folder default",
 		"ok", "",
 	}, "\n")
 	if r.stdout != want || r.stderr != "" {
@@ -826,7 +827,7 @@ func TestConfigOutputIsSafeForATerminal(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n") {
 				label, _, _ := strings.Cut(line, " ")
 				switch label {
-				case "", "configuration", "folder", "chat", "search", "local", "remote", "credential", "overrides",
+				case "", "configuration", "folder", "chat", "search", "local", "remote", "credential", "mail", "overrides",
 					"ok", "written", "not":
 				default:
 					t.Errorf("%v %q: a line of standard output is not idxr's own: %q", environ, args, line)

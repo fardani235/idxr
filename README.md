@@ -32,6 +32,9 @@ server, no daemon, no database service, and no upload.
   is missing, and the command that fixes it.
 - Shows, checks, and writes its configuration with `idxr config`, from flags
   and environment variables, for a machine with no terminal.
+- Brings a Gmail mailbox into a folder of Markdown and PDF files with
+  `idxr mail`, read-only and incrementally, so mail can be indexed and cited
+  like notes.
 - Writes its index outside the indexed folder and never modifies your notes.
 
 ## Requirements
@@ -290,6 +293,135 @@ message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
 index.
 
+## Mail
+
+`idxr mail` brings a personal Gmail mailbox into a folder of Markdown and PDF
+files, which idxr then indexes and cites like any other folder. It reads the
+mailbox and never changes it: nothing is marked read, moved, labelled, or
+deleted, and no message is sent to a model or anywhere else.
+
+### Setting up
+
+Gmail needs an app password, not your account password. Turn on 2-Step
+Verification for the account, then create an app password at
+<https://myaccount.google.com/apppasswords>. A Google Workspace administrator
+can block app passwords; such an account cannot be synced this way.
+
+```sh
+./idxr mail setup --mail-address you@gmail.com
+```
+
+In a terminal, setup asks for the app password without showing it. Without a
+terminal it reads `IDXR_MAIL_PASSWORD`. Setup connects to Gmail first and
+writes nothing when the password is refused. Once it is accepted, the password
+goes to the operating system keyring (service `idxr`, account
+`mail:you@gmail.com`), and the address and the mail folder go to the
+configuration file. The password is never written to the configuration file,
+and there is no flag for it, because a flag shows in the process list and the
+shell history. On a machine without a keyring, setup stores nothing, and
+`IDXR_MAIL_PASSWORD` must be set for every sync.
+
+The mail folder is `idxr/mail/<address>` under the user data directory:
+`$XDG_DATA_HOME` or `~/.local/share` on Linux, `~/Library/Application Support`
+on macOS, and `%AppData%` on Windows. Name another with `--mail-folder`. The
+home directory, a file system root, and a folder that is the indexed notes
+folder, is inside it, or holds it are refused,
+and so is one inside idxr's cache or configuration directory or holding
+either. The default is accepted even where the operating system puts it under
+the configuration directory, as on macOS and Windows. A folder that does not
+exist yet is created by the first sync.
+
+### Syncing
+
+```sh
+./idxr mail sync
+```
+
+The sync reads the mailbox Gmail marks as All Mail, whatever it is called in
+the account's language, and so never reads Spam or Trash. Each message becomes
+one directory:
+
+```
+<mail folder>/2025/03/2025-03-04-1234-1a2b3c4d/
+    message.md
+    attachment-1-contract.pdf
+```
+
+`message.md` has the subject as its title, the sender, recipients, date, and
+Message-ID, and the text of the message, with the quoted earlier message at
+the end of a reply trimmed. A message with only an HTML body is converted to
+text. Only the text and the PDF attachments are downloaded; every other
+attachment is counted and left on the server, and so is a PDF larger than
+64 MiB. A text longer than 2 MiB is cut, with a note.
+
+Each run fetches only the messages it has not written, newest first, and
+removes the files of messages that are no longer in All Mail. An interrupted
+sync resumes where it stopped. A message that cannot be read is reported and
+tried again on the next run. If Gmail renumbers the mailbox, the folder is
+cleared and fetched again.
+
+| Flag | Meaning |
+| --- | --- |
+| `--since YYYY-MM-DD` | fetch only mail Gmail received on or after that date; the bound is kept for later runs |
+| `--all` | clear the bound, and fetch the older mail it left out |
+| `--dry-run` | connect and report what would be fetched and removed; write nothing |
+| `--yes` | do not ask before a sync of more than 20,000 messages |
+| `--quiet` | no progress on standard error |
+| `--json` | one document on standard output |
+
+A first sync of a large mailbox can take hours. One that would fetch more
+than 20,000 messages asks first in a terminal; without a terminal it needs
+`--yes` and otherwise exits 2. Answering no fetches nothing and exits 0.
+
+The summary goes to standard output, and progress and problems to standard
+error:
+
+```text
+Synced you@gmail.com into /home/you/.local/share/idxr/mail/you@gmail.com (no date bound): 120 fetched, 3 removed, 0 failed, 14 attachments not downloaded.
+```
+
+With `--json` the document has `version`, `command` (`mail`), `action`
+(`sync`), `ok`, `address`, `folder`, `fetched`, `skipped` (attachments not
+downloaded), `removed`, `failed`, `bound`, `dry_run`, `problems`, and `error`.
+
+Then index the mail folder, or open the chat on it:
+
+```sh
+./idxr index --folder ~/.local/share/idxr/mail/you@gmail.com
+```
+
+**The mail folder is generated.** A file edited there is replaced by the next
+sync, and deleting the folder and syncing again rebuilds it. The sync keeps
+its record in hidden files in the folder (`.idxr-mail.db` and
+`.idxr-mail.lock`), which the index skips. A file you add that is not where
+the sync writes messages is left alone. The first sync refuses a folder that
+already holds files it did not write, so point `--mail-folder` at a new or
+empty folder.
+
+### Status
+
+```sh
+./idxr mail status
+```
+
+shows the address, the folder, the time of the last successful sync, the
+error of a later run that failed, and the number of messages written. It does
+not connect. With `--json` the document has `version`, `command`, `action`
+(`status`), `ok`, `address`, `folder`, `last_sync`, `last_error`, `messages`,
+`problems`, and `error`.
+
+`idxr mail setup --json` writes a document with `version`, `command`,
+`action` (`setup`), `ok`, `address`, `folder`, `problems`, and `error`.
+
+### Exit status of mail
+
+| Status | Meaning |
+|---|---|
+| 0 | the sync finished, nothing was new, or the large-sync question was answered no; status was shown |
+| 1 | not set up, or an authentication, network, disk, or state failure |
+| 2 | a usage error, or a sync of more than 20,000 messages without a terminal and without `--yes` |
+| 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
+
 ## Configuration
 
 The setup screen is the guided way to configure idxr. `config` is the way
@@ -307,6 +439,7 @@ search         keyword
 local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
+mail           address (none), folder default
 ok
 ```
 
@@ -321,18 +454,20 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":""},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":""},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
 and `ask`; the version of the configuration is `config.version`. `problems`
 holds one sentence per problem, and `config` is `null` when the file cannot
 be read. The `credential` names say where the API key is looked for. The key
-itself is never a setting and is never printed.
+itself is never a setting and is never printed. `mail` is the account
+`idxr mail` syncs and its folder; see [Mail](#mail). The mail app password is
+not a setting either.
 
 ### Where the settings come from
 
-The commands (`index`, `ask`, `doctor`, and `config`) build their settings
+The commands (`index`, `ask`, `doctor`, `config`, and `mail`) build their settings
 from the defaults, then the configuration file, then the environment, then
 their flags. A variable that is empty is not set.
 
@@ -349,6 +484,8 @@ their flags. A variable that is empty is not set.
 | `IDXR_EMBED_BACKEND` | `--embed-backend` | `search.embedding_backend` | `local`, `remote` |
 | `IDXR_EMBED_MODEL` | `--embed-model` | `search.embedding_model` | a model of the local service |
 | `IDXR_REMOTE_EMBED_MODEL` | `--remote-embed-model` | `search.remote_embedding_model` | a model of the API endpoint |
+| `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
+| `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
 
 `index`, `ask`, and `doctor` take only `--folder`, which overrides
 `IDXR_FOLDER` for that run. A value idxr does not understand stops the
@@ -647,6 +784,11 @@ rule: neither is a confirmation. `idxr doctor`
 follows the same rule: it asks a remote endpoint for its model list only
 under a confirmed configuration, and never sends text from the folder.
 
+`idxr mail` connects only to `imap.gmail.com`, over TLS with a verified
+certificate, sends it only the address and the app password, and sends no
+message anywhere. Mail is indexed like notes, so it leaves the machine only
+under the same confirmed configuration as notes would.
+
 When the index has to be rebuilt, the text is sent again. The run reports
 that, with the address, and a rebuild for a new index layout is not started
 until you have confirmed again. See [The index over time](#the-index-over-time).
@@ -686,9 +828,11 @@ indexed; `c` shows the current file text and `r` re-indexes.
 | Configuration | `config.json` in `idxr/` under the user configuration directory (`~/.config/idxr/` on Linux), mode `0600`, with a `version` |
 | Index | one directory per indexed folder in `idxr/` under the user cache directory (`~/.cache/idxr/` on Linux), mode `0700` |
 | API key | the operating system keyring |
+| Mail app password | the operating system keyring, account `mail:<address>` |
+| Mail | the mail folder, `idxr/mail/<address>` under the user data directory by default, mode `0700`, files `0600` |
 
 Nothing is written anywhere else. The index holds a copy of the text of your
-notes, which is why it is private to your user. To start over, delete the cache
+notes, the mail folder a copy of your mail, which is why it is private to your user. To start over, delete the cache
 directory and the configuration file. A folder that contains idxr's own cache
 or configuration directory (your whole home directory, for example) is refused,
 because idxr never writes inside the folder it indexes.
@@ -961,6 +1105,25 @@ nothing is read or embedded again.
   never asked for a window.
 - An endpoint that quotes the API key back in an error message does not get
   it onto the screen or into a log: the key is removed from backend errors.
+- `idxr mail` treats Gmail's answers and every message as untrusted. It
+  opens All Mail read-only and fetches with `BODY.PEEK`, and it never sends a
+  command that stores flags, copies, moves, or expunges. Header and body text
+  is cleaned of control characters before it is written, and a line of a
+  message cannot add a heading or a code fence to the file. File names are
+  built from the date, the UID, and a hash; an attachment's own name is
+  reduced to letters, digits, dot, dash, and underscore. Every file operation
+  is confined to the mail folder, symbolic links included, and a removal is
+  refused for any path the sync does not generate, and a first sync refuses a
+  folder that already holds files it did not write. Header, text,
+  attachment, structure, and mailbox sizes are capped; the server's answers
+  are measured before they are parsed, so a deeply nested or oversized answer
+  stops the run instead of the process; every network read and every command
+  has a time limit; and a search answer that does not agree with the
+  mailbox's message count stops the run before any file is removed. The
+  sync state is opened as untrusted, and a state holding anything the sync
+  did not create is rebuilt. The app password is never printed, logged, or written to a file
+  other than the keyring, and is removed from any server error before it is
+  shown.
 - `idxr doctor` is read-only and holds to the rules above: it opens the index
   without writing it, never sends the API key to an endpoint that was not
   confirmed in the setup screen, and prints what it quotes with control
@@ -983,13 +1146,20 @@ gate (formatting, vet, the full suite, and strict specification validation).
 `make fuzz` runs one fuzz target, and `make release` builds the stripped
 binary. Run `make help` for the full list.
 
-Two groups of tests are opt-in because of what they need:
+Three groups of tests are opt-in because of what they need:
 
 ```sh
 IDXR_LIVE_OLLAMA=1 go test ./internal/llm ./internal/search
 ```
 
-talks to a running Ollama service, and
+talks to a running Ollama service,
+
+```sh
+IDXR_LIVE_IMAP=1 IDXR_MAIL_ADDRESS=you@gmail.com IDXR_MAIL_PASSWORD='app password' go test ./internal/mail -run Live
+```
+
+reads a real Gmail account read-only and syncs its newest messages into a
+temporary folder, and
 
 ```sh
 IDXR_E2E=1 go test ./cmd/idxr
@@ -1012,4 +1182,5 @@ To check rendering at the current terminal width without starting the chat:
 The behavior is specified in `openspec/specs/`; the change that introduced it,
 with its design and tasks, is in `openspec/changes/archive/2026-12-02-local-notes-chat/`.
 The non-interactive commands are specified in
-`openspec/changes/archive/2026-12-03-headless-commands/`.
+`openspec/changes/archive/2026-12-03-headless-commands/`, and the mail sync in
+`openspec/changes/mail-sync/`.

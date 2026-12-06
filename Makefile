@@ -4,6 +4,8 @@
 # the result is a static binary. Three targets need something extra:
 #   e2e    needs tmux and pdftotext
 #   live   needs a running Ollama with the chat and embedding models
+#   live-mail needs a Gmail address and app password in IDXR_MAIL_ADDRESS
+#          and IDXR_MAIL_PASSWORD; it reads the account and changes nothing
 #   spec-* need the openspec command
 #
 #   make                 show the targets
@@ -25,7 +27,7 @@ FUZZ     ?= FuzzMarkdownLocators
 FUZZTIME ?= 30s
 
 .DEFAULT_GOAL := help
-.PHONY: help build release install test test-short test-race e2e live fuzz \
+.PHONY: help build release install test test-short test-race e2e live live-mail fuzz \
 	fmt fmt-check vet spec-validate check version clean
 
 help: ## Show this help
@@ -55,6 +57,9 @@ e2e: ## Run the terminal tests (needs tmux and pdftotext)
 
 live: ## Run the tests that talk to a running Ollama
 	IDXR_LIVE_OLLAMA=1 $(GO) test ./internal/llm ./internal/search
+
+live-mail: ## Sync a real Gmail account read-only (needs IDXR_MAIL_ADDRESS and IDXR_MAIL_PASSWORD)
+	IDXR_LIVE_IMAP=1 $(GO) test ./internal/mail -run Live -v
 
 fuzz: ## Fuzz one target: make fuzz PKG=./internal/search FUZZ=FuzzBuildMatchIsAlwaysValid
 	$(GO) test $(PKG) -run '^$$' -fuzz $(FUZZ) -fuzztime $(FUZZTIME)

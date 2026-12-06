@@ -66,8 +66,10 @@ version, no new source kind, no change to citations or the source view.
   `since` is the active `--since` bound, empty when none. `last_sync` is the
   last successful run and `last_error` the last failure, so status can show
   both.
-- `messages(uid, path, hash, fetched_at)`: the UIDs that were written, with the
-  file to remove when the message is gone. The UID set is the fetch source.
+- `messages(uid, path, hash, size, mtime_ns, fetched_at)`: the UIDs that were
+  written, with the file to remove when the message is gone. The size and
+  modification time of `message.md` let a later run tell that the file was
+  edited or removed. The UID set is the fetch source.
 - `failed(uid, reason, at)`: messages that could not be parsed. They are not
   written, so they remain in the missing set and are tried again.
 
@@ -163,9 +165,15 @@ This is why `--all` exists: without it, a date bound would be a permanent cut.
 
 A message is rendered into a temporary directory beside its final path, then
 renamed into place. The state row is written after the rename, in the same
-transaction that commits the batch. A crash leaves either the old state and a
+transaction that commits the batch, and records the size and modification
+time of the new `message.md`. A crash leaves either the old state and a
 temporary directory (cleaned on the next run) or the new files and the new
 state, never a half-written `message.md` that the indexer could read.
+
+Every run stats each recorded `message.md`. A file that is missing, or whose
+size or modification time differs from the record, is fetched and written
+again. An edit or a deletion in the generated folder is repaired, which is
+what the README and the command help promise.
 
 `<mail.folder>/.idxr-mail.lock` is held for the duration of a sync, using the
 `flock` pattern in `internal/index/lock_flock.go` and its non-Unix fallback; a
@@ -268,6 +276,120 @@ read, and 0 after a successful read, including before the first sync.
 It connects, discovers All Mail, reads the UID set, and reports how many
 messages would be fetched and removed. It creates no folder, writes no state,
 fetches no body, and does not ask the large-sync question.
+
+## Implementation Decisions
+
+Choices the specification left open, made during implementation:
+
+- **Dependency versions.** `github.com/emersion/go-imap/v2 v2.0.0-beta.9`
+  (the newest; the module has no stable v2 release) and
+  `github.com/emersion/go-message v0.18.2`. Both build under Go 1.26 with
+  `CGO_ENABLED=0`. `golang.org/x/text` stays indirect: only `go-message/charset`
+  imports it.
+- **The server is fixed.** The adapter dials `imap.gmail.com:993` and the
+  host is not a setting, so an edited configuration cannot send the app
+  password elsewhere. Tests inject a `Source`, or point the adapter at a local
+  server through its internal options.
+- **UID sets are expanded by the sync, not the library.** `SearchData.AllUIDs`
+  panics on an open-ended range and allocates any range a server names; the
+  adapter refuses an open range and more than 10,000,000 UIDs before it
+  allocates.
+- **Every read has a deadline** of two minutes, and dialing and the TLS
+  handshake of 30 seconds; a cancelled run closes the connection. Each
+  command also has an overall deadline (open 2 minutes, a search or a batch
+  of structures 10 minutes, a part 30 minutes), so a server that answers
+  slowly on purpose cannot hold a run.
+- **The connection is measured before the library parses it.** The go-imap
+  client parses a BODYSTRUCTURE by recursion without a depth limit and
+  buffers strings without a size limit. A guard under the client follows the
+  response syntax far enough to refuse a response nested more than 256
+  parentheses deep, larger than 128 MiB (literals included), or holding more
+  than 4,064 parenthesized lists. The list limit matters because a structure
+  can be wide without being deep: a flat multipart with a million leaves
+  fits under the byte limit and would be parsed into a much larger tree. The
+  guard accepts a literal only in an untagged FETCH, LIST, LSUB, or STATUS
+  response and refuses one anywhere else, so it can never skip bytes the
+  library parses as structure. go-imap is not forked: an unsolicited FETCH
+  can reach its parser whatever the client asks for, so the guard is needed
+  in any case.
+- **The parsed structure has its own part limit.** After the guard, the walk
+  refuses a structure with more than 4,000 leaves, so the `Part` slice cannot
+  grow without bound even if the connection guard is bypassed. The first
+  1,000 leaves are rendered; the rest are counted as skipped attachments.
+- **A parse error is isolated to its message.** The IMAP library does not
+  export its decoder error type, so a response parse error is recognized by
+  its text and returned as a response error, not a network failure. The sync
+  opens a new connection and splits the batch until the message that caused
+  the error is alone; that message is recorded as failed and tried again, and
+  the rest of the batch is written. A network or protocol failure still stops
+  the run.
+- **A search answer must be trustworthy before files are removed.** A
+  `UID SEARCH ALL` answer in sequence numbers, or one that finds nothing, or
+  less than nine in ten of the messages the mailbox reports, stops the run:
+  otherwise a faulty answer would remove the local copy of every message.
+- **A first sync needs a folder of its own.** An existing folder without
+  sync state that holds anything but the sync's hidden files and year
+  directories is refused, and so are a file system root, the home directory,
+  and a folder that holds it, because a reset removes the directories the
+  sync generates.
+- **The state database is not trusted.** It is opened with
+  `trusted_schema` off, and a schema holding any object the sync did not
+  create, such as a trigger or a view, is treated as damage and rebuilt.
+- **Memory per message is bounded.** The PDFs of one message are held up
+  to 128 MiB in all; the rest are skipped as oversized. An HTML body is
+  converted from its first 4 MiB, and a body that is cut is not searched for
+  a quoted reply.
+- **An attachment that cannot be fetched fails the message.** It is tried
+  again on the next run, so a passing server error does not lose a PDF; a
+  part that is not a PDF when it arrives is skipped and reported.
+- **What is skipped.** `skipped` in the summary and the document counts
+  attachments that were not downloaded: those that are not PDFs and PDFs over
+  the cap. A PDF is a part typed `application/pdf` or `application/x-pdf`, or
+  a generic binary part named `*.pdf`; its bytes must start with `%PDF-`
+  within the first KiB or it is not written. A forwarded `message/rfc822`
+  part is one skipped attachment and is not opened. At most 1,000 parts of
+  one message are read.
+- **The `--since` exemption applies once something is written.** The rule
+  "every missing UID above the highest written UID" has no highest UID on a
+  first run, so there the bound alone decides; otherwise a first run with a
+  bound would fetch everything.
+- **Resets clear only generated directories.** A `UIDVALIDITY` change, a
+  damaged state, or an address change removes only directories that match
+  `YYYY/MM/YYYY-MM-DD-<uid>-<hash8>` and the hidden temporary directories, so
+  a file the user put in the folder survives. A recorded path that does not
+  match that pattern is never removed; it is reported.
+- **The state records the address.** A folder reused for another address is
+  reset, as for a changed `UIDVALIDITY`, because two accounts can share a
+  `UIDVALIDITY`.
+- **A declined question writes no message and no bound.** The empty state
+  database and the folder may already exist, because the sync takes the lock
+  and reads the state before it can count.
+- **The lock does not wait.** A second sync of the same folder exits 1 at
+  once instead of waiting for the first.
+- **Addresses are narrower than RFC 5322.** `mail.address` accepts a local
+  part of letters, digits, and `._%+-`, and a dotted domain, because the
+  lower-cased address is a folder name and a keyring account name.
+- **Setup flags.** `mail setup` takes `--mail-address` and `--mail-folder`,
+  the names `config set` uses. With a terminal and no address, it asks for
+  one. With a keyring and a terminal it asks for the password even when
+  `IDXR_MAIL_PASSWORD` is set; without a keyring it uses the variable.
+- **Sync from the environment.** `mail sync` runs when the address comes
+  from `IDXR_MAIL_ADDRESS` and no configuration file exists, so a container
+  can sync with variables only.
+- **Body text is made inert.** Header and body text are cleaned of control
+  and bidirectional characters, body lines that would open a heading, a
+  setext underline, or a code fence are escaped, and header values are
+  escaped as inline Markdown. HTML link targets are kept only for `http`,
+  `https`, and `mailto`.
+- **Overlap rules also hold for the default folder**, except the exemption
+  for the configuration directory: the default may not be inside the notes or
+  the cache.
+- **First run in the terminal.** A configuration file without an indexed
+  folder, as `mail setup` writes on a fresh machine, opens the setup screen as
+  a first run.
+- **Files are private.** The folder and message directories are created with
+  mode 0700, files with 0600, and every file is synced before the rename that
+  publishes its directory.
 
 ## Risks / Trade-offs
 

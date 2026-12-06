@@ -20,6 +20,7 @@ import (
 	"idxr/internal/doctor"
 	"idxr/internal/extract"
 	"idxr/internal/llm"
+	"idxr/internal/mail"
 	"idxr/internal/safetext"
 	idxsession "idxr/internal/session"
 )
@@ -62,16 +63,25 @@ type cmdEnv struct {
 	// probes replace what the doctor command looks at outside the process;
 	// the zero value is the real machine.
 	probes doctor.Probes
+
+	// dataBase is the user data directory the default mail folder is under;
+	// empty means the real one.
+	dataBase string
+	// mailSource replaces the Gmail connection; nil means the real one.
+	mailSource func(address, password string) mail.Source
+	// readPassword reads the app password with echo off; nil means the
+	// terminal on standard input.
+	readPassword func() (string, error)
 }
 
 // dispatch reports which non-interactive command the arguments name. A
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
-// like a command is given as ./index, ./ask, ./doctor, or ./config.
+// like a command is given as ./index, ./ask, ./doctor, ./config, or ./mail.
 func dispatch(args []string) (command string, rest []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "index", "ask", "doctor", "config":
+		case "index", "ask", "doctor", "config", "mail":
 			return args[0], args[1:]
 		}
 	}
@@ -87,6 +97,8 @@ func runCommand(e *cmdEnv, command string, args []string) int {
 		return runDoctor(e, args)
 	case "config":
 		return runConfig(e, args)
+	case "mail":
+		return runMail(e, args)
 	}
 	return runAsk(e, args)
 }

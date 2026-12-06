@@ -112,3 +112,10 @@ func resolveExisting(p string) string {
 		cur = parent
 	}
 }
+
+// ResolveExisting is p with symbolic links resolved in its longest existing
+// prefix, so a path that does not exist yet is compared by where it would be
+// created.
+func ResolveExisting(p string) string {
+	return resolveExisting(p)
+}

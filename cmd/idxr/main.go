@@ -2,7 +2,8 @@
 // answers questions about it, with numbered citations back to the note lines
 // or PDF pages: in a terminal chat, or without a terminal through the index
 // and ask commands. The doctor command reports what the machine is missing,
-// and the config command shows, checks, and writes the configuration.
+// the config command shows, checks, and writes the configuration, and the
+// mail command brings a Gmail mailbox into a folder of files to index.
 package main
 
 import (
@@ -43,18 +44,19 @@ Usage:
   idxr doctor [flags]          check this machine and print a report
   idxr config [flags]          show and check the settings
   idxr config set [flags]      write the configuration file
+  idxr mail setup|sync|status  bring a Gmail mailbox into a folder of files
 
 With no configuration, idxr opens a setup screen and indexes nothing until
 you confirm. A folder given here is offered in that screen.
 
-index, ask, doctor, and config run without a terminal and are commands only
-as the first argument; a folder with one of those names is given as ./index,
-./ask, ./doctor, or ./config. index and ask need a saved configuration: the
+index, ask, doctor, config, and mail run without a terminal and are commands
+only as the first argument; a folder with one of those names is given as
+./index, ./ask, ./doctor, ./config, or ./mail. index and ask need a saved configuration: the
 one the setup screen saves, or one written with idxr config set. doctor and
 config run without one, and only config set changes anything. The commands
 also read settings from IDXR_ variables; the terminal chat does not. See
-idxr index --help, idxr ask --help, idxr doctor --help, and idxr config
---help.
+idxr index --help, idxr ask --help, idxr doctor --help, idxr config
+--help, and idxr mail --help.
 
 Flags:
 `)

@@ -75,11 +75,16 @@ Flags, each with the environment variable that sets the same value:
   Services
     --local-url url             IDXR_LOCAL_URL           the local model service, on this machine
     --remote-url url            IDXR_REMOTE_URL          the API endpoint, https
+  Mail
+    --mail-address address      IDXR_MAIL_ADDRESS        the Gmail account idxr mail syncs
+    --mail-folder folder        IDXR_MAIL_FOLDER         where the mail is written; empty is the default
   Output
     --json                                               write one JSON document to standard output
 
 A flag overrides its variable. A variable that is empty is not set. An empty
-model flag clears that model; any other flag needs a value.
+model flag clears that model, an empty --mail-address clears the account, and
+an empty --mail-folder selects the default mail folder; any other flag needs
+a value. The mail app password is not a setting; see idxr mail setup --help.
 `
 
 // configFlag is one setting flag of the config command.
@@ -102,6 +107,8 @@ var configFlags = []configFlag{
 	{"embed-backend", false, func(o *config.Overrides) **string { return &o.EmbeddingBackend }},
 	{"embed-model", true, func(o *config.Overrides) **string { return &o.EmbeddingModel }},
 	{"remote-embed-model", true, func(o *config.Overrides) **string { return &o.RemoteEmbeddingModel }},
+	{"mail-address", true, func(o *config.Overrides) **string { return &o.MailAddress }},
+	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
 }
 
 // configDocument is the --json output of the config command. Its keys are a
@@ -200,6 +207,10 @@ func runConfig(e *cmdEnv, args []string) int {
 	}
 
 	cfg, problems := effectiveSettings(e, cfg, over, path)
+	mailFolder, mailDefault := "", false
+	if cfg.Mail.Address != "" || cfg.Mail.Folder != "" {
+		mailFolder, mailDefault, _ = cfg.MailFolder(e.dataBase)
+	}
 	doc.Config, doc.Problems = &cfg, problems
 	// The version the file records now, for the first line of the text form.
 	// A file without one is 0 and is read as the current version.
@@ -241,7 +252,8 @@ func runConfig(e *cmdEnv, args []string) int {
 		case set:
 			result = "written"
 		}
-		text := configText(path, exists || doc.Written, cfg, stored, config.Sources(e.getenv, over), result)
+		text := configText(path, exists || doc.Written, cfg, stored, config.Sources(e.getenv, over), result,
+			mailFolder, mailDefault)
 		if _, err := io.WriteString(e.stdout, text); err != nil {
 			e.say("The settings could not be written to standard output: " + err.Error())
 			return exitFailure
@@ -296,6 +308,21 @@ func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path
 		// symbolic links resolved, as the setup screen saves it.
 		cfg.Folder = root
 	}
+	if err == nil && (cfg.Mail.Address != "" || cfg.Mail.Folder != "") {
+		// The mail folder is generated; it may not overlap the notes or
+		// idxr's own directories. It need not exist yet.
+		notes := ""
+		if strings.TrimSpace(cfg.Folder) != "" {
+			notes = cfg.Folder
+		}
+		if folder, isDefault, ferr := cfg.MailFolder(e.dataBase); ferr != nil {
+			if cfg.Mail.Folder != "" || cfg.Mail.Address != "" {
+				add("mail.folder: " + ferr.Error())
+			}
+		} else if ferr := idxsession.CheckMailFolder(folder, isDefault, notes, e.cacheBase, path); ferr != nil {
+			add("mail.folder: " + ferr.Error())
+		}
+	}
 	return cfg, problems
 }
 
@@ -314,7 +341,8 @@ func remoteWarning(cfg config.Config) string {
 // result. stored is the version the file records; a file that was migrated in
 // memory is named with both versions. Every value is cleaned of what a
 // terminal would act on.
-func configText(path string, exists bool, cfg config.Config, stored int, sources []string, result string) string {
+func configText(path string, exists bool, cfg config.Config, stored int, sources []string, result string,
+	mailFolder string, mailDefault bool) string {
 	file := path + ", no file yet"
 	if exists {
 		if stored != cfg.Version {
@@ -350,6 +378,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		{"remote", cfg.Remote.URL},
 		{"credential", "keyring " + cfg.Credential.KeyringService + ", account " + cfg.Credential.KeyringAccount +
 			", env " + cfg.Credential.Env},
+		{"mail", mailText(cfg, mailFolder, mailDefault)},
 	}
 	if len(sources) > 0 {
 		rows = append(rows, [2]string{"overrides", strings.Join(sources, ", ")})
@@ -367,4 +396,19 @@ func orNone(s string) string {
 		return "(none)"
 	}
 	return s
+}
+
+// mailText is the mail row of the settings: the account and the folder its
+// mail goes to, marked when it is the default.
+func mailText(cfg config.Config, folder string, isDefault bool) string {
+	text := "address " + orNone(cfg.Mail.Address)
+	switch {
+	case folder != "" && isDefault:
+		text += ", folder " + folder + " (default)"
+	case folder != "":
+		text += ", folder " + folder
+	default:
+		text += ", folder default"
+	}
+	return text
 }

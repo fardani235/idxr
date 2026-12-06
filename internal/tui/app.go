@@ -183,9 +183,12 @@ func (a *App) Init() tea.Cmd {
 	if !exists {
 		cfg.Local.URL = localURLFromEnv(a.env.Getenv, cfg.Local.URL)
 	}
-	if !exists || a.env.ForceSetup || folderChanged {
-		a.cfg, a.configured = cfg, exists
-		cmds = append(cmds, a.openSetup(!exists, a.env.FolderArg))
+	// A file without a folder is a first run as well: idxr mail setup and
+	// idxr config set can write one before the setup screen has run.
+	first := !exists || strings.TrimSpace(cfg.Folder) == ""
+	if first || a.env.ForceSetup || folderChanged {
+		a.cfg, a.configured = cfg, !first
+		cmds = append(cmds, a.openSetup(first, a.env.FolderArg))
 		return tea.Batch(cmds...)
 	}
 	a.cfg, a.configured = cfg, true

@@ -16,6 +16,8 @@ type Overrides struct {
 	// ContextTokens is the number as it was written, so a value that is not
 	// a number is reported with the flag that gave it.
 	ContextTokens *string
+	// MailAddress and MailFolder are the mail account and its folder.
+	MailAddress, MailFolder *string
 }
 
 // overlayField ties one setting to its key in the file, its environment
@@ -75,6 +77,10 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.EmbeddingModel }, func(c *Config) *string { return &c.Search.EmbeddingModel }, nil},
 	{"search.remote_embedding_model", "IDXR_REMOTE_EMBED_MODEL", "--remote-embed-model",
 		func(o *Overrides) *string { return o.RemoteEmbeddingModel }, func(c *Config) *string { return &c.Search.RemoteEmbeddingModel }, nil},
+	{"mail.address", "IDXR_MAIL_ADDRESS", "--mail-address",
+		func(o *Overrides) *string { return o.MailAddress }, func(c *Config) *string { return &c.Mail.Address }, nil},
+	{"mail.folder", "IDXR_MAIL_FOLDER", "--mail-folder",
+		func(o *Overrides) *string { return o.MailFolder }, func(c *Config) *string { return &c.Mail.Folder }, nil},
 }
 
 // EnvNames are the environment variables Apply reads, in the order of the

@@ -25,6 +25,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		"IDXR_LOCAL_URL": "http://127.0.0.1:9", "IDXR_REMOTE_URL": "https://api.example.com/v1",
 		"IDXR_SEARCH": "hybrid", "IDXR_EMBED_BACKEND": "remote", "IDXR_EMBED_MODEL": "embed-local",
 		"IDXR_REMOTE_EMBED_MODEL": "embed-remote", "IDXR_CONTEXT_TOKENS": "32768",
+		"IDXR_MAIL_ADDRESS": "a@example.com", "IDXR_MAIL_FOLDER": "/mail",
 	}
 	if len(values) != len(EnvNames()) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
@@ -34,6 +35,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x", ContextTokens: 32768}
 	want.Local.URL, want.Remote.URL = "http://127.0.0.1:9", "https://api.example.com/v1"
 	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote"}
+	want.Mail = Mail{Address: "a@example.com", Folder: "/mail"}
 
 	got, err := Apply(base(), env(values), Overrides{})
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -48,6 +50,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		LocalURL: str("http://127.0.0.1:9"), RemoteURL: str("https://api.example.com/v1"),
 		Search: str("hybrid"), EmbeddingBackend: str("remote"), EmbeddingModel: str("embed-local"),
 		RemoteEmbeddingModel: str("embed-remote"), ContextTokens: str("32768"),
+		MailAddress: str("a@example.com"), MailFolder: str("/mail"),
 	}
 	got, err = Apply(base(), nil, o)
 	if err != nil || !reflect.DeepEqual(got, want) {
