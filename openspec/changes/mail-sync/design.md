@@ -124,8 +124,9 @@ prompt uses `github.com/charmbracelet/x/term`, which is already direct.
 
 1. `EXAMINE` All Mail. Read `UIDVALIDITY`.
 2. If the stored `UIDVALIDITY` differs, remove the message rows and generated
-   directories for the mailbox. The `since` bound is kept: it is the user's
-   choice, not the mailbox's.
+   directories for the mailbox, and clear the date bound. A reset rebuilds the
+   whole mailbox; keeping the bound would delete older mail and then not fetch
+   it again, while the warning says the mailbox is fetched again.
 3. Read the current UID set with `UID SEARCH ALL`, and remember the highest
    written UID.
 4. Missing UIDs = current UIDs minus the UIDs in `messages`.
@@ -151,7 +152,8 @@ backfill both need the full set.
 `--since DATE` sets the bound for the run and records it in `mailboxes.since`.
 DATE is `YYYY-MM-DD`. A later run without the flag keeps the recorded bound.
 `--all` clears it and fetches every missing UID, including older mail that the
-bound skipped. The summary names the active bound.
+bound skipped. A `UIDVALIDITY` reset also clears it, because the reset
+rebuilds the whole mailbox. The summary names the active bound.
 
 The bound uses the server's `UID SEARCH SINCE`, which compares the day the
 server received the message (`INTERNALDATE`), not the `Date` header used in the

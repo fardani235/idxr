@@ -208,8 +208,32 @@ func TestTheMailboxIsReset(t *testing.T) {
 	if got := d.files(); len(got) != 3 || got[2] != "notes.md" {
 		t.Fatalf("files %v", got)
 	}
-	if rec := d.record(); rec.UIDValidity != 8 || rec.Since != "2025-03-01" {
+	if rec := d.record(); rec.UIDValidity != 8 || rec.Since != "" {
 		t.Fatalf("%+v", rec)
+	}
+}
+
+// A UIDVALIDITY reset clears the date bound and fetches the whole mailbox,
+// including mail the bound had skipped, because the reset deleted every
+// generated file.
+func TestAResetFetchesMailOutsideTheDateBound(t *testing.T) {
+	d := newSyncDesk(t, 3)
+	// The messages were received on 5, 6, and 7 March; the bound keeps 2 and 3.
+	d.mustSync(func(o *Options) { o.Since = "2025-03-06" })
+	if got := len(d.files()); got != 2 {
+		t.Fatalf("first sync wrote %d files, want 2", got)
+	}
+	d.src.uidValidity = 8
+	d.src.metaCalls = nil
+	res := d.mustSync(nil)
+	if res.Fetched != 3 || len(d.files()) != 3 {
+		t.Fatalf("reset fetched %d, files %d, want 3 and 3: %+v", res.Fetched, len(d.files()), res)
+	}
+	if rec := d.record(); rec.Since != "" {
+		t.Fatalf("the date bound was kept: %+v", rec)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "date bound was cleared") {
+		t.Fatalf("warnings %v", res.Warnings)
 	}
 }
 

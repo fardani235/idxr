@@ -140,9 +140,10 @@ the attribution line above them. Text quoted above new text SHALL be kept.
 The tool SHALL record the mailbox's `UIDVALIDITY` and the UIDs it has written.
 On each run it SHALL fetch the current UIDs that are not recorded, newest
 first, and SHALL remove the files of a recorded UID that is no longer in the
-mailbox. A changed `UIDVALIDITY` SHALL discard the recorded UIDs and the
-generated files for that mailbox and fetch again. A message that cannot be
-parsed SHALL be reported, recorded as failed, and tried again on the next run.
+mailbox. A changed `UIDVALIDITY` SHALL discard the recorded UIDs, the date
+bound, and the generated files for that mailbox, and SHALL fetch the whole
+mailbox again. A message that cannot be parsed SHALL be reported, recorded as
+failed, and tried again on the next run.
 
 #### Scenario: Only missing mail is fetched
 
@@ -163,8 +164,8 @@ parsed SHALL be reported, recorded as failed, and tried again on the next run.
 #### Scenario: The mailbox is reset
 
 - **WHEN** `UIDVALIDITY` differs from the recorded value
-- **THEN** the recorded UIDs and the generated files for that mailbox are
-  discarded, and the mailbox is fetched again
+- **THEN** the recorded UIDs, the date bound, and the generated files for that
+  mailbox are discarded, and the whole mailbox is fetched again
 
 #### Scenario: A failed message is tried again
 
@@ -176,8 +177,9 @@ parsed SHALL be reported, recorded as failed, and tried again on the next run.
 `--since DATE` SHALL limit the messages fetched to those the server received
 on or after DATE, except new mail above the highest recorded UID, and SHALL
 record the bound. DATE SHALL be `YYYY-MM-DD`. A later run SHALL keep the bound
-until `--all` clears it. `--all` SHALL fetch every message that is not
-recorded, including older mail. The summary SHALL state the bound.
+until `--all` clears it or the mailbox is reset. `--all` SHALL fetch every
+message that is not recorded, including older mail. The summary SHALL state
+the bound.
 
 #### Scenario: A date bound is used
 

@@ -117,12 +117,15 @@ func account(address string) string { return strings.ToLower(strings.TrimSpace(a
 
 // plan is what a run would do.
 type runPlan struct {
-	box      Mailbox
-	reset    bool
-	bound    string
-	missing  []uint32 // newest first
-	deleted  []uint32
-	recorded int
+	box   Mailbox
+	reset bool
+	bound string
+	// boundDropped says a reset cleared an active date bound, so the whole
+	// mailbox is fetched and the warning can say so.
+	boundDropped bool
+	missing      []uint32 // newest first
+	deleted      []uint32
+	recorded     int
 }
 
 // makePlan reads the mailbox and compares it with the record.
@@ -149,6 +152,14 @@ func makePlan(ctx context.Context, o Options, rec Record, have bool, recorded []
 	if p.reset {
 		p.deleted = recorded
 		recorded = nil
+		// A reset of an existing mailbox, including a damaged state, rebuilds
+		// it. Keeping the date bound would delete the older messages and then
+		// not fetch them again, while the warning says the mailbox is fetched
+		// again. A first sync has no such bound to drop.
+		if ((have && rec.UIDValidity != 0) || damaged) && p.bound != "" {
+			p.boundDropped = true
+			p.bound = ""
+		}
 	}
 	p.recorded = len(recorded)
 	missing, deleted := diff(current, recorded)
@@ -427,9 +438,15 @@ func run(ctx context.Context, o Options) (res Result, err error) {
 			return res, err
 		}
 		if have && rec.UIDValidity != 0 && cleared > 0 && !damaged {
-			res.Warnings = append(res.Warnings, fmt.Sprintf(
+			text := fmt.Sprintf(
 				"The mailbox was renumbered or replaced since the last sync, so the %s written before were removed and the mailbox is fetched again.",
-				plural(cleared, "message", "messages")))
+				plural(cleared, "message", "messages"))
+			if p.boundDropped {
+				text = fmt.Sprintf(
+					"The mailbox was renumbered or replaced since the last sync, so the %s written before were removed. The date bound was cleared, and the whole mailbox is fetched again.",
+					plural(cleared, "message", "messages"))
+			}
+			res.Warnings = append(res.Warnings, text)
 		}
 		res.Removed = len(p.deleted)
 	} else if len(p.deleted) > 0 {
