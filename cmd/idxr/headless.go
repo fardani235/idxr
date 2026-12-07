@@ -78,8 +78,8 @@ type cmdEnv struct {
 	beforeIndex func(*idxsession.Session, *index.Indexer)
 }
 
-// indexer is the session's indexer for a command, with progress lines
-// unless quiet.
+// indexer is the session's indexer for a command. It writes the embedding
+// estimate whatever quiet says, and progress lines unless quiet.
 func (e *cmdEnv) indexer(sess *idxsession.Session, quiet bool) *index.Indexer {
 	ix := sess.Indexer(e.progressLines(quiet))
 	if e.beforeIndex != nil {

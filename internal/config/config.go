@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,7 +78,17 @@ type Search struct {
 	RemoteEmbeddingModel string `json:"remote_embedding_model"`
 	// Tokenizer is the keyword tokenizer: english, unicode, or trigram.
 	Tokenizer string `json:"tokenizer"`
+	// EmbeddingPricePerMillion is what the remote embedding backend charges,
+	// in US dollars per million tokens. 0 means the price is not set, not
+	// that embedding is free: an estimate then shows no cost. It changes
+	// nothing that is stored or sent; it only prices the estimate.
+	EmbeddingPricePerMillion float64 `json:"embedding_price_per_million"`
 }
+
+// MaxEmbeddingPricePerMillion is the largest embedding price accepted: a
+// dollar a token, far above any real price. The bound keeps a cost computed
+// from the price a finite number that can be written and read.
+const MaxEmbeddingPricePerMillion = 1_000_000
 
 // Local is the local model service.
 type Local struct {
@@ -225,6 +236,15 @@ func (c *Config) Normalize() error {
 	default:
 		return fmt.Errorf("search.embedding_backend %q is not one of local, remote", c.Search.EmbeddingBackend)
 	}
+	// The comparison is written so that NaN, which compares false with
+	// everything, is refused with the rest.
+	if p := c.Search.EmbeddingPricePerMillion; !(p >= 0 && p <= MaxEmbeddingPricePerMillion) {
+		return fmt.Errorf("search.embedding_price_per_million %s is not a number of US dollars from 0 to %d; 0 means not set",
+			FormatPrice(p), MaxEmbeddingPricePerMillion)
+	}
+	if c.Search.EmbeddingPricePerMillion == 0 {
+		c.Search.EmbeddingPricePerMillion = 0 // negative zero is written as 0
+	}
 	// Only the canonical name is kept. The value is parsed here once, and
 	// nothing later builds anything from the text of the setting.
 	tok, err := tokenizer.Parse(c.Search.Tokenizer)
@@ -286,6 +306,20 @@ func checkName(s string) error {
 		}
 	}
 	return nil
+}
+
+// FormatPrice writes a price as a plain decimal number, without an exponent.
+// A value that is not a finite number is written as its name. The text is
+// kept short: it is shown on a line, and the value can come from a file.
+func FormatPrice(p float64) string {
+	if math.IsNaN(p) || math.IsInf(p, 0) {
+		return strconv.FormatFloat(p, 'g', -1, 64)
+	}
+	s := strconv.FormatFloat(p, 'f', -1, 64)
+	if len(s) > 40 {
+		s = strconv.FormatFloat(p, 'g', -1, 64)
+	}
+	return s
 }
 
 // UsesRemote reports whether any backend sends data to the remote endpoint.

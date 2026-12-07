@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,9 @@ type Overrides struct {
 	Search, EmbeddingBackend, EmbeddingModel, RemoteEmbeddingModel *string
 	// Tokenizer is the keyword tokenizer.
 	Tokenizer *string
+	// EmbeddingPrice is the number as it was written, so a value that is not
+	// a number is reported with the flag that gave it.
+	EmbeddingPrice *string
 	// ContextTokens is the number as it was written, so a value that is not
 	// a number is reported with the flag that gave it.
 	ContextTokens *string
@@ -53,6 +57,27 @@ func setContextTokens(cfg *Config, v string) error {
 	return nil
 }
 
+// priceText is a price as a flag or a variable may write it: digits, with an
+// optional fraction, and an optional minus sign so that a negative number is
+// refused as out of range, with the range named, by Normalize. An exponent,
+// a hexadecimal number, "inf", and "nan" are not prices.
+var priceText = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// setEmbeddingPrice reads search.embedding_price_per_million from text. A
+// number too large for the setting's type is not a number here; the range is
+// checked by Normalize.
+func setEmbeddingPrice(cfg *Config, v string) error {
+	p, err := strconv.ParseFloat(v, 64)
+	if err != nil || !priceText.MatchString(v) {
+		return fmt.Errorf("%s is not a number of US dollars per million tokens", strconv.Quote(safetext.Truncate(v, 40)))
+	}
+	if p == 0 {
+		p = 0 // "-0" is zero, and is written as 0
+	}
+	cfg.Search.EmbeddingPricePerMillion = p
+	return nil
+}
+
 // overlayFields are the settings the environment and the flags can set. The
 // credential names and the chunk settings are not among them: they are set in
 // the file only, and the API key is never a setting.
@@ -81,6 +106,8 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.RemoteEmbeddingModel }, func(c *Config) *string { return &c.Search.RemoteEmbeddingModel }, nil},
 	{"search.tokenizer", "IDXR_TOKENIZER", "--tokenizer",
 		func(o *Overrides) *string { return o.Tokenizer }, func(c *Config) *string { return &c.Search.Tokenizer }, nil},
+	{"search.embedding_price_per_million", "IDXR_EMBED_PRICE", "--embed-price",
+		func(o *Overrides) *string { return o.EmbeddingPrice }, nil, setEmbeddingPrice},
 	{"mail.address", "IDXR_MAIL_ADDRESS", "--mail-address",
 		func(o *Overrides) *string { return o.MailAddress }, func(c *Config) *string { return &c.Mail.Address }, nil},
 	{"mail.folder", "IDXR_MAIL_FOLDER", "--mail-folder",

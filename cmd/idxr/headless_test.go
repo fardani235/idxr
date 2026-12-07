@@ -463,7 +463,7 @@ func TestIndexJSON(t *testing.T) {
 	r := d.run("index", "--json")
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
-	wantKeys := []string{"cancelled", "command", "error", "files", "folder", "index_bytes", "indexed", "keyword_rebuilt",
+	wantKeys := []string{"cancelled", "command", "embedding", "error", "files", "folder", "index_bytes", "indexed", "keyword_rebuilt",
 		"maintained", "passages", "problems", "rebuilt", "removed", "tokenizer", "total", "unchanged", "vector_build_ms",
 		"vector_bytes", "vector_index", "vector_index_bytes", "version", "warning"}
 	if !reflect.DeepEqual(keys, wantKeys) {
@@ -477,6 +477,8 @@ func TestIndexJSON(t *testing.T) {
 		"vector_index": "none", "vector_index_bytes": 0.0, "vector_build_ms": 0.0,
 		// The default tokenizer, which a new index is built with.
 		"tokenizer": "english", "keyword_rebuilt": false,
+		// Keyword search embeds nothing: there is no estimate.
+		"embedding": nil,
 	} {
 		if doc[k] != want {
 			t.Errorf("%s = %v, want %v", k, doc[k], want)
@@ -1314,6 +1316,9 @@ func TestEmbeddingFailureIsAWarning(t *testing.T) {
 	r := d.run("index", "--json", "--quiet")
 	wantStatus(t, r, exitOK)
 	doc, _ := document(t, r.stdout)
+	if emb, ok := doc["embedding"].(map[string]any); !ok || emb["passages"].(float64) == 0 {
+		t.Fatalf("the document lacks the estimate it set out to embed: %v", doc["embedding"])
+	}
 	if !strings.Contains(doc["warning"].(string), "Keyword search only for now") || !strings.Contains(r.stderr, "Keyword search only for now") {
 		t.Fatalf("%v\n%s", doc, r.stderr)
 	}

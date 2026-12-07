@@ -76,6 +76,13 @@ type Progress struct {
 	Done  int
 	Total int
 	Path  string
+	// Plan is the estimate of the embedding run. Every "embed" event of a
+	// run that has passages to embed carries it, starting with the first,
+	// whose Done is 0 and which comes before the first request; a consumer
+	// that sees only the newest event still has it. It is nil in every
+	// other phase and when nothing is embedded. It is shared and not to be
+	// changed.
+	Plan *EmbedPlan
 }
 
 // Summary is the result of an indexing run.
@@ -93,6 +100,10 @@ type Summary struct {
 	Rebuilt string
 	// Embedded counts the chunks embedded in this run.
 	Embedded int
+	// EmbedPlan is the estimate made before the first embedding request: what
+	// the run set out to embed. It is nil when no passage lacked a vector. A
+	// run that stopped part way still carries it.
+	EmbedPlan *EmbedPlan
 	// EmbedError reports an embedding failure once, with the backend address.
 	EmbedError string
 	// Warning is a non-fatal note, such as an approximate vector index that
@@ -137,6 +148,14 @@ type Indexer struct {
 	PDF      extract.PDFExtractor
 	// Embedder is nil for keyword-only indexing.
 	Embedder Embedder
+	// EmbeddingPricePerMillion is the price of the embedding backend in US
+	// dollars per million tokens, for the estimate; 0 means it is not set.
+	// RemoteEmbeddings says the passages leave the machine, which is when a
+	// cost applies. It is the configuration's rule: Embedder.Backend names
+	// the host of a remote backend, so it cannot be compared with a word.
+	// Neither changes what is stored or sent.
+	EmbeddingPricePerMillion float64
+	RemoteEmbeddings         bool
 	// RebuildReason is why the index was discarded and created again before
 	// this run, or "". It becomes Summary.Rebuilt. When it is empty, a reason
 	// an earlier run recorded in the index and did not report is used.
@@ -416,6 +435,13 @@ func (ix *Indexer) finish(ctx context.Context, sum Summary, runErr error) (Summa
 func (ix *Indexer) progress(phase string, done, total int, path string) {
 	if ix.OnProgress != nil {
 		ix.OnProgress(Progress{Phase: phase, Done: done, Total: total, Path: path})
+	}
+}
+
+// embedProgress reports a step of the embedding run, with its estimate.
+func (ix *Indexer) embedProgress(done, total int, plan *EmbedPlan) {
+	if ix.OnProgress != nil {
+		ix.OnProgress(Progress{Phase: "embed", Done: done, Total: total, Plan: plan})
 	}
 }
 
@@ -784,6 +810,14 @@ func deleteFile(tx *sql.Tx, id int64) error {
 // can still be made smaller: the batch is halved, down to one chunk, the same
 // chunks are fetched again, and the smaller size is kept for the rest of the
 // run. It never grows back, because the limit it met cannot be seen.
+//
+// Before the first request the run is estimated: the passages without a
+// vector are counted after the discard, so a change of model counts the whole
+// corpus and a resumed run counts the rest; see plan. Every progress event
+// carries the estimate. A run that completes records its pace for the next
+// estimate; see recordRate. The pace is measured from after the estimate to
+// the last batch stored, so neither the scan of the estimate nor the final
+// query that finds nothing left is in it.
 func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 	e := ix.Embedder
 	st, err := ix.Store.Embedding()
@@ -816,10 +850,26 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 		st.Dims, st.Vectors = 0, 0
 	}
 
-	total := st.Chunks - st.Vectors
+	// The count uses the rule the batches are fetched by, not the difference
+	// of two table sizes: in a damaged index, vectors without a chunk would
+	// make the difference too small, and passages would be sent that no
+	// estimate named.
+	total, err := ix.Store.pendingCount(ctx)
+	if err != nil {
+		return err
+	}
+	var plan *EmbedPlan
+	if total > 0 {
+		if plan, err = ix.plan(ctx, e); err != nil {
+			return err
+		}
+		sum.EmbedPlan, total = plan, plan.Passages
+	}
 	done := 0
 	size := maxEmbedBatch
-	ix.progress("embed", 0, total, "")
+	started := time.Now()
+	stored := started // when the last batch was committed
+	ix.embedProgress(0, total, plan)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -829,6 +879,11 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 			return err
 		}
 		if len(ids) == 0 {
+			// Every passage has a vector. A backend failure and an
+			// interruption both return above and record nothing.
+			if ctx.Err() == nil {
+				ix.recordRate(e, done, stored.Sub(started), sum)
+			}
 			return nil
 		}
 		vectors, err := e.Embed(ctx, texts)
@@ -869,9 +924,10 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		stored = time.Now()
 		done += len(ids)
 		sum.Embedded += len(ids)
-		ix.progress("embed", done, total, "")
+		ix.embedProgress(done, total, plan)
 	}
 }
 

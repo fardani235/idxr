@@ -370,11 +370,18 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 
 // Indexer returns an indexer that brings this session's index up to date
 // with its folder. onProgress may be nil.
+//
+// The indexer is told the embedding price and whether embeddings are remote,
+// for the estimate it makes before it embeds. Whether they are remote is the
+// configuration's rule, not the embedder's Backend, which names the host of
+// a remote backend and is therefore never the word "remote".
 func (s *Session) Indexer(onProgress func(index.Progress)) *index.Indexer {
 	return &index.Indexer{
 		Store: s.Store, Root: s.Root, RootPath: s.RootPath,
 		Settings: s.Config.Settings(), PDF: s.opts.PDF, Embedder: s.Embedder,
 		RebuildReason: s.Rebuilt, OnProgress: onProgress,
+		EmbeddingPricePerMillion: s.Config.Search.EmbeddingPricePerMillion,
+		RemoteEmbeddings:         s.Config.RemoteEmbeddings(),
 	}
 }
 

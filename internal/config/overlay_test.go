@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		"IDXR_SEARCH": "hybrid", "IDXR_EMBED_BACKEND": "remote", "IDXR_EMBED_MODEL": "embed-local",
 		"IDXR_REMOTE_EMBED_MODEL": "embed-remote", "IDXR_CONTEXT_TOKENS": "32768",
 		"IDXR_MAIL_ADDRESS": "a@example.com", "IDXR_MAIL_FOLDER": "/mail",
-		"IDXR_TOKENIZER": "trigram",
+		"IDXR_TOKENIZER": "trigram", "IDXR_EMBED_PRICE": "0.02",
 	}
 	if len(values) != len(EnvNames()) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
@@ -36,7 +37,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x", ContextTokens: 32768}
 	want.Local.URL, want.Remote.URL = "http://127.0.0.1:9", "https://api.example.com/v1"
 	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote",
-		Tokenizer: "trigram"}
+		Tokenizer: "trigram", EmbeddingPricePerMillion: 0.02}
 	want.Mail = Mail{Address: "a@example.com", Folder: "/mail"}
 
 	got, err := Apply(base(), env(values), Overrides{})
@@ -53,7 +54,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		Search: str("hybrid"), EmbeddingBackend: str("remote"), EmbeddingModel: str("embed-local"),
 		RemoteEmbeddingModel: str("embed-remote"), ContextTokens: str("32768"),
 		MailAddress: str("a@example.com"), MailFolder: str("/mail"),
-		Tokenizer: str("trigram"),
+		Tokenizer: str("trigram"), EmbeddingPrice: str("0.02"),
 	}
 	got, err = Apply(base(), nil, o)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -145,6 +146,31 @@ func TestApplyRejectsABadValueAndNamesItsSource(t *testing.T) {
 		{nil, Overrides{Tokenizer: str("Trigram")}, []string{"search.tokenizer", "--tokenizer"}},
 		{nil, Overrides{Tokenizer: str("porter unicode61', content='")}, []string{"search.tokenizer", "--tokenizer"}},
 		{map[string]string{"IDXR_TOKENIZER": "unicode"}, Overrides{Tokenizer: str("ngram")}, []string{"ngram", "--tokenizer"}},
+		// embedding-estimate, task 1.1: the price is a plain number of dollars
+		// from 0 up. Anything else names the setting and where it was set.
+		{map[string]string{"IDXR_EMBED_PRICE": "-0.02"}, Overrides{}, []string{"search.embedding_price_per_million", "-0.02", "IDXR_EMBED_PRICE"}},
+		{nil, Overrides{EmbeddingPrice: str("-1")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("1000000.01")}, []string{"search.embedding_price_per_million", "1000000", "--embed-price"}},
+		{map[string]string{"IDXR_EMBED_PRICE": "cheap"}, Overrides{}, []string{"search.embedding_price_per_million", "not a number", "IDXR_EMBED_PRICE"}},
+		{nil, Overrides{EmbeddingPrice: str("$0.02")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("0,02")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("NaN")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("nan")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("Inf")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("+Inf")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("-inf")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("infinity")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("2e-2")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("1e999")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("0x1p-2")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("1_000")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("+0.02")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str(".5")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("5.")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("0.02 USD")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str(strings.Repeat("9", 400))}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{nil, Overrides{EmbeddingPrice: str("")}, []string{"search.embedding_price_per_million", "--embed-price"}},
+		{map[string]string{"IDXR_EMBED_PRICE": "0.02"}, Overrides{EmbeddingPrice: str("lots")}, []string{"lots", "--embed-price"}},
 		// The flag is what is used, so the flag is what is blamed.
 		{map[string]string{"IDXR_CONTEXT_TOKENS": "4096"}, Overrides{ContextTokens: str("many")}, []string{"many", "--context-tokens"}},
 	}
@@ -235,6 +261,67 @@ func TestApplyReadsOnlyItsOwnVariables(t *testing.T) {
 	for _, n := range EnvNames() {
 		if strings.Contains(n, "KEY") || strings.Contains(n, "CREDENTIAL") || strings.Contains(n, "KEYRING") {
 			t.Errorf("%s sets a credential", n)
+		}
+	}
+}
+
+// embedding-estimate, task 1.1: 0 is "not set" and is accepted, a positive
+// number is used, a flag overrides its variable even when the variable cannot
+// be read, and a value that is not a number is cleaned before it is quoted.
+func TestApplyEmbeddingPrice(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		flag *string
+		want float64
+	}{
+		{"", nil, 0},
+		{"0", nil, 0},
+		{"0.00", nil, 0},
+		{"-0", nil, 0},
+		{"-0.0", nil, 0},
+		{"0.02", nil, 0.02},
+		{" 0.13 ", nil, 0.13},
+		{"2", nil, 2},
+		{"", str("1000000"), 1000000},
+		{"", str("0.0000001"), 0.0000001},
+		{"0.02", str("0"), 0},
+		{"cheap", str("0.13"), 0.13},
+		{"-5", str("0.13"), 0.13},
+	} {
+		got, err := Apply(base(), env(map[string]string{"IDXR_EMBED_PRICE": c.env}), Overrides{EmbeddingPrice: c.flag})
+		if err != nil || got.Search.EmbeddingPricePerMillion != c.want {
+			t.Errorf("env %q, flag %v: %v, %v; want %v", c.env, c.flag, got.Search.EmbeddingPricePerMillion, err, c.want)
+		}
+		// Zero is written as 0, never as -0.
+		if math.Signbit(got.Search.EmbeddingPricePerMillion) {
+			t.Errorf("env %q, flag %v: negative zero", c.env, c.flag)
+		}
+	}
+	// The file's value stays when nothing overrides it, and when a value
+	// that cannot be read is given.
+	with := base()
+	with.Search.EmbeddingPricePerMillion = 0.13
+	if got, err := Apply(with, env(nil), Overrides{}); err != nil || got.Search.EmbeddingPricePerMillion != 0.13 {
+		t.Fatalf("%v, %v", got.Search.EmbeddingPricePerMillion, err)
+	}
+	got, err := Apply(with, env(map[string]string{"IDXR_EMBED_PRICE": "cheap"}), Overrides{})
+	if err == nil || got.Search.EmbeddingPricePerMillion != 0.13 {
+		t.Fatalf("%v, %v", got.Search.EmbeddingPricePerMillion, err)
+	}
+	// Setting the price changes no other setting.
+	got, err = Apply(with, nil, Overrides{EmbeddingPrice: str("0.5")})
+	want := with
+	want.Search.EmbeddingPricePerMillion = 0.5
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v\n%+v\n%+v", err, got, want)
+	}
+	// What is quoted back is escaped and short: the value can come from the
+	// environment, and the message is printed.
+	_, err = Apply(base(), env(map[string]string{"IDXR_EMBED_PRICE": "\x1b[2J" + strings.Repeat("9", 500) + "x"}), Overrides{})
+	_, err2 := Apply(base(), nil, Overrides{EmbeddingPrice: str("\x1b]0;title\x07" + strings.Repeat("z", 500))})
+	for _, e := range []error{err, err2} {
+		if e == nil || strings.ContainsAny(e.Error(), "\x1b\x07") || len(e.Error()) > 220 {
+			t.Fatalf("%q", e)
 		}
 	}
 }

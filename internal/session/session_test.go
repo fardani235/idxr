@@ -599,3 +599,98 @@ func TestApplyCarriesTheContextSetting(t *testing.T) {
 		t.Fatalf("%q and %q", a.EgressIdentity(), b.EgressIdentity())
 	}
 }
+
+// embedding-estimate, task 1.2: the indexer is given the configured price and
+// the configuration's remote-embeddings rule. The rule is not read from the
+// embedder: a remote backend is named "remote <host>", never "remote".
+func TestIndexerCarriesThePriceAndTheRemoteRule(t *testing.T) {
+	w := newWorld(t)
+	w.secrets.Set("sk-test")
+
+	// Keyword search: no price, nothing remote.
+	w.configure(nil)
+	s, err := Open(w.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ix := s.Indexer(nil); ix.EmbeddingPricePerMillion != 0 || ix.RemoteEmbeddings || ix.Embedder != nil {
+		t.Fatalf("keyword: price %v, remote %v", ix.EmbeddingPricePerMillion, ix.RemoteEmbeddings)
+	}
+	s.Close()
+
+	// Local embeddings with a price set: the price is carried, the rule says
+	// local, and the estimate will show no cost.
+	local := w.configure(func(c *config.Config) {
+		c.Search.Mode, c.Search.EmbeddingBackend = config.SearchHybrid, config.EmbedLocal
+		c.Search.EmbeddingPricePerMillion = 0.13
+	})
+	if s, err = Open(w.options()); err != nil {
+		t.Fatal(err)
+	}
+	ix := s.Indexer(nil)
+	if ix.EmbeddingPricePerMillion != 0.13 || ix.RemoteEmbeddings || ix.Embedder == nil || ix.Embedder.Backend() != "local" {
+		t.Fatalf("local: price %v, remote %v", ix.EmbeddingPricePerMillion, ix.RemoteEmbeddings)
+	}
+	s.Close()
+
+	// Remote embeddings, confirmed as the setup screen does.
+	remoteCfg := local
+	remoteCfg.Search.EmbeddingBackend, remoteCfg.Search.RemoteEmbeddingModel = config.EmbedRemote, "embed-test"
+	remoteCfg.Remote.URL = "https://api.example.com/v1"
+	remoteCfg.Search.EmbeddingPricePerMillion = 0.02
+	opts := w.options()
+	opts.Config, opts.Confirmed = &remoteCfg, true
+	if s, err = Open(opts); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ix = s.Indexer(nil)
+	if ix.EmbeddingPricePerMillion != 0.02 || !ix.RemoteEmbeddings || ix.Embedder == nil {
+		t.Fatalf("remote: price %v, remote %v", ix.EmbeddingPricePerMillion, ix.RemoteEmbeddings)
+	}
+	// The trap the rule avoids: the backend's name is not the word.
+	if got := ix.Embedder.Backend(); got == "remote" || got != "remote api.example.com" {
+		t.Fatalf("backend %q", got)
+	}
+
+	// The price is no part of the index settings or of the chunk
+	// fingerprint: changing it re-reads and re-embeds nothing.
+	other := remoteCfg
+	other.Search.EmbeddingPricePerMillion = 0.5
+	if remoteCfg.Settings() != other.Settings() || remoteCfg.Settings().ChunkFingerprint() != other.Settings().ChunkFingerprint() {
+		t.Fatal("the price is part of the index settings")
+	}
+	// Nor of what was confirmed: a changed price needs no new confirmation.
+	if remoteCfg.EgressIdentity() != other.EgressIdentity() {
+		t.Fatal("the price is part of the egress identity")
+	}
+
+	// The environment sets it for a command, like any other setting.
+	s.Close()
+	w.configure(func(c *config.Config) { *c = local })
+	opts = w.options()
+	opts.Getenv = func(k string) string {
+		if k == "IDXR_EMBED_PRICE" {
+			return "0.07"
+		}
+		return ""
+	}
+	s2, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s2.Indexer(nil).EmbeddingPricePerMillion; got != 0.07 {
+		t.Fatalf("from the environment: %v", got)
+	}
+	s2.Close()
+	opts.Getenv = func(k string) string {
+		if k == "IDXR_EMBED_PRICE" {
+			return "-1"
+		}
+		return ""
+	}
+	if s3, err := Open(opts); err == nil || !strings.Contains(err.Error(), "search.embedding_price_per_million") || !strings.Contains(err.Error(), "IDXR_EMBED_PRICE") {
+		s3.Close()
+		t.Fatalf("a negative price was accepted: %v", err)
+	}
+}

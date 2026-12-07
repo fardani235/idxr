@@ -22,6 +22,9 @@ server, no daemon, no database service, and no upload.
   With no model at all, it answers with ranked, cited passages.
 - Fits every prompt to the chat model's context window, keeps part of the
   window for the answer, and shows what each prompt cost.
+- Estimates an embedding run before it sends anything: the passages, the
+  tokens, the time when it has measured the backend, and the cost when you
+  give it a price.
 - Numbers every citation, then opens it in a full-screen source view: line
   numbers for Markdown, page numbers for PDF.
 - Highlights fenced code blocks inside answers.
@@ -193,7 +196,9 @@ folder with one of those names is opened in the chat as `./idxr ./index`.
 Standard output carries only the result: the summary, the answer with its
 citations, or one JSON document. Progress, warnings, and errors go to standard
 error, so standard output is safe to redirect or pipe. `--quiet` silences
-progress, not results, warnings, or errors. In the text form, `ask` writes
+progress, not results, warnings, or errors. The embedding estimate is a
+result: a run that is about to embed writes it to standard error with
+`--quiet` too. In the text form, `ask` writes
 nothing to standard output unless the status is 0, and never a partial answer.
 
 With `--json`, each command writes exactly one document on one line, also
@@ -204,7 +209,7 @@ when it fails:
 ```
 
 ```json
-{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0,"tokenizer":"english","keyword_rebuilt":false}
+{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0,"tokenizer":"english","keyword_rebuilt":false,"embedding":null}
 ```
 
 `index_bytes` and `vector_bytes` are the size of the index and of the stored
@@ -221,6 +226,19 @@ see [Meaning-based search in a large folder](#meaning-based-search-in-a-large-fo
 `keyword_rebuilt` says this run rebuilt the keyword index for a changed
 tokenizer; see [The keyword tokenizer](#the-keyword-tokenizer). `tokenizer`
 is empty only when the index could not be opened, so no run started.
+
+`embedding` is the estimate the run made before its first embedding request;
+see [The embedding estimate](#the-embedding-estimate). It is `null` when the
+run embedded nothing: search is by keyword, or every passage already had an
+embedding. Otherwise it is an object with six keys: `passages` and `tokens`
+are what the run set out to embed, `seconds` is the expected time and 0 when
+it is not known,
+`cost_usd` is the expected cost in US dollars, rounded to six decimal places,
+`price_per_million` is the price it was computed from, and `remote` says
+whether the passages are sent to the API endpoint. `cost_usd` and
+`price_per_million` are both 0 when no cost is shown: the embedding backend
+is local, or no price is set. All of them are estimates. A run that was
+interrupted, or whose backend failed, still carries what it set out to embed.
 
 ```sh
 ./idxr ask --json "what did we decide about pricing"
@@ -440,7 +458,7 @@ without a terminal: it shows the settings, checks them, and writes the file.
 configuration  /home/you/.config/idxr/config.json, version 1
 folder         /home/you/notes
 chat           none, context window automatic (0)
-search         keyword, tokenizer english
+search         keyword, tokenizer english, embedding price not set (0)
 local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
@@ -459,7 +477,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english"},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","embedding_price_per_million":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -490,6 +508,7 @@ their flags. A variable that is empty is not set.
 | `IDXR_EMBED_MODEL` | `--embed-model` | `search.embedding_model` | a model of the local service |
 | `IDXR_REMOTE_EMBED_MODEL` | `--remote-embed-model` | `search.remote_embedding_model` | a model of the API endpoint |
 | `IDXR_TOKENIZER` | `--tokenizer` | `search.tokenizer` | `english`, `unicode`, `trigram`; see [The keyword tokenizer](#the-keyword-tokenizer) |
+| `IDXR_EMBED_PRICE` | `--embed-price` | `search.embedding_price_per_million` | US dollars per million embedding tokens, 0 to 1000000; 0 means not set; see [The embedding estimate](#the-embedding-estimate) |
 | `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
 
@@ -707,6 +726,87 @@ ASCII punctuation mark, and one and a half for every other character, which
 is above what the models count for prose in English, Indonesian, Chinese,
 Japanese, Korean, and other languages, and for emoji. That is why the line
 says "about". See [Limits](#limits) for the text it counts too low.
+
+## The embedding estimate
+
+Meaning-based search needs an embedding of every passage. A new folder, a
+rebuilt index, and above all a change of the embedding model send the whole
+corpus to the backend: embeddings of two models cannot be compared, so a
+change of model discards every stored one. On a large folder that takes a
+long time and, with a remote backend, money. So before the first embedding
+request a run says what it is about to do, in one sentence:
+
+```text
+idxr: Embedding 48,210 passages: about 9,655,400 tokens, about 1h 24m, about $0.19.
+```
+
+`idxr index` and `idxr ask` write it to standard error, before the first
+request and before any `embedded ... of ...` progress line. It is a result
+and not progress, so `--quiet` does not hide it. The indexing screen of the
+chat shows the same sentence while it embeds, and `idxr index --json`
+carries the numbers in `embedding`:
+
+```json
+{"passages":48210,"tokens":9655400,"seconds":5040,"cost_usd":0.193108,"price_per_million":0.02,"remote":true}
+```
+
+A run with nothing to embed writes no estimate, and `embedding` is `null`.
+
+**The passages** are the ones without an embedding, counted after a change
+of model has discarded the old ones. So a change of model counts the whole
+corpus. Embeddings are stored batch by batch, and a run that stops, because
+it was interrupted or the backend failed, keeps what it stored: the next run
+sends only what is still missing, and its estimate covers only that.
+
+**The tokens** are counted as for a prompt; see
+[The token budget](#the-token-budget). The count is an estimate, above the
+model's own for prose, which is why the sentence says "about".
+
+**The time** comes from a rate idxr measured on this machine. After an
+embedding run that completed and embedded at least 8 passages, the index
+records the passages per second it achieved, with the model and the backend.
+A later estimate divides by that rate, and only when the model and the
+backend are the same. So the first run with a model says `time unknown`:
+there is no measurement yet, and a made-up rate would be worse than none.
+The same holds after a change of model, until the new model has run once. A
+run that was interrupted, whose backend failed, or that embedded fewer than
+8 passages records nothing and leaves the earlier rate as it was. The rate
+is a planning figure and can be stale: a slow network or a busy provider
+changes it, and the progress lines show the real pace. It is kept in the
+index, so removing the index forgets it.
+
+**The cost** is shown for a remote embedding backend when you have set its
+price, in US dollars per million tokens:
+
+```sh
+./idxr config set --embed-price 0.02
+```
+
+The setting is `search.embedding_price_per_million`, also `IDXR_EMBED_PRICE`;
+`--embed-price 0` unsets it. idxr has no table of prices and no other
+currency: take the number from your provider. The cost is the tokens times
+the price, divided by a million. It is written with two decimals from one
+cent, with four below that, and as `less than $0.0001` below that, so a real
+cost is never shown as nothing. The price changes only the estimate: nothing
+that is stored or sent depends on it.
+
+What the sentence says about the cost depends on the backend:
+
+| Embedding backend | Price | The sentence ends |
+| --- | --- | --- |
+| local | any | `no cost` |
+| remote | not set | with the time; it names no cost |
+| remote | set | `about $0.19` |
+
+A price of 0 means "not set", not "free". A remote backend without a price
+still bills per token: the estimate names the tokens so you can work the cost
+out, and it does not say `no cost`. A price that is set while the backend is
+local is not used, and the document then has 0 for both `cost_usd` and
+`price_per_million`.
+
+There is no confirmation prompt: the run states the estimate and goes on.
+Interrupt it if the figure is not what you want; what was already embedded
+is kept. See [Limits](#limits) for how far the figures can be off.
 
 ## Checking the machine
 
@@ -1095,6 +1195,14 @@ are added, and nothing is read or embedded again.
   window: the local service then cuts the prompt, and an API endpoint refuses
   it. For such notes, set `chat.context_tokens` below the model's real window
   to leave the difference free.
+- **The embedding estimate is an estimate.** Its token count is the same
+  conservative count, so it is above the provider's for prose and can be up
+  to three times too low for hexadecimal and base64 text. The cost follows
+  the tokens and the price you gave: a provider that counts tokens
+  differently, bills retries, or has changed its price bills another amount.
+  The time follows the last complete run with the same model and backend,
+  and a run that the backend slows or rejects part way takes longer. Use the
+  figures to plan, and the provider's invoice to account.
 - **A large window costs memory on the local service.** The local service is
   asked for the model's whole window, where idxr used to ask for 8192 tokens.
   A model loaded at its whole window needs far more memory and loads more

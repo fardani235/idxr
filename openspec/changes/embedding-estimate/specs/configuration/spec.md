@@ -8,7 +8,8 @@
 million tokens, where 0 means the price is not set and is the default. It SHALL
 be reachable with `--embed-price` and `IDXR_EMBED_PRICE`, shown by `idxr
 config`, and written by `idxr config set`. A negative, non-numeric, or
-non-finite value SHALL be rejected with the setting named.
+non-finite value, and a value above 1,000,000, SHALL be rejected with the
+setting named.
 
 #### Scenario: The default is shown
 
@@ -24,6 +25,12 @@ non-finite value SHALL be rejected with the setting named.
 
 - **WHEN** the price is negative or is not a number
 - **THEN** the configuration is rejected, and the problem names the setting
+
+#### Scenario: A price no provider charges
+
+- **WHEN** the price is above 1,000,000 US dollars per million tokens
+- **THEN** the configuration is rejected, and the problem names the setting
+  and the range
 
 #### Scenario: The other settings are kept
 

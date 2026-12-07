@@ -73,6 +73,7 @@ Flags, each with the environment variable that sets the same value:
     --embed-model model         IDXR_EMBED_MODEL         embedding model of the local service
     --remote-embed-model model  IDXR_REMOTE_EMBED_MODEL  embedding model of the API endpoint
     --tokenizer name            IDXR_TOKENIZER           keyword tokenizer: english, unicode, or trigram
+    --embed-price number        IDXR_EMBED_PRICE         US dollars per million embedding tokens; 0 is not set
   Services
     --local-url url             IDXR_LOCAL_URL           the local model service, on this machine
     --remote-url url            IDXR_REMOTE_URL          the API endpoint, https
@@ -92,6 +93,11 @@ words, unicode matches whole words of any language as written, and trigram
 matches any run of three or more characters inside a word. The next idxr
 index rebuilds the keyword index for a changed tokenizer from the passages it
 already holds; no file is read again and nothing is embedded again.
+
+The embedding price is what the API endpoint charges for embeddings. It is
+used only to estimate the cost of an embedding run before it starts, and it
+changes nothing that is stored or sent. Without it the estimate names the
+tokens and no cost.
 `
 
 // configFlag is one setting flag of the config command.
@@ -115,6 +121,7 @@ var configFlags = []configFlag{
 	{"embed-model", true, func(o *config.Overrides) **string { return &o.EmbeddingModel }},
 	{"remote-embed-model", true, func(o *config.Overrides) **string { return &o.RemoteEmbeddingModel }},
 	{"tokenizer", false, func(o *config.Overrides) **string { return &o.Tokenizer }},
+	{"embed-price", false, func(o *config.Overrides) **string { return &o.EmbeddingPrice }},
 	{"mail-address", true, func(o *config.Overrides) **string { return &o.MailAddress }},
 	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
 }
@@ -376,6 +383,14 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 	search := cfg.Search.Mode + ", tokenizer " + orNone(cfg.Search.Tokenizer)
 	if cfg.Search.Mode == config.SearchHybrid {
 		search += ", embeddings " + cfg.Search.EmbeddingBackend + ", model " + orNone(cfg.ActiveEmbeddingModel())
+	}
+	// The price is shown whatever the search mode, as the context window is:
+	// the value a later switch to remote embeddings would run with is not a
+	// surprise.
+	if cfg.Search.EmbeddingPricePerMillion == 0 {
+		search += ", embedding price not set (0)"
+	} else {
+		search += ", embedding price $" + config.FormatPrice(cfg.Search.EmbeddingPricePerMillion) + " per million tokens"
 	}
 	rows := [][2]string{
 		{"configuration", file},

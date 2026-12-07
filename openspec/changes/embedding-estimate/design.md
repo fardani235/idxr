@@ -103,10 +103,10 @@ and it is the price of an estimate that follows this project's own counting
 rules instead of a fixed character ratio.
 
 The figure is labelled "about", and the JSON says nothing about exactness: the
-value is always an estimate. When no chunk is pending, the scan is skipped, the
-plan stays nil, and no plan is attached to the `embed` progress events; the
-passages count and the progress total use `st.Chunks - st.Vectors`, so they
-agree with the scan.
+value is always an estimate. When no chunk is pending, the count query returns
+zero, the scan is skipped, the plan stays nil, and no plan is attached to the
+`embed` progress events. Otherwise the scan counts the passages together with
+their tokens, and that count is the progress total, so the two agree.
 
 ### The time comes from a recorded rate
 
@@ -201,11 +201,81 @@ not change: the addition is backward compatible.
 The only new stored value is a `meta` key, which the schema already allows.
 There is no schema version bump and no migration.
 
+### Decisions made while implementing
+
+These were open in the text above. Each was decided during the work, and is
+tested.
+
+- **The price has an upper bound of 1,000,000.** A dollar a token is far above
+  any real price. Without a bound, a price near the largest float makes the
+  cost infinite, and an infinite number cannot be written in the JSON
+  document: the run would end with "the result could not be written". The
+  bound is `config.MaxEmbeddingPricePerMillion`, the message names the range,
+  and the configuration spec says so. The indexer also treats a price that is
+  not a finite number above zero as no price, because its field can be set
+  by any caller.
+- **A flag or variable writes the price as a plain decimal.** Digits, and an
+  optional fraction with digits on both sides of the point: `0.02`, `2`. An
+  exponent, a sign, a hexadecimal number, `inf`, and `nan` are refused as "not
+  a number of US dollars per million tokens", with the setting and the flag or
+  variable named. A minus sign is read, so a negative number is refused by
+  `Normalize` with the range named, as `chat.context_tokens` does. An empty
+  `--embed-price` is a usage error; `--embed-price 0` unsets the price.
+- **The search row** ends `embedding price not set (0)`, or
+  `embedding price $0.02 per million tokens`, in the manner of the context
+  window on the chat row.
+- **`Seconds` is kept to milliseconds and is never 0 when known.** A known
+  time shorter than a millisecond is 0.001, so 0 keeps its one meaning. A
+  recorded rate that is not a finite number above zero, or that gives more
+  than a hundred years, is not a measurement: the time is then unknown. The
+  index is a file, and a value in it is not trusted to be what this program
+  wrote; the record is also read only up to 4096 bytes.
+- **A failure to read the rate leaves the time unknown.** It does not stop
+  the run: the estimate is advice.
+- **Durations** show the two largest units and drop a second unit of zero:
+  `40s`, `2m`, `2m 10s`, `1h`, `1h 2m`, and `3d 4h` from a day up. Seconds are
+  rounded to the nearest whole one, minutes and hours likewise in the longer
+  forms, and a known time under a second is `1s`.
+- **The cost in the sentence** groups thousands (`about $1,234.50`). When a
+  cost applies and comes out below $0.0001, including one too small for the
+  number type to hold, the sentence says `less than $0.0001`.
+- **`cost_usd` is never 0 when a cost applies.** A cost below the six decimal
+  places is written as 0.000001, because 0 means that no cost is shown. The
+  sentence rule and the document rule both decide "a cost applies" from
+  `remote` and `price_per_million`, through `EmbedPlan.Priced`.
+- **The pending passages are counted by the rule the batches use.** The text
+  above takes the count from `st.Chunks - st.Vectors`. In a damaged index
+  that holds vectors without a chunk, that difference is too small or
+  negative while passages are still sent, so a run could embed with no
+  estimate, or with one that names fewer passages than its tokens are for.
+  The run instead counts the chunks without a vector with the query the
+  batches are fetched by; zero skips the scan and leaves the plan nil, and
+  otherwise the scan counts the passages together with their tokens, and the
+  progress total is that number.
+- **The token sum stops at the largest integer** instead of wrapping around.
+- **The scan has a test seam.** `Store.pendingStep` runs after each text the
+  scan reads, so a test can interrupt the estimate between two rows and check
+  that no plan is made.
+- **A run that stops still carries its estimate.** `Summary.EmbedPlan` is set
+  before the first request, so the document of an interrupted run, or of one
+  whose backend failed, has the `embedding` object: it is what the run set
+  out to send. `null` means the run embedded nothing: search is by keyword, or
+  every passage already had an embedding.
+- **`ask` writes the line and nothing else.** Its JSON document is unchanged;
+  the specification asks only for the line.
+- **`progressEvery` is a variable**, so a test can make every progress line
+  due and check the order of the estimate and the first "embedded" line.
+- **The rate is not removed when the model changes.** It stays on record for
+  the old model and backend and is simply not used, so going back to that
+  model has a time at once. The next successful run of at least 8 passages
+  replaces it.
+
 ## Risks / Trade-offs
 
 - **The token count is conservative, not exact.** It is at or above the
-  model's own count for prose and can be far above for hexadecimal or base64
-  runs, as `llm.Estimate` documents. The README already states that limit.
+  model's own count for prose and can be far below for hexadecimal or base64
+  runs, where the model may spend up to three times the estimate. The README
+  states that limit.
 - **The first run with a model has no time estimate.** That is deliberate; a
   made-up rate would be worse than none.
 - **A recorded rate can be stale.** A slow network or a busy provider changes

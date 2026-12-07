@@ -619,6 +619,12 @@ func (a *App) indexingView() string {
 	out = append(out, "  "+bar+count)
 	out = append(out, "  "+a.th.dim.Render(fit(label+" "+safetext.Line(p.Path), inner)))
 	out = append(out, "")
+	if p.Phase == "embed" && p.Plan != nil {
+		// The estimate, in the words the commands write. Every event of the
+		// embedding run carries it, so it stays while the count moves.
+		out = append(out, indent(wrap(p.Plan.Sentence(), inner), "  ")...)
+		out = append(out, "")
+	}
 	if a.idxStopping {
 		out = append(out, indent(wrap("Cancelling… the previous index stays usable.", inner), "  ")...)
 	} else {

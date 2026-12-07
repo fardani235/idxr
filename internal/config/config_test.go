@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -367,5 +368,111 @@ func TestTokenizerRoundTrip(t *testing.T) {
 	}
 	if _, _, err = Load(path); err == nil || !strings.Contains(err.Error(), "search.tokenizer") {
 		t.Fatalf("an unknown tokenizer in the file: %v", err)
+	}
+}
+
+// embedding-estimate, task 1.1: the embedding price defaults to 0, which
+// means it is not set; a number of dollars from 0 up is kept; anything else
+// is refused with the setting named; and the file round-trips it.
+func TestEmbeddingPrice(t *testing.T) {
+	if p := Default().Search.EmbeddingPricePerMillion; p != 0 {
+		t.Fatalf("default price %v", p)
+	}
+	for _, good := range []float64{0, 0.02, 0.13, 1e-7, 2, MaxEmbeddingPricePerMillion} {
+		c := Default()
+		c.Search.EmbeddingPricePerMillion = good
+		if err := c.Normalize(); err != nil || c.Search.EmbeddingPricePerMillion != good {
+			t.Errorf("price %v: %v, %v", good, c.Search.EmbeddingPricePerMillion, err)
+		}
+	}
+	negativeZero := math.Copysign(0, -1)
+	c := Default()
+	c.Search.EmbeddingPricePerMillion = negativeZero
+	if err := c.Normalize(); err != nil || math.Signbit(c.Search.EmbeddingPricePerMillion) {
+		t.Errorf("negative zero is zero, and is kept as 0: %v", err)
+	}
+	for _, bad := range []float64{-0.02, -1, math.SmallestNonzeroFloat64 * -1, math.NaN(), math.Inf(1), math.Inf(-1),
+		MaxEmbeddingPricePerMillion + 1, math.MaxFloat64} {
+		c := Default()
+		c.Search.EmbeddingPricePerMillion = bad
+		err := c.Normalize()
+		if err == nil {
+			t.Errorf("price %v was accepted", bad)
+			continue
+		}
+		if msg := err.Error(); !strings.HasPrefix(msg, "search.embedding_price_per_million ") || len(msg) > 200 {
+			t.Errorf("price %v: %q", bad, msg)
+		}
+	}
+
+	// The price is no part of the index settings: changing it rebuilds
+	// nothing and re-reads nothing.
+	a, b := Default(), Default()
+	b.Search.EmbeddingPricePerMillion = 0.13
+	if a.Settings() != b.Settings() || a.Settings().ChunkFingerprint() != b.Settings().ChunkFingerprint() {
+		t.Fatal("the price reached the index settings")
+	}
+	// Nor of what is sent where: it needs no new confirmation.
+	a.Search.Mode, a.Search.EmbeddingBackend = SearchHybrid, EmbedRemote
+	b.Search.Mode, b.Search.EmbeddingBackend = SearchHybrid, EmbedRemote
+	if a.EgressIdentity() != b.EgressIdentity() || a.EmbeddingIdentity() != b.EmbeddingIdentity() {
+		t.Fatal("the price changed an identity")
+	}
+
+	// Saved and loaded, as a number.
+	path := filepath.Join(t.TempDir(), "config.json")
+	saved := Default()
+	saved.Folder = "/notes"
+	saved.Search.EmbeddingPricePerMillion = 0.02
+	if err := Save(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), `"embedding_price_per_million": 0.02`) {
+		t.Fatalf("the file holds:\n%s", data)
+	}
+	got, _, err := Load(path)
+	if err != nil || got.Search.EmbeddingPricePerMillion != 0.02 {
+		t.Fatalf("%v, %v", got.Search.EmbeddingPricePerMillion, err)
+	}
+	// A file that predates the setting has no price.
+	if err := os.WriteFile(path, []byte(`{"folder": "/notes", "search": {"mode": "keyword"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err = Load(path); err != nil || got.Search.EmbeddingPricePerMillion != 0 {
+		t.Fatalf("%v, %v", got.Search.EmbeddingPricePerMillion, err)
+	}
+	// A file with a value that is not a usable price is refused, and the
+	// message names the setting.
+	for _, value := range []string{`-0.5`, `"0.02"`, `"cheap"`, `1e999`, `-1e999`, `2000000`, `true`, `[0.02]`, `{}`} {
+		content := `{"folder": "/notes", "search": {"embedding_price_per_million": ` + value + `}}`
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "embedding_price_per_million") {
+			t.Errorf("%s in the file: %v", value, err)
+		}
+	}
+	// null is "no value", as for every setting.
+	if err := os.WriteFile(path, []byte(`{"folder": "/notes", "search": {"embedding_price_per_million": null}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err = Load(path); err != nil || got.Search.EmbeddingPricePerMillion != 0 {
+		t.Fatalf("null: %v, %v", got.Search.EmbeddingPricePerMillion, err)
+	}
+}
+
+func TestFormatPrice(t *testing.T) {
+	for in, want := range map[float64]string{
+		0: "0", 0.02: "0.02", 0.13: "0.13", 2: "2", 1000000: "1000000", 0.0000001: "0.0000001", -1.5: "-1.5",
+	} {
+		if got := FormatPrice(in); got != want {
+			t.Errorf("%v: %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), math.MaxFloat64, math.SmallestNonzeroFloat64} {
+		if got := FormatPrice(in); got == "" || len(got) > 40 {
+			t.Errorf("%v: %q", in, got)
+		}
 	}
 }

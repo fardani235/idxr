@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -64,6 +65,40 @@ type indexDocument struct {
 	// table for a changed tokenizer, from the passages already stored.
 	Tokenizer      string `json:"tokenizer"`
 	KeywordRebuilt bool   `json:"keyword_rebuilt"`
+	// Embedding is the estimate the run made before its first embedding
+	// request, or null when no passage lacked a vector. A run that was
+	// interrupted or whose backend failed still carries what it set out to
+	// embed.
+	Embedding *embeddingDocument `json:"embedding"`
+}
+
+// embeddingDocument is the embedding estimate in the index document. Every
+// figure is an estimate. Seconds is 0 when the time is unknown. CostUSD and
+// PricePerMillion are 0 when no cost is shown: the backend is local, or no
+// price is set.
+type embeddingDocument struct {
+	Passages        int     `json:"passages"`
+	Tokens          int     `json:"tokens"`
+	Seconds         float64 `json:"seconds"`
+	CostUSD         float64 `json:"cost_usd"`
+	PricePerMillion float64 `json:"price_per_million"`
+	Remote          bool    `json:"remote"`
+}
+
+// embeddingEstimate is a plan as the document carries it, or nil without a
+// plan. The cost is rounded to six decimal places. A cost that applies and
+// is smaller than that is written as the smallest value the six places hold,
+// not as 0, which means that no cost is shown.
+func embeddingEstimate(p *index.EmbedPlan) *embeddingDocument {
+	if p == nil {
+		return nil
+	}
+	d := &embeddingDocument{Passages: p.Passages, Tokens: p.Tokens, Seconds: p.Seconds, Remote: p.Remote}
+	if p.Priced() {
+		d.PricePerMillion = p.PricePerMillion
+		d.CostUSD = max(math.Round(p.CostUSD*1e6)/1e6, 0.000001)
+	}
+	return d
 }
 
 // sizesTimeout bounds measuring the index for the document of a run that did
@@ -76,18 +111,26 @@ type problemDocument struct {
 	Reason string `json:"reason"`
 }
 
-// progressEvery is the least time between two progress lines.
-const progressEvery = 2 * time.Second
+// progressEvery is the least time between two progress lines. It is a
+// variable so a test can shorten it.
+var progressEvery = 2 * time.Second
 
-// progressLines returns an indexing progress callback that writes a line to
-// standard error now and then, and nothing when quiet.
+// progressLines returns an indexing progress callback that writes to
+// standard error. It always returns a callback, because one line is a result
+// and not progress: the embedding estimate, written once, the first time an
+// "embed" event carries a plan. That is before the first embedding request
+// and before any "embedded ... of ..." line, whatever the time since the
+// last line, and quiet does not hide it. Everything else is progress: a line
+// now and then, and nothing when quiet.
 func (e *cmdEnv) progressLines(quiet bool) func(index.Progress) {
-	if quiet {
-		return nil
-	}
 	last := time.Now()
+	estimated := false
 	return func(p index.Progress) {
-		if p.Done == 0 || time.Since(last) < progressEvery {
+		if p.Phase == "embed" && p.Plan != nil && !estimated {
+			estimated = true
+			e.say(p.Plan.Sentence())
+		}
+		if quiet || p.Done == 0 || time.Since(last) < progressEvery {
 			return
 		}
 		last = time.Now()
@@ -242,6 +285,7 @@ func runIndex(e *cmdEnv, args []string) int {
 	doc.Indexed, doc.Unchanged, doc.Removed = sum.Indexed, sum.Unchanged, sum.Removed
 	doc.Rebuilt = sum.Rebuilt
 	doc.Tokenizer, doc.KeywordRebuilt = sum.Tokenizer, sum.KeywordRebuilt
+	doc.Embedding = embeddingEstimate(sum.EmbedPlan)
 	doc.Maintained, doc.IndexBytes, doc.VectorBytes = sum.Maintained, sum.IndexBytes, sum.VectorBytes
 	if sum.VectorIndex != "" {
 		doc.VectorIndex = sum.VectorIndex

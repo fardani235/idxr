@@ -191,6 +191,13 @@ type Store struct {
 	// does any work, so a test can exercise the warning a failed tidying
 	// run produces without damaging the index.
 	maintainErr error
+	// rateWriteErr is a test seam: when set, the embedding rate is not
+	// written and this is the error, so a test can exercise the warning of a
+	// rate that could not be recorded.
+	rateWriteErr error
+	// pendingStep is a test seam: when set, PendingText calls it after each
+	// row it reads, so a test can interrupt the scan between two texts.
+	pendingStep func() error
 }
 
 // Open opens the index at path, creating it with the current schema when the
