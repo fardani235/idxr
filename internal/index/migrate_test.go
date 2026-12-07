@@ -65,6 +65,7 @@ func makeVersion1(t *testing.T, s *Store) {
 		`DROP TABLE vector_lists`,
 		`DROP INDEX vectors_dims`,
 		`DELETE FROM meta WHERE key LIKE 'vector_index_%'`,
+		`DELETE FROM meta WHERE key = 'search_tokenizer'`,
 		`UPDATE meta SET value = '1' WHERE key = 'schema_version'`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
@@ -208,12 +209,16 @@ func TestShippedMigrations(t *testing.T) {
 	if plan, err := PlanUpgrade("0"); err != nil || !plan.Destructive || plan.Reason == "" {
 		t.Fatalf("version 0: %+v %v", plan, err)
 	}
-	if plan, err := PlanUpgrade("1"); err != nil || plan.Destructive || len(plan.Steps) != 1 || plan.Steps[0].To != 2 {
+	if plan, err := PlanUpgrade("1"); err != nil || plan.Destructive || len(plan.Steps) != 2 ||
+		plan.Steps[0].To != 2 || plan.Steps[1].To != 3 {
 		t.Fatalf("version 1: %+v %v", plan, err)
 	}
+	if plan, err := PlanUpgrade("2"); err != nil || plan.Destructive || len(plan.Steps) != 1 || plan.Steps[0].To != 3 {
+		t.Fatalf("version 2: %+v %v", plan, err)
+	}
 	var newer *NewerSchemaError
-	if _, err := PlanUpgrade("3"); !errors.As(err, &newer) {
-		t.Fatalf("version 3: %v", err)
+	if _, err := PlanUpgrade("4"); !errors.As(err, &newer) {
+		t.Fatalf("version 4: %v", err)
 	}
 
 	noop := func(context.Context, *sql.Tx) error { return nil }
@@ -410,7 +415,7 @@ func TestUpgradeInterruptedInAStep(t *testing.T) {
 // Task 1.2: an index written by a newer build is refused, by every open, and
 // is not touched. It is refused at once, without waiting for a writer.
 func TestNewerIndexIsRefused(t *testing.T) {
-	for _, version := range []string{"3", "999", strings.Repeat("7", 64)} {
+	for _, version := range []string{"4", "999", strings.Repeat("7", 64)} {
 		file := embeddedIndex(t)
 		setVersion(t, file, version)
 		sum := fileSum(t, file)
@@ -427,12 +432,12 @@ func TestNewerIndexIsRefused(t *testing.T) {
 		if !errors.As(err, &newer) || s != nil || rebuilt != "" {
 			t.Fatalf("version %s: store %v, rebuilt %q, err %v", version, s, rebuilt, err)
 		}
-		if newer.Path != file || newer.Found != version || newer.Build != 2 {
+		if newer.Path != file || newer.Found != version || newer.Build != 3 {
 			t.Fatalf("newer = %+v", newer)
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "newer build") || !strings.Contains(msg, shortVersion(version)) ||
-			!strings.Contains(msg, "this build uses 2") || len(msg) > len(file)+300 {
+			!strings.Contains(msg, "this build uses 3") || len(msg) > len(file)+300 {
 			t.Fatalf("message: %s", msg)
 		}
 

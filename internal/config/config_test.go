@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"idxr/internal/settings"
+	"idxr/internal/tokenizer"
 )
 
 // Task 6.2: mode 0600, and unknown keys survive a rewrite.
@@ -186,6 +189,21 @@ func TestConfigHasNoSecretField(t *testing.T) {
 				}
 				continue
 			}
+			if prefix+k == "search.tokenizer" {
+				// The name of a tokenizer, not a token: the field holds one
+				// of three fixed names, and Normalize refuses anything else,
+				// so it cannot carry a secret through a load or a save.
+				name, _ := v.(string)
+				if _, err := tokenizer.Parse(name); err != nil {
+					t.Errorf("search.tokenizer default: %v", err)
+				}
+				c := Default()
+				c.Search.Tokenizer = "sk-0123456789abcdef"
+				if err := c.Normalize(); err == nil {
+					t.Error("search.tokenizer accepted free text")
+				}
+				continue
+			}
 			for _, word := range []string{"key", "secret", "token", "password"} {
 				if strings.Contains(lower, word) && !strings.HasPrefix(lower, "keyring_") {
 					t.Errorf("configuration field %s%s could hold a secret", prefix, k)
@@ -260,5 +278,94 @@ func TestLoadRefusesASpecialFile(t *testing.T) {
 	// A directory is refused too.
 	if _, _, err := Load(t.TempDir()); err == nil {
 		t.Fatal("a directory was read as the configuration")
+	}
+}
+
+// language-aware-search, tasks 1.2 and 1.3: the tokenizer has a default, is
+// held to its three names, and reaches the index settings.
+func TestSearchTokenizer(t *testing.T) {
+	d := Default()
+	if d.Search.Tokenizer != "english" {
+		t.Fatalf("default tokenizer %q", d.Search.Tokenizer)
+	}
+	// A file that predates the setting gets the default.
+	c := Default()
+	c.Search.Tokenizer = ""
+	if err := c.Normalize(); err != nil || c.Search.Tokenizer != "english" {
+		t.Fatalf("%q, %v", c.Search.Tokenizer, err)
+	}
+	for _, typ := range tokenizer.All() {
+		c := Default()
+		c.Search.Tokenizer = typ.String()
+		if err := c.Normalize(); err != nil || c.Search.Tokenizer != typ.String() {
+			t.Fatalf("%s: %q, %v", typ, c.Search.Tokenizer, err)
+		}
+		if got := c.Settings().Tokenizer; got != typ {
+			t.Fatalf("%s: settings carry %q", typ, got)
+		}
+	}
+	for _, bad := range []string{
+		"Trigram", " unicode", "porter", "icu", "english'); DROP TABLE chunks; --", "trigram case_sensitive 1",
+		"x\x1b[2J", strings.Repeat("t", 4000),
+	} {
+		c := Default()
+		c.Search.Tokenizer = bad
+		err := c.Normalize()
+		if err == nil {
+			t.Errorf("tokenizer %q was accepted", bad)
+			continue
+		}
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "search.tokenizer ") || !strings.Contains(msg, tokenizer.Names) ||
+			strings.ContainsRune(msg, 0x1b) || len(msg) > 200 {
+			t.Errorf("tokenizer %q: %q", bad, msg)
+		}
+		// Whatever the text, it never becomes a table definition.
+		if c.Settings().Validate() == nil || c.Settings().Tokenizer.SQL() != "" {
+			t.Errorf("tokenizer %q reached the index settings", bad)
+		}
+	}
+}
+
+// The first run shows and uses a configuration that was never normalized.
+// It must still name a tokenizer and pass validation.
+func TestSettingsKeepTheDefaultTokenizerWhenNoneIsSet(t *testing.T) {
+	var c Config // not Default(), and not normalized
+	s := c.Settings()
+	if s.Tokenizer != settings.Default().Tokenizer || s.Tokenizer != tokenizer.English {
+		t.Fatalf("tokenizer %q", s.Tokenizer)
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Default().Settings().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The setting survives a save and a load, and a file without it loads.
+func TestTokenizerRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := Default()
+	c.Folder = "/notes"
+	c.Search.Tokenizer = "unicode"
+	if err := Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := Load(path)
+	if err != nil || got.Search.Tokenizer != "unicode" {
+		t.Fatalf("%q, %v", got.Search.Tokenizer, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"folder": "/notes", "search": {"mode": "keyword"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err = Load(path); err != nil || got.Search.Tokenizer != "english" {
+		t.Fatalf("%q, %v", got.Search.Tokenizer, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"folder": "/notes", "search": {"tokenizer": "icu"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = Load(path); err == nil || !strings.Contains(err.Error(), "search.tokenizer") {
+		t.Fatalf("an unknown tokenizer in the file: %v", err)
 	}
 }

@@ -728,7 +728,7 @@ func TestIndexOfAnotherSchemaVersion(t *testing.T) {
 	// deletes it, so it is a failure with the two ways out.
 	before := tree(t, b.base)
 	r := b.run()
-	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 2); this build refuses it and leaves it as it is", "use the newer idxr")
+	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 3); this build refuses it and leaves it as it is", "use the newer idxr")
 	if r.OK() || !strings.Contains(c.Hint, "remove the index file and run idxr index") {
 		t.Fatalf("a newer index: %+v", c)
 	}

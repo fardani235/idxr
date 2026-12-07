@@ -19,6 +19,7 @@ import (
 
 	"idxr/internal/doctor"
 	"idxr/internal/extract"
+	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/mail"
 	"idxr/internal/safetext"
@@ -72,6 +73,19 @@ type cmdEnv struct {
 	// readPassword reads the app password with echo off; nil means the
 	// terminal on standard input.
 	readPassword func() (string, error)
+	// beforeIndex is a test seam: when set, index and ask call it with the
+	// session and the indexer just before the indexing run starts.
+	beforeIndex func(*idxsession.Session, *index.Indexer)
+}
+
+// indexer is the session's indexer for a command, with progress lines
+// unless quiet.
+func (e *cmdEnv) indexer(sess *idxsession.Session, quiet bool) *index.Indexer {
+	ix := sess.Indexer(e.progressLines(quiet))
+	if e.beforeIndex != nil {
+		e.beforeIndex(sess, ix)
+	}
+	return ix
 }
 
 // dispatch reports which non-interactive command the arguments name. A

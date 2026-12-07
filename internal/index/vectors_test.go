@@ -80,8 +80,8 @@ func mapCounts(t testing.TB, s *Store) (mapped, lists, recorded int) {
 }
 
 // 1.1: an index a version 1 build wrote, with chunks and vectors, is
-// upgraded in place by the step this build ships. Nothing is read or
-// embedded again, and an index of version 3 is refused.
+// upgraded in place by the two steps this build ships. Nothing is read or
+// embedded again, and an index of version 4 is refused.
 func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	file := embeddedIndex(t) // a version 1 index: no vector index tables
 	before, version := countsOf(t, file)
@@ -92,7 +92,7 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	// A run that may not write refuses it, and says an upgrade is next.
 	var schema *SchemaError
 	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Plan == nil ||
-		schema.Plan.Destructive || len(schema.Plan.Steps) != 1 || schema.Plan.To != 2 {
+		schema.Plan.Destructive || len(schema.Plan.Steps) != 2 || schema.Plan.To != 3 {
 		t.Fatalf("read-only open of a version 1 index: %v", err)
 	}
 
@@ -100,8 +100,12 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	if err != nil || rebuilt != "" {
 		t.Fatalf("upgrade: rebuilt %q, %v", rebuilt, err)
 	}
-	if v, _ := s.Meta(MetaSchemaVersion); v != "2" || SchemaVersion != "2" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "3" || SchemaVersion != "3" {
 		t.Fatalf("version after the upgrade: %q", v)
+	}
+	// The second step records what a version 1 index was built with.
+	if v, _ := s.Meta(MetaSearchTokenizer); v != "english" {
+		t.Fatalf("recorded tokenizer after the upgrade: %q", v)
 	}
 	if after := countRows(t, s); after != before {
 		t.Fatalf("rows changed: before %+v after %+v", before, after)
@@ -148,12 +152,12 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	}
 	ix.Store.Close()
 
-	// Version 3 is a newer build's: refused and untouched.
-	setVersion(t, file, "3")
+	// Version 4 is a newer build's: refused and untouched.
+	setVersion(t, file, "4")
 	state := fileSum(t, file)
 	var newer *NewerSchemaError
-	if s, _, err := OpenUpgrade(context.Background(), file); !errors.As(err, &newer) || s != nil || newer.Build != 2 {
-		t.Fatalf("a version 3 index: %v", err)
+	if s, _, err := OpenUpgrade(context.Background(), file); !errors.As(err, &newer) || s != nil || newer.Build != 3 {
+		t.Fatalf("a version 4 index: %v", err)
 	}
 	if fileSum(t, file) != state {
 		t.Fatal("the newer index was changed")

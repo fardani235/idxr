@@ -6,6 +6,8 @@ package settings
 import (
 	"errors"
 	"fmt"
+
+	"idxr/internal/tokenizer"
 )
 
 // DefaultEmbeddingModel is the local embedding model named in the setup
@@ -29,6 +31,10 @@ type Settings struct {
 	MinFileLetters int
 	// EmbeddingModel names the model used for meaning-based search.
 	EmbeddingModel string
+	// Tokenizer is the tokenizer the keyword index is built with. It is not
+	// part of ChunkFingerprint: changing it rebuilds the full-text table from
+	// the stored passages and reads no file again.
+	Tokenizer tokenizer.Type
 }
 
 // Default returns the starting values from design.md.
@@ -39,6 +45,7 @@ func Default() Settings {
 		MinPageChars:   40,
 		MinFileLetters: 40,
 		EmbeddingModel: DefaultEmbeddingModel,
+		Tokenizer:      tokenizer.Default,
 	}
 }
 
@@ -59,12 +66,20 @@ func (s Settings) Validate() error {
 	if s.MinPageChars < 0 || s.MinFileLetters < 0 {
 		return errors.New("minimum text values cannot be negative")
 	}
+	// The zero value is refused too, so a Settings built by hand without a
+	// tokenizer fails here and not when a table is created.
+	if !s.Tokenizer.Valid() {
+		_, err := tokenizer.Parse(s.Tokenizer.String())
+		return fmt.Errorf("search tokenizer %w", err)
+	}
 	return nil
 }
 
 // ChunkFingerprint identifies the values that decide chunk boundaries. The
 // embedding model is tracked separately, because changing it invalidates only
-// the vectors and not the chunks.
+// the vectors and not the chunks. The tokenizer is left out on purpose: it
+// changes the full-text table and not the boundaries, and a changed
+// fingerprint re-reads and re-embeds the whole corpus.
 func (s Settings) ChunkFingerprint() string {
 	return fmt.Sprintf("v1;max=%d;overlap=%d;minpage=%d;minfile=%d",
 		s.ChunkMaxChars, s.ChunkOverlap, s.MinPageChars, s.MinFileLetters)

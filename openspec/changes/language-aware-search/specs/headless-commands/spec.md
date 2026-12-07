@@ -5,8 +5,8 @@
 ### Requirement: The index document carries the keyword tokenizer
 
 With `--json`, the `index` document SHALL carry `tokenizer`, the tokenizer the
-run used, and `keyword_rebuilt`, whether this run rebuilt the full-text table
-for a changed tokenizer. The text summary SHALL stay one sentence. A result
+run used, and `keyword_rebuilt`, whether this run rebuilt the full-text table.
+The text summary SHALL stay one sentence. A result
 line on standard error SHALL say when the keyword index was rebuilt, and
 `--quiet` SHALL NOT hide it.
 

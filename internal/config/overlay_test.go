@@ -26,6 +26,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		"IDXR_SEARCH": "hybrid", "IDXR_EMBED_BACKEND": "remote", "IDXR_EMBED_MODEL": "embed-local",
 		"IDXR_REMOTE_EMBED_MODEL": "embed-remote", "IDXR_CONTEXT_TOKENS": "32768",
 		"IDXR_MAIL_ADDRESS": "a@example.com", "IDXR_MAIL_FOLDER": "/mail",
+		"IDXR_TOKENIZER": "trigram",
 	}
 	if len(values) != len(EnvNames()) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
@@ -34,7 +35,8 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 	want.Folder = "/env"
 	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x", ContextTokens: 32768}
 	want.Local.URL, want.Remote.URL = "http://127.0.0.1:9", "https://api.example.com/v1"
-	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote"}
+	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote",
+		Tokenizer: "trigram"}
 	want.Mail = Mail{Address: "a@example.com", Folder: "/mail"}
 
 	got, err := Apply(base(), env(values), Overrides{})
@@ -51,6 +53,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		Search: str("hybrid"), EmbeddingBackend: str("remote"), EmbeddingModel: str("embed-local"),
 		RemoteEmbeddingModel: str("embed-remote"), ContextTokens: str("32768"),
 		MailAddress: str("a@example.com"), MailFolder: str("/mail"),
+		Tokenizer: str("trigram"),
 	}
 	got, err = Apply(base(), nil, o)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -137,6 +140,11 @@ func TestApplyRejectsABadValueAndNamesItsSource(t *testing.T) {
 		{nil, Overrides{ContextTokens: str("0x1000")}, []string{"chat.context_tokens", "--context-tokens"}},
 		{nil, Overrides{ContextTokens: str("99999999999999999999999")}, []string{"chat.context_tokens", "--context-tokens"}},
 		{nil, Overrides{ContextTokens: str("")}, []string{"chat.context_tokens", "--context-tokens"}},
+		// The tokenizer is one of three names, in their canonical form.
+		{map[string]string{"IDXR_TOKENIZER": "icu"}, Overrides{}, []string{"search.tokenizer", "english, unicode, trigram", "IDXR_TOKENIZER"}},
+		{nil, Overrides{Tokenizer: str("Trigram")}, []string{"search.tokenizer", "--tokenizer"}},
+		{nil, Overrides{Tokenizer: str("porter unicode61', content='")}, []string{"search.tokenizer", "--tokenizer"}},
+		{map[string]string{"IDXR_TOKENIZER": "unicode"}, Overrides{Tokenizer: str("ngram")}, []string{"ngram", "--tokenizer"}},
 		// The flag is what is used, so the flag is what is blamed.
 		{map[string]string{"IDXR_CONTEXT_TOKENS": "4096"}, Overrides{ContextTokens: str("many")}, []string{"many", "--context-tokens"}},
 	}

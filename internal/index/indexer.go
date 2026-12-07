@@ -119,6 +119,13 @@ type Summary struct {
 	VectorBuild    time.Duration
 	VectorLists    int
 	VectorAssigned int
+	// Tokenizer is the keyword tokenizer the run was asked for, one of the
+	// tokenizer names. It is set before anything else, so a run that ends
+	// early still names it. KeywordRebuilt says this run replaced the
+	// full-text table, because the recorded tokenizer was another one; the
+	// stored passages and vectors were kept.
+	Tokenizer      string
+	KeywordRebuilt bool
 }
 
 // Indexer brings an index up to date with a folder.
@@ -156,6 +163,10 @@ type Indexer struct {
 // cancel are current, the rest keep their previous state.
 func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 	sum := Summary{Rebuilt: ix.RebuildReason}
+	if ix.Settings.Tokenizer.Valid() {
+		// Only a real tokenizer is named: the summary is printed.
+		sum.Tokenizer = ix.Settings.Tokenizer.String()
+	}
 	if err := ix.Settings.Validate(); err != nil {
 		return sum, err
 	}
@@ -180,6 +191,13 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 	}
 	if err := ix.syncMeta(&sum); err != nil {
 		return sum, err
+	}
+	// After syncMeta, which may delete every passage through the old
+	// triggers, and before the walk, which writes passages through the new
+	// ones. It is not skipped when the index was rebuilt: the table would
+	// keep the old tokenizer while the setting says another.
+	if err := ix.syncTokenizer(ctx, &sum); err != nil {
+		return ix.finish(ctx, sum, err)
 	}
 
 	found, err := extract.Walk(ctx, ix.Root)
@@ -399,6 +417,36 @@ func (ix *Indexer) progress(phase string, done, total int, path string) {
 	if ix.OnProgress != nil {
 		ix.OnProgress(Progress{Phase: phase, Done: done, Total: total, Path: path})
 	}
+}
+
+// syncTokenizer rebuilds the full-text table when the index was built with a
+// tokenizer other than the configured one, or when the table is missing. Only
+// that table changes: no file is read, no passage is chunked again, and no
+// vector is computed.
+//
+// A recorded value that is not a tokenizer is repaired the same way. The
+// table is replaced whole, so what it was built with does not matter, and
+// leaving it would leave an index no question can use.
+func (ix *Indexer) syncTokenizer(ctx context.Context, sum *Summary) error {
+	want := ix.Settings.Tokenizer
+	have, err := ix.Store.KeywordTokenizer()
+	if _, unknown := errors.AsType[*TokenizerError](err); err != nil && !unknown {
+		return err
+	}
+	if err == nil && have == want {
+		present, err := ix.Store.HasKeywordTable()
+		if err != nil {
+			return err
+		}
+		if present {
+			return nil
+		}
+	}
+	if err := ix.Store.RebuildKeyword(ctx, want); err != nil {
+		return err
+	}
+	sum.KeywordRebuilt = true
+	return nil
 }
 
 // syncMeta records the folder and the chunk settings. When the chunk

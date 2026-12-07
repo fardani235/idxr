@@ -45,6 +45,9 @@ func (s *Store) Maintain(ctx context.Context) (Maintenance, error) {
 	if s.ro != nil {
 		return m, errors.New("the index is open read-only")
 	}
+	if s.maintainErr != nil {
+		return m, s.maintainErr
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO chunks_fts(chunks_fts) VALUES ('optimize')`); err != nil {
 		return m, fmt.Errorf("optimise the full-text index: %w", err)
 	}

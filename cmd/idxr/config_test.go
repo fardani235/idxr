@@ -192,7 +192,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		"configuration  " + d.cfgPath + ", version 1",
 		"folder         " + d.notes,
 		"chat           none, context window automatic (0)",
-		"search         keyword",
+		"search         keyword, tokenizer english",
 		"local          http://localhost:11434",
 		"remote         https://api.openai.com/v1",
 		"credential     keyring idxr, account api-key, env IDXR_API_KEY",
@@ -215,7 +215,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		t.Fatalf("%v", doc)
 	}
 	if cfg["version"] != 1.0 || cfg["folder"] != d.notes || cfg["chat"].(map[string]any)["backend"] != "none" ||
-		cfg["search"].(map[string]any)["mode"] != "keyword" {
+		cfg["search"].(map[string]any)["mode"] != "keyword" || cfg["search"].(map[string]any)["tokenizer"] != "english" {
 		t.Fatalf("%v", cfg)
 	}
 
@@ -223,7 +223,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 	r = d.run("config", "--chat", "local", "--local-model", "llama3.2", "--search", "hybrid")
 	wantStatus(t, r, exitOK)
 	for _, line := range []string{
-		"chat           local, model llama3.2, context window automatic (0)\n", "search         hybrid, embeddings local, model nomic-embed-text\n",
+		"chat           local, model llama3.2, context window automatic (0)\n", "search         hybrid, tokenizer english, embeddings local, model nomic-embed-text\n",
 		"overrides      --chat, --local-model, --search\n",
 	} {
 		if !strings.Contains(r.stdout, line) {

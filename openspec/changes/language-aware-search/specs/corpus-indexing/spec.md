@@ -72,3 +72,42 @@ keyword index was rebuilt.
 - **WHEN** the transaction that rebuilds the keyword index fails
 - **THEN** the old table and the old recorded tokenizer remain, and the next
   question still works
+
+### Requirement: The recorded tokenizer is read with the keyword index
+
+The recorded tokenizer and the keyword index SHALL be read together, so a
+query is never built for one tokenizer and run against the index of another.
+A recorded tokenizer that is not `english`, `unicode`, or `trigram` SHALL fail
+the question with a reason that names it, and SHALL NOT be searched by another
+tokenizer's rules. The next indexing run SHALL rebuild the keyword index for
+the configured tokenizer and record it.
+
+#### Scenario: A rebuild commits while a question is searched
+
+- **WHEN** a keyword rebuild commits after a question read the recorded
+  tokenizer and before it searched
+- **THEN** the question is searched in the index it read the tokenizer of
+
+#### Scenario: A recorded tokenizer this build does not know
+
+- **WHEN** the index records a keyword tokenizer that is not one of the three
+- **THEN** a question fails with a reason that names the recorded value,
+  shortened and escaped, and nothing is searched
+
+#### Scenario: An unknown recorded tokenizer is repaired
+
+- **WHEN** the index records a tokenizer this build does not know and the
+  index is updated
+- **THEN** the keyword index is rebuilt for the configured tokenizer, that
+  tokenizer is recorded, no file is read again, and the next question works
+
+### Requirement: An interrupted keyword rebuild changes nothing
+
+A keyword rebuild that is interrupted SHALL leave the old full-text table and
+the old recorded tokenizer, and the run SHALL be reported as interrupted.
+
+#### Scenario: A rebuild that is interrupted
+
+- **WHEN** the run is interrupted while the keyword index is being rebuilt
+- **THEN** the old table and the old recorded tokenizer remain, questions
+  still work, and the next run rebuilds

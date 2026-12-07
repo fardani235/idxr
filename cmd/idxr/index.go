@@ -8,6 +8,7 @@ import (
 
 	"idxr/internal/index"
 	"idxr/internal/safetext"
+	"idxr/internal/tokenizer"
 )
 
 const indexHelp = `idxr index brings the index of a folder up to date and prints a summary.
@@ -57,6 +58,12 @@ type indexDocument struct {
 	VectorIndex      string `json:"vector_index"`
 	VectorIndexBytes int64  `json:"vector_index_bytes"`
 	VectorBuildMS    int64  `json:"vector_build_ms"`
+	// Tokenizer is the keyword tokenizer the run was asked for: english,
+	// unicode, or trigram. It is "" when the index could not be opened, so
+	// no run started. KeywordRebuilt says this run rebuilt the full-text
+	// table for a changed tokenizer, from the passages already stored.
+	Tokenizer      string `json:"tokenizer"`
+	KeywordRebuilt bool   `json:"keyword_rebuilt"`
 }
 
 // sizesTimeout bounds measuring the index for the document of a run that did
@@ -122,6 +129,19 @@ func rebuildWarning(sum index.Summary, embeddedWith string) string {
 		w += fmt.Sprintf(" %s %s embedded with %s.", plural(sum.Embedded, "passage", "passages"), verb, embeddedWith)
 	}
 	return w
+}
+
+// keywordWarning says that the run rebuilt the keyword index for a changed
+// tokenizer. Like rebuildWarning it is a result and not progress: --quiet
+// does not hide it and a document carries it. It is "" for a run that did
+// not. The tokenizer named is one of the three names, never text from a
+// setting or an index.
+func keywordWarning(sum index.Summary) string {
+	t, err := tokenizer.Parse(sum.Tokenizer)
+	if !sum.KeywordRebuilt || err != nil {
+		return ""
+	}
+	return "The keyword index was rebuilt for the " + t.String() + " tokenizer."
 }
 
 // buildMillis is a build time in whole milliseconds. A build that ran is
@@ -216,11 +236,12 @@ func runIndex(e *cmdEnv, args []string) int {
 	if !c.quiet {
 		e.say("indexing " + sess.RootPath)
 	}
-	sum, runErr := sess.Indexer(e.progressLines(c.quiet)).Run(e.ctx)
+	sum, runErr := e.indexer(sess, c.quiet).Run(e.ctx)
 
 	doc.Files, doc.Passages, doc.Total = sum.Files, sum.Chunks, sum.Total
 	doc.Indexed, doc.Unchanged, doc.Removed = sum.Indexed, sum.Unchanged, sum.Removed
 	doc.Rebuilt = sum.Rebuilt
+	doc.Tokenizer, doc.KeywordRebuilt = sum.Tokenizer, sum.KeywordRebuilt
 	doc.Maintained, doc.IndexBytes, doc.VectorBytes = sum.Maintained, sum.IndexBytes, sum.VectorBytes
 	if sum.VectorIndex != "" {
 		doc.VectorIndex = sum.VectorIndex
@@ -245,6 +266,9 @@ func runIndex(e *cmdEnv, args []string) int {
 	if w := rebuildWarning(sum, sess.EmbeddedWith()); w != "" {
 		warnings = append(warnings, w)
 	}
+	if w := keywordWarning(sum); w != "" {
+		warnings = append(warnings, w)
+	}
 	if sum.EmbedError != "" {
 		warnings = append(warnings, "Keyword search only for now: "+sum.EmbedError+".")
 	}
@@ -257,9 +281,14 @@ func runIndex(e *cmdEnv, args []string) int {
 	doc.Warning = strings.Join(warnings, " ")
 
 	// A run that stopped part way still says that it rebuilt the index and
-	// what it embedded before it stopped: those passages were sent.
+	// what it embedded before it stopped: those passages were sent. It also
+	// says that the keyword index was rebuilt: that happens before any file
+	// is read, and it is not undone by the stop.
 	stopped := func() {
 		if w := rebuildWarning(sum, sess.EmbeddedWith()); w != "" {
+			e.say(w)
+		}
+		if w := keywordWarning(sum); w != "" {
 			e.say(w)
 		}
 	}

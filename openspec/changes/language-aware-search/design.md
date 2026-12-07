@@ -241,6 +241,85 @@ keeps `ask --no-index` working with the old tokenizer until the next run.
   characters cannot match. It stores many more terms than a word index, so a
   large corpus uses more index space and more time to rebuild.
 
+## Decisions made during implementation
+
+These were open when the work started. Each was decided, and is recorded
+here, in the delta specifications where it is behaviour, and in the tests.
+
+- **`RebuildKeyword` takes a context.** `Store.RebuildKeyword(ctx, t)`, not
+  `RebuildKeyword(t)`. A trigram rebuild of a large corpus takes a while, and
+  an interrupt has to stop it. The transaction is opened with the context, so
+  an interrupt rolls everything back and the run is reported as interrupted,
+  with the old table and the old record in place.
+- **The drops are `IF EXISTS`.** The triggers already were; the table is too.
+  `syncTokenizer` rebuilds when the table is absent as well as when the
+  recorded tokenizer differs, so an index that lost its full-text table is
+  repaired by the run instead of failing it. Nothing else changes: it is still
+  one transaction, and the doctor fails the index check while the table is
+  missing.
+- **`ftsSchema` returns an error.** `ftsSchema(t) (string, error)` refuses a
+  value that is not a tokenizer, so no caller can create a table from one. The
+  clause is a constant chosen by the type; `SQL()` of an unknown value is `""`.
+- **The record and the table are read in one read transaction.**
+  `Store.SearchKeywordFor(ctx, limit, build)` reads `meta.search_tokenizer`,
+  calls `build` with it, and runs the query, all in one transaction. Reading
+  the record with `KeywordTokenizer` and then querying would leave a moment in
+  which a rebuild commits between the two, and a query built by the English
+  rules would run against a trigram table. `Engine.Search` uses it;
+  `KeywordTokenizer` stays for the indexer and the doctor. A test commits a
+  rebuild from another connection inside `build` and checks that the query
+  still runs against the table it was built for.
+- **An unknown recorded tokenizer: questions fail, the indexing run repairs.**
+  The design said a question fails with a reason. It did not say what the
+  indexing run does, and failing there too would leave an index that neither
+  command can use, with deleting the file as the only way out. The run
+  rebuilds the keyword index for the configured tokenizer: the table is
+  replaced whole, so what it was built with does not matter. The doctor
+  reports it as a failure of the index check, because questions fail, with
+  `idxr index` as the hint. The error is a `*TokenizerError`; the recorded
+  value is quoted shortened and escaped, because it comes from a file.
+- **`BuildMatch` with a value that is not a tokenizer returns `ok == false`.**
+  The engine never passes one. If something else does, there are no rules to
+  build by, so there is no expression.
+- **`Summary.Tokenizer` is set only for a real tokenizer.** It is set at the
+  top of `Run`, before `Validate`, as designed. Settings that fail validation
+  because of the tokenizer leave it empty, so text that is not a tokenizer
+  name is never carried into a document or a result line. `keywordWarning`
+  and the TUI note parse the name again before they print it.
+- **A new index with a non-default setting reports the rebuild.** The first
+  run on a new index rebuilds the empty table, sets `keyword_rebuilt`, and
+  prints the result line. It is cheap, and it is what happened; hiding it
+  would make `keyword_rebuilt` mean two things.
+- **Where the tokenizer is shown.** `idxr config`: `search  keyword, tokenizer
+  english`, before the embedding details. `idxr doctor`: `..., 12 passages,
+  english tokenizer`, before the vector index. The setup screen: two detail
+  lines and the command on a line of its own, `idxr config set --tokenizer
+  NAME`. One wrapped sentence broke the flag across two lines at 80 columns,
+  and a command with `english|unicode|trigram` in it is a pipe when pasted.
+  The setup screen shows "not set" for text that is not a tokenizer; it never
+  draws the text.
+- **The stopped path.** `idxr index` prints the result line on the
+  interrupted path and on the path of a run that stopped with an error, both
+  through the same function as `rebuildWarning`. The rebuild is committed
+  before the walk, and neither a cancel nor a failed walk undoes it.
+- **`TestConfigHasNoSecretField`.** The test refuses a configuration key
+  whose name contains "token". `search.tokenizer` is exempt in the way
+  `chat.context_tokens` is, with its own check: the default parses as a
+  tokenizer and `Normalize` refuses free text, so the field cannot carry a
+  secret through a load or a save.
+- **Test seams.** `Store.rebuildStep` (unexported) fails or delays a rebuild
+  after a named step, for the rollback, interrupt, and concurrent-reader
+  tests. `cmdEnv.beforeIndex` runs just before the indexing run of `index`
+  and `ask`, for the run that ends early and the stopped paths.
+  `Store.DeleteMetaForTest`, `Store.CheckpointForTest`, and
+  `Store.DropKeywordTableForTest` let the doctor's tests leave an index
+  without a record or without a full-text table, beside
+  `SetMigrationsForTest`. `Store.maintainErr` fails a tidying step without
+  damaging the index.
+- **Mutation check.** With the rebuild's statements run outside the
+  transaction, the concurrent-reader test fails with `no such table:
+  chunks_fts` and the rollback test fails at every step. Both pass as built.
+
 ## Risks / Trade-offs
 
 - **Trigram size.** The trigram index stores many more terms than the word
@@ -260,6 +339,14 @@ keeps `ask --no-index` working with the old tokenizer until the next run.
   bounds the query.
 - **Case and diacritics.** `trigram` ignores case but not diacritics;
   `unicode61` removes diacritics. The README states the difference.
+- **Trigram phrases are literal.** A quoted phrase is rebuilt from its words
+  with one space between them, and for `trigram` it is a substring. It finds
+  the words only where the note has exactly one space between them, not
+  across a line break or punctuation. The README says so.
+- **The file path is indexed too.** `chunks_fts` has a `path` column, with a
+  lower weight. With `trigram`, a substring of a file name matches, as a word
+  of the path does with the other two. This is unchanged behaviour seen
+  through a new tokenizer.
 
 ## Testing
 

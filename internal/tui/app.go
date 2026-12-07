@@ -18,6 +18,7 @@ import (
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 	"idxr/internal/session"
+	"idxr/internal/tokenizer"
 )
 
 // Env is everything the interface takes from outside, so tests can replace
@@ -523,6 +524,12 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 	case sum.Embedded > 0:
 		notes = append(notes, note{noteInfo, fmt.Sprintf("Embedded %s with %s.",
 			plural(sum.Embedded, "passage", "passages"), safetext.Line(a.cfg.ActiveEmbeddingModel()))})
+	}
+	if t, err := tokenizer.Parse(sum.Tokenizer); sum.KeywordRebuilt && err == nil {
+		// Said also for a run that was cancelled or stopped afterwards: the
+		// rebuild happens before any file is read and is not undone.
+		notes = append(notes, note{noteInfo, "The keyword index was rebuilt for the " + t.String() +
+			" tokenizer. No file was read again for it and nothing was embedded again."})
 	}
 	if sum.Maintained {
 		notes = append(notes, note{noteInfo, fmt.Sprintf("The index was tidied: index %s, vectors %s.",

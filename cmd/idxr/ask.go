@@ -265,10 +265,15 @@ func runAsk(e *cmdEnv, args []string) int {
 		if !c.quiet {
 			e.say("indexing " + sess.RootPath)
 		}
-		sum, runErr := sess.Indexer(e.progressLines(c.quiet)).Run(e.ctx)
+		sum, runErr := e.indexer(sess, c.quiet).Run(e.ctx)
 		// ask indexes first, so it can be the run that rebuilds. It says so
 		// however the run ended: what was embedded before a cancel was sent.
 		if w := rebuildWarning(sum, sess.EmbeddedWith()); w != "" {
+			warn(w)
+		}
+		// The same holds for the keyword index: this is a run that can
+		// rebuild it for a changed tokenizer.
+		if w := keywordWarning(sum); w != "" {
 			warn(w)
 		}
 		switch {

@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -284,10 +285,9 @@ func TestFailedMaintenanceIsAWarning(t *testing.T) {
 		t.Fatalf("summary: %+v", sum)
 	}
 
-	// The full-text table gone: the optimisation fails, the run does not.
-	if _, err := ix.Store.db.Exec(`DROP TRIGGER chunks_ai; DROP TRIGGER chunks_ad; DROP TABLE chunks_fts`); err != nil {
-		t.Fatal(err)
-	}
+	// A maintenance step that fails is a warning; the run is complete and the
+	// index is correct without it.
+	ix.Store.maintainErr = errors.New("a test")
 	ix.RebuildReason = "a test"
 	sum, err := ix.Run(context.Background())
 	if err != nil || sum.Maintained || !strings.Contains(sum.Warning, "was not tidied") || sum.Files != 3 {

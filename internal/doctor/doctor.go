@@ -514,6 +514,14 @@ func (d *run) index() Check {
 	if err != nil {
 		return unreadable("cannot be read: " + reason(err))
 	}
+	// The keyword tokenizer is read from the index: no model is contacted.
+	// An index that records none was built with the English one. A record
+	// that is not a tokenizer is reported after the integrity check, which
+	// says more about a damaged file than this does.
+	keyword, keywordErr := store.KeywordTokenizer()
+	if _, unknown := errors.AsType[*index.TokenizerError](keywordErr); keywordErr != nil && !unknown {
+		return unreadable("cannot be read: " + reason(keywordErr))
+	}
 	ctx, cancel := context.WithTimeout(d.ctx, integrityTimeout)
 	defer cancel()
 	problem, err := store.QuickCheck(ctx)
@@ -534,8 +542,21 @@ func (d *run) index() Check {
 	if recorded == "" {
 		return warn(CheckIndex, file+" was created but never filled", hintIndex)
 	}
-	return ok(CheckIndex, fmt.Sprintf("%s, %s, %s", file, plural(files, "file", "files"), plural(passages, "passage", "passages"))+
-		d.vectorIndex(store))
+	present, err := store.HasKeywordTable()
+	if err != nil {
+		return unreadable("cannot be read: " + reason(err))
+	}
+	if !present {
+		return fail(CheckIndex, file+" has no keyword index; questions fail until it is rebuilt", hintIndex)
+	}
+	if te, unknown := errors.AsType[*index.TokenizerError](keywordErr); unknown {
+		// Questions fail on such an index, with this reason. The file itself
+		// is sound, and the next indexing run rebuilds the keyword index.
+		return fail(CheckIndex, fmt.Sprintf("%s records a keyword tokenizer this build does not know: %s; questions fail until the keyword index is rebuilt",
+			file, reason(te.Err)), hintIndex)
+	}
+	return ok(CheckIndex, fmt.Sprintf("%s, %s, %s, %s tokenizer", file, plural(files, "file", "files"),
+		plural(passages, "passage", "passages"), keyword)+d.vectorIndex(store))
 }
 
 // vectorIndex is the part of the index detail that names the vector index a

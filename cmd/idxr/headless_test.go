@@ -20,6 +20,7 @@ import (
 	"idxr/internal/config"
 	"idxr/internal/doctor"
 	"idxr/internal/extract"
+	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/mail"
@@ -46,6 +47,8 @@ type desk struct {
 	// password prompt of the mail command.
 	mailSource   func(address, password string) mail.Source
 	readPassword func() (string, error)
+	// beforeIndex runs just before the indexing run of index and ask.
+	beforeIndex func(*idxsession.Session, *index.Indexer)
 }
 
 const (
@@ -147,6 +150,7 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		dataBase:        filepath.Join(d.base, "data"),
 		mailSource:      d.mailSource,
 		readPassword:    d.readPassword,
+		beforeIndex:     d.beforeIndex,
 	}
 	if e.stdin == nil {
 		e.stdin = strings.NewReader("")
@@ -459,9 +463,9 @@ func TestIndexJSON(t *testing.T) {
 	r := d.run("index", "--json")
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
-	wantKeys := []string{"cancelled", "command", "error", "files", "folder", "index_bytes", "indexed", "maintained", "passages",
-		"problems", "rebuilt", "removed", "total", "unchanged", "vector_build_ms", "vector_bytes", "vector_index",
-		"vector_index_bytes", "version", "warning"}
+	wantKeys := []string{"cancelled", "command", "error", "files", "folder", "index_bytes", "indexed", "keyword_rebuilt",
+		"maintained", "passages", "problems", "rebuilt", "removed", "tokenizer", "total", "unchanged", "vector_build_ms",
+		"vector_bytes", "vector_index", "vector_index_bytes", "version", "warning"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}
@@ -471,6 +475,8 @@ func TestIndexJSON(t *testing.T) {
 		"maintained": false, "vector_bytes": 0.0,
 		// Keyword search holds no embeddings: there is no vector index.
 		"vector_index": "none", "vector_index_bytes": 0.0, "vector_build_ms": 0.0,
+		// The default tokenizer, which a new index is built with.
+		"tokenizer": "english", "keyword_rebuilt": false,
 	} {
 		if doc[k] != want {
 			t.Errorf("%s = %v, want %v", k, doc[k], want)

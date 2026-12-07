@@ -20,11 +20,11 @@ idxr · first-run setup
     ( ) Keyword + meaning, remote needs an API key · remote embeddings
         Finds passages that share words with the question. Needs no model and no
         network.
+        Keyword tokenizer: english.
+        To change it, with english, unicode, or trigram as NAME:
+            idxr config set --tokenizer NAME
 
   [ Start indexing ]
-
-
-
 
 
 

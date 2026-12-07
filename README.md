@@ -14,7 +14,8 @@ server, no daemon, no database service, and no upload.
 - Indexes one folder of `.md`, `.markdown`, and `.pdf` files into a local SQLite
   file, and updates it incrementally when files change.
 - Searches by keyword with SQLite full-text search (FTS5), which needs no setup
-  and no network.
+  and no network. The keyword tokenizer is a setting: English stemming, whole
+  words of any language, or substrings.
 - Optionally searches by meaning with a local Ollama embedding model or a remote
   embedding endpoint, and merges both result lists.
 - Answers through a local Ollama chat model or an OpenAI-compatible endpoint.
@@ -203,7 +204,7 @@ when it fails:
 ```
 
 ```json
-{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0}
+{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0,"tokenizer":"english","keyword_rebuilt":false}
 ```
 
 `index_bytes` and `vector_bytes` are the size of the index and of the stored
@@ -216,6 +217,10 @@ holds no embeddings, `memory`, `exact`, or `ivf`. `vector_index_bytes`
 estimates the memory one question needs for it, and `vector_build_ms` is how
 long this run took to build the approximate index, zero when it built none;
 see [Meaning-based search in a large folder](#meaning-based-search-in-a-large-folder).
+`tokenizer` is the keyword tokenizer the run was asked for, and
+`keyword_rebuilt` says this run rebuilt the keyword index for a changed
+tokenizer; see [The keyword tokenizer](#the-keyword-tokenizer). `tokenizer`
+is empty only when the index could not be opened, so no run started.
 
 ```sh
 ./idxr ask --json "what did we decide about pricing"
@@ -435,7 +440,7 @@ without a terminal: it shows the settings, checks them, and writes the file.
 configuration  /home/you/.config/idxr/config.json, version 1
 folder         /home/you/notes
 chat           none, context window automatic (0)
-search         keyword
+search         keyword, tokenizer english
 local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
@@ -454,7 +459,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":""},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english"},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -484,6 +489,7 @@ their flags. A variable that is empty is not set.
 | `IDXR_EMBED_BACKEND` | `--embed-backend` | `search.embedding_backend` | `local`, `remote` |
 | `IDXR_EMBED_MODEL` | `--embed-model` | `search.embedding_model` | a model of the local service |
 | `IDXR_REMOTE_EMBED_MODEL` | `--remote-embed-model` | `search.remote_embedding_model` | a model of the API endpoint |
+| `IDXR_TOKENIZER` | `--tokenizer` | `search.tokenizer` | `english`, `unicode`, `trigram`; see [The keyword tokenizer](#the-keyword-tokenizer) |
 | `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
 
@@ -561,6 +567,71 @@ A file with a newer version than this idxr knows is refused, with both
 versions named, and is not written by anything: use the newer idxr. Keys
 that this idxr does not know are kept through every write, at every level,
 so an older idxr that reads the file ignores `version` and keeps it.
+
+## The keyword tokenizer
+
+Keyword search reads the notes and the question through a tokenizer, and the
+tokenizer is a setting, `search.tokenizer`. There are three:
+
+| Tokenizer | What matches | Use it for |
+| --- | --- | --- |
+| `english` (the default) | English words by their stem: "decide" finds "decided" and "decides". Case and diacritics are ignored. | notes in English |
+| `unicode` | whole words exactly as written, in any language. Case and diacritics are ignored; nothing is stemmed. | notes in a language an English stemmer should not touch, such as Indonesian |
+| `trigram` | any run of three or more characters, also inside a word: "arga" finds "harga". Case is ignored; diacritics are not. | substrings, prefixes and suffixes, identifiers, part numbers |
+
+```sh
+./idxr config set --tokenizer unicode
+./idxr index
+```
+
+The tokenizer is part of the keyword index, so the index records the one it
+was built with. When the setting differs from that record, the next
+`idxr index`, or the next `idxr ask` that indexes first, rebuilds the keyword
+index for the new tokenizer **from the passages it already holds**. No file
+is read again and nothing is embedded again: every file is reported
+unchanged, and the stored passages and embeddings are the same ones. The
+rebuild is one transaction, so a question asked by another process meanwhile
+is answered from the old keyword index or the new one, and an interrupted or
+failed rebuild leaves the old one in place. The run says so on standard
+error, also with `--quiet`, and in `warning` and `keyword_rebuilt` of the
+JSON document; the chat shows a note:
+
+```text
+idxr: The keyword index was rebuilt for the unicode tokenizer.
+```
+
+A question is always read by the rules of the tokenizer the index records,
+not of the setting. So after the setting changed and before a run,
+`idxr ask --no-index` still answers by the old rules; the next run that
+indexes switches. `idxr doctor` names the recorded tokenizer in the index
+check, and the setup screen names the configured one and leaves it as it is
+when it saves the other choices.
+
+What the tokenizers do with a question:
+
+- English stop words ("the", "what", "is") are left out of a question only
+  with `english`. With the other two every word is searched, because "air" or
+  "an" may be the word you asked about.
+- With `trigram`, a word or a quoted phrase shorter than three characters is
+  left out: a trigram index cannot match it. A question of nothing but such
+  words finds nothing by keyword.
+- A quoted phrase is kept by all three. With `trigram` it is a substring: the
+  words must be in the note with exactly one space between them.
+- `trigram` ignores case and keeps diacritics, so "cafe" does not find
+  "café". `english` and `unicode` ignore both.
+- `trigram` stores many more terms than a word index. Expect a noticeably
+  larger index and a slower rebuild on a large folder.
+- Text written without spaces, such as Chinese or Japanese, is one word per
+  unbroken run for `english` and `unicode`: `価格` does not find `この価格`.
+  `trigram` finds any three characters in a row, so it finds `この価` in it,
+  and still cannot find a two-character word such as `价格`.
+
+An index written before this setting existed was built with `english`. It is
+upgraded in place the first time it is opened for writing: the tokenizer is
+recorded, and nothing is read, rebuilt, or embedded again. A build of idxr
+from before the setting refuses an index this build has written, as it
+refuses any index of a newer layout; it would otherwise search a `unicode` or
+`trigram` index by the English rules without saying so.
 
 ## The token budget
 
@@ -647,7 +718,7 @@ ok    configuration    /home/you/.config/idxr/config.json
 ok    folder           /home/you/notes, 6 supported files
 warn  pdftotext        not installed; PDF files will be reported as unreadable, and Markdown files are still indexed
       hint             install poppler (the package is often named poppler-utils)
-ok    index            /home/you/.cache/idxr/3f0c9a1d5b7e2468ace013579bdf2468/index.sqlite, 4 files, 12 passages
+ok    index            /home/you/.cache/idxr/3f0c9a1d5b7e2468ace013579bdf2468/index.sqlite, 4 files, 12 passages, english tokenizer
 ok    disk             8.2 GiB free
 ok    local service    http://localhost:11434, 2 models
 fail  chat model       llama3.2 is not offered by the local service
@@ -667,7 +738,7 @@ line below it. The last line counts the statuses.
 | configuration | missing, or not valid | |
 | folder | missing, not a folder, unreadable, or it contains idxr's own cache or configuration directory | no Markdown or PDF file |
 | pdftotext | | not installed, or it reports no version |
-| index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
+| index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is; or it records a keyword tokenizer this build does not know, which the next `idxr index` repairs | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
 | disk | less than 1 MiB free for the cache | less than 256 MiB free |
 | local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
 | chat model | the configured local model is not installed, the endpoint does not answer, there is no API key, or sending to the endpoint was never confirmed | the endpoint lists no models, or does not list the configured one (it may still work) |
@@ -851,7 +922,10 @@ index it finds:
   rebuilt.
 - **Rebuild it.** When the change cannot keep the stored passages, the index
   is discarded and every file is read again. A change of the chunk settings
-  in the configuration file does the same. The run says so: the reason, how
+  in the configuration file does the same. (A change of the keyword
+  tokenizer does not: it rebuilds only the keyword index, from the stored
+  passages; see [The keyword tokenizer](#the-keyword-tokenizer).) The run
+  says so: the reason, how
   many passages were embedded again, and with which model and backend. For a
   remote backend it names the address, because that is where the text of the
   notes went:
@@ -955,7 +1029,7 @@ status line keeps saying "keyword + meaning". `idxr doctor` adds the vector
 index to the index check:
 
 ```text
-ok    index            /home/you/.cache/idxr/3f0c…/index.sqlite, 9120 files, 1000000 passages; vector index: approximate (ivf), 1000 lists, 16 probes, about 15.5 MiB of memory a question, built 3 hours ago in 20m12s
+ok    index            /home/you/.cache/idxr/3f0c…/index.sqlite, 9120 files, 1000000 passages, english tokenizer; vector index: approximate (ivf), 1000 lists, 16 probes, about 15.5 MiB of memory a question, built 3 hours ago in 20m12s
 ```
 
 Measured on a laptop with two cores (Intel i7-6600U) that was busy with other
@@ -975,9 +1049,9 @@ is in the design of the `vector-search-at-scale` change.
 | `ivf`: one question, 32 lists read | 57 ms | 601 ms |
 | Counting the vectors | 5 ms | 12 ms |
 
-An index written before this version is upgraded in place the first time it
-is opened for writing: two empty tables and one small index are added, and
-nothing is read or embedded again.
+An index written before the approximate index existed is upgraded in place
+the first time it is opened for writing: two empty tables and one small index
+are added, and nothing is read or embedded again.
 
 ## Limits
 
@@ -1031,8 +1105,23 @@ nothing is read or embedded again.
 - **An endpoint must accept `max_tokens`.** Every remote question carries it.
   An endpoint or model that rejects the field fails the question with the
   endpoint's own message; there is no setting to leave it out.
-- **Keyword search stems English words** (a question with "decide" finds
-  "decided"). Other languages match on exact words.
+- **Keyword search stems English words only.** With the default `english`
+  tokenizer a question with "decide" finds "decided", and words of another
+  language are run through the same English stemmer, which is wrong for
+  them. Choose `unicode` for exact words of any language or `trigram` for
+  substrings; there is no stemmer for a language other than English, no
+  language detection, and one tokenizer for the whole folder. See
+  [The keyword tokenizer](#the-keyword-tokenizer).
+- **A trigram index is larger and has a three-character minimum.** It stores
+  many more terms than a word index, so a large folder takes more index space
+  and more time to rebuild. A question word shorter than three characters is
+  not used, and a question of nothing but such words finds nothing by
+  keyword. It ignores case and does not ignore diacritics.
+- **Text without spaces is one word per run.** Chinese, Japanese, and other
+  text written without spaces is indexed by `english` and `unicode` as one
+  term per unbroken run, so `価格` does not find `この価格`. `trigram` lowers
+  that to any three characters in a row; it does not make a two-character
+  word such as `价格` searchable.
 - No multi-hop answers across many documents.
 - No bundled model. The chat and embedding models run elsewhere.
 - The index is brought up to date when the tool starts or on request; the
@@ -1124,6 +1213,15 @@ nothing is read or embedded again.
   did not create is rebuilt. The app password is never printed, logged, or written to a file
   other than the keyring, and is removed from any server error before it is
   shown.
+- The keyword tokenizer is one of three fixed names. The setting is checked
+  against them when the configuration is read, and the name recorded in the
+  index is checked against them again when the index is read, because the
+  index is a file too. The table definition is chosen from the name and is
+  never built from its text, so neither a configuration file, a flag, a
+  variable, nor an index can put text of its own into a statement. A name
+  that is not one of the three is quoted back shortened and escaped. A
+  question is passed to the full-text search as quoted words and as a bound
+  value for every tokenizer; nothing typed is query syntax.
 - `idxr doctor` is read-only and holds to the rules above: it opens the index
   without writing it, never sends the API key to an endpoint that was not
   confirmed in the setup screen, and prints what it quotes with control

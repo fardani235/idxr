@@ -8,6 +8,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"idxr/internal/tokenizer"
 )
 
 // Step moves the index from schema version To-1 to To.
@@ -32,10 +34,18 @@ type Step struct {
 //     that makes counting the vectors cheap. Nothing stored is touched, so an
 //     index keeps its chunks and vectors and embeds nothing again; the tables
 //     stay empty until an indexing run builds the approximate index.
+//   - 3 records the tokenizer of the full-text table. It touches no row and
+//     no table definition: it writes down what an index of version 2 already
+//     is, built with the English tokenizer. The version rises all the same,
+//     so that an older build, which would query a trigram or unstemmed table
+//     with the English rules and say nothing, refuses such an index instead.
 var migrations = []Step{
 	{To: 2, Apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, vectorIndexSchema)
 		return err
+	}},
+	{To: 3, Apply: func(ctx context.Context, tx *sql.Tx) error {
+		return setMeta(tx, MetaSearchTokenizer, tokenizer.English.String())
 	}},
 }
 
@@ -63,6 +73,30 @@ func SetMigrationsForTest(version int, steps []Step) (restore func()) {
 	oldVersion, oldSteps := targetVersion, migrations
 	targetVersion, migrations = version, steps
 	return func() { targetVersion, migrations = oldVersion, oldSteps }
+}
+
+// DeleteMetaForTest removes a metadata value, and CheckpointForTest folds
+// the write-ahead log into the index file so a read-only open accepts it.
+// They exist so tests in other packages can leave an index as an older build
+// or a damaged file would; nothing outside a test calls them.
+func (s *Store) DeleteMetaForTest(key string) error {
+	_, err := s.db.Exec(`DELETE FROM meta WHERE key = ?`, key)
+	return err
+}
+
+// CheckpointForTest: see DeleteMetaForTest.
+func (s *Store) CheckpointForTest() error {
+	_, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return err
+}
+
+// DropKeywordTableForTest removes the full-text table, as a damaged or partly
+// restored file can, and keeps its triggers so the rebuild must drop them.
+// It exists so tests in other packages can leave such a file; nothing outside
+// a test calls it.
+func (s *Store) DropKeywordTableForTest() error {
+	_, err := s.db.Exec(`DROP TABLE chunks_fts`)
+	return err
 }
 
 // Plan is what opening an index of a recorded schema version takes.

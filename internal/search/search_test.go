@@ -14,6 +14,7 @@ import (
 	"idxr/internal/index"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/settings"
+	"idxr/internal/tokenizer"
 	"idxr/internal/vecindex"
 )
 
@@ -107,12 +108,12 @@ func TestBuildMatch(t *testing.T) {
 		{"naïve café", `"naïve" OR "café"`, true},
 	}
 	for _, c := range cases {
-		got, ok := BuildMatch(c.in)
+		got, ok := BuildMatch(c.in, tokenizer.English)
 		if got != c.want || ok != c.ok {
 			t.Errorf("BuildMatch(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.ok)
 		}
 	}
-	long, ok := BuildMatch(strings.Repeat("word", 5000) + " " + strings.Repeat("x y z ", 5000))
+	long, ok := BuildMatch(strings.Repeat("word", 5000)+" "+strings.Repeat("x y z ", 5000), tokenizer.English)
 	if !ok || len(long) > maxTerms*(maxTermLen+8) {
 		t.Fatalf("long query not bounded: %d bytes", len(long))
 	}
@@ -561,5 +562,226 @@ func TestFailingVectorIndexDegradesToKeyword(t *testing.T) {
 				t.Fatalf("after the index was repaired: %v %q %v", r.Mode, r.Notice, err)
 			}
 		})
+	}
+}
+
+// language-aware-search, task 3.1: the expression follows the tokenizer.
+func TestBuildMatchPerTokenizer(t *testing.T) {
+	const en, un, tri = tokenizer.English, tokenizer.Unicode, tokenizer.Trigram
+	cases := []struct {
+		typ      tokenizer.Type
+		in, want string
+		ok       bool
+	}{
+		// English stop words are dropped for the English tokenizer only.
+		{en, "what is the harga", `"harga"`, true},
+		{un, "what is the harga", `"what" OR "is" OR "the" OR "harga"`, true},
+		{tri, "what is the harga", `"what" OR "the" OR "harga"`, true},
+		// "air" is water in Indonesian; "into" and "an" are words elsewhere too.
+		{un, "harga air di an", `"harga" OR "air" OR "di" OR "an"`, true},
+		{en, "the of and", `"the" OR "of" OR "and"`, true},
+		{un, "the of and", `"the" OR "of" OR "and"`, true},
+		{tri, "the of and", `"the" OR "and"`, true},
+		// Phrases are kept by all three, before the terms.
+		{en, `harga "usage tiers"`, `"usage tiers" OR "harga"`, true},
+		{un, `harga "usage tiers"`, `"usage tiers" OR "harga"`, true},
+		{tri, `harga "usage tiers"`, `"usage tiers" OR "harga"`, true},
+		// A trigram unit of fewer than three characters is not used: a term,
+		// and a phrase.
+		{tri, "ab", "", false},
+		{tri, "a bc de fg", "", false},
+		{tri, `"ab"`, "", false},
+		{tri, `"a b"`, `"a b"`, true},
+		{tri, `"ab" abc`, `"abc"`, true},
+		{tri, "abc", `"abc"`, true},
+		{un, "ab", `"ab"`, true},
+		{en, "ab", `"ab"`, true},
+		// Three characters are counted, not three bytes.
+		{tri, "éa", "", false},
+		{tri, "éàü", `"éàü"`, true},
+		{tri, "价格", "", false},
+		{tri, "この価格", `"この価格"`, true},
+		{un, "价格", `"价格"`, true},
+		// Query syntax is plain words for every tokenizer.
+		{tri, `text:pricing* NEAR(abc def) -xyz OR`, `"text" OR "pricing" OR "NEAR" OR "abc" OR "def" OR "xyz"`, true},
+		{un, `pricing AND NOT floor`, `"pricing" OR "AND" OR "NOT" OR "floor"`, true},
+		{tri, `'; DROP TABLE chunks; --`, `"DROP" OR "TABLE" OR "chunks"`, true},
+		// Duplicates are removed whatever the case.
+		{tri, "Harga harga HARGA", `"Harga"`, true},
+		{un, "Harga harga HARGA", `"Harga"`, true},
+		{tri, "", "", false},
+		{un, ` "" ?! `, "", false},
+	}
+	for _, c := range cases {
+		got, ok := BuildMatch(c.in, c.typ)
+		if got != c.want || ok != c.ok {
+			t.Errorf("BuildMatch(%q, %s) = %q, %v; want %q, %v", c.in, c.typ, got, ok, c.want, c.ok)
+		}
+	}
+	// A value that is not a tokenizer has no rules and no expression.
+	for _, bad := range []tokenizer.Type{"", "klingon", "English"} {
+		if got, ok := BuildMatch("pricing", bad); ok || got != "" {
+			t.Errorf("BuildMatch with tokenizer %q = %q, %v", bad, got, ok)
+		}
+	}
+}
+
+// Task 3.1: short words do not use up the term limit. 48 two-character words
+// followed by a longer one: the longer one is the query.
+func TestShortTrigramWordsDoNotUseTheTermLimit(t *testing.T) {
+	var short []string
+	for i := 0; i < maxTerms; i++ {
+		short = append(short, string([]rune{rune('a' + i/26), rune('a' + i%26)}))
+	}
+	q := strings.Join(short, " ") + " langganan"
+	if got, ok := BuildMatch(q, tokenizer.Trigram); !ok || got != `"langganan"` {
+		t.Fatalf("trigram: %q, %v", got, ok)
+	}
+	// The other tokenizers can match two characters, so they keep them, and
+	// the limit bounds the expression.
+	got, ok := BuildMatch(q, tokenizer.Unicode)
+	if !ok || strings.Count(got, " OR ") != maxTerms-1 || strings.Contains(got, "langganan") {
+		t.Fatalf("unicode: %q", got)
+	}
+	// English drops the stop words among them ("am", "an", "as"), which
+	// makes room for the longer word.
+	if got, ok = BuildMatch(q, tokenizer.English); !ok || strings.Count(got, " OR ") >= maxTerms || !strings.HasSuffix(got, `"langganan"`) {
+		t.Fatalf("english: %q", got)
+	}
+	// The limit still holds for trigram units that are long enough.
+	var long []string
+	for i := 0; i < 3*maxTerms; i++ {
+		long = append(long, fmt.Sprintf("kata%03d", i))
+	}
+	got, ok = BuildMatch(strings.Join(long, " "), tokenizer.Trigram)
+	if !ok || strings.Count(got, " OR ") != maxTerms-1 || !strings.HasPrefix(got, `"kata000" OR `) {
+		t.Fatalf("limit: %q", got)
+	}
+	// A repeated short word and a repeated long one.
+	if got, ok := BuildMatch(strings.Repeat("ab ", 500)+"abc abc", tokenizer.Trigram); !ok || got != `"abc"` {
+		t.Fatalf("repeats: %q, %v", got, ok)
+	}
+}
+
+var languageNotes = map[string]string{
+	"decisions.md": "# Decisions\n\nWe decided to keep the pricing floor after a long discussion with the whole team.\n",
+	"harga.md":     "# Harga\n\nKami menaikkan harga langganan bulan ini setelah diskusi panjang dengan seluruh tim.\n",
+	"kopi.md":      "# Café\n\nThe café near the office closes early on Fridays and reopens on Monday morning.\n",
+}
+
+func languageCorpus(t *testing.T, typ tokenizer.Type) (*corpus, *Engine) {
+	t.Helper()
+	c := newCorpus(t, languageNotes)
+	c.ix.Settings.Tokenizer = typ
+	c.index(t)
+	return c, &Engine{Store: c.store, Options: DefaultOptions()}
+}
+
+func found(t *testing.T, e *Engine, question string) []string {
+	t.Helper()
+	r, err := e.Search(context.Background(), question)
+	if err != nil {
+		t.Fatalf("%q: %v", question, err)
+	}
+	return hitPaths(r)
+}
+
+// The scenarios of the corpus-indexing delta, through the engine.
+func TestSearchPerTokenizer(t *testing.T) {
+	cases := []struct {
+		typ   tokenizer.Type
+		finds map[string]int
+	}{
+		// The English default is unchanged: a stem matches, diacritics fold.
+		{tokenizer.English, map[string]int{"decide": 1, "harga": 1, "arga": 0, "cafe": 1}},
+		// Another language matches its own words, exactly.
+		{tokenizer.Unicode, map[string]int{"harga": 1, "decide": 0, "decided": 1, "arga": 0, "cafe": 1, "Menaikkan": 1}},
+		// A trigram matches a substring, whatever the case, and keeps diacritics.
+		{tokenizer.Trigram, map[string]int{"arga": 1, "ARGA": 1, "decid": 1, "cafe": 0, "café": 1, "ga": 0, "a b cd": 0,
+			`"harga langganan"`: 1, "zz arga": 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.typ.String(), func(t *testing.T) {
+			_, e := languageCorpus(t, c.typ)
+			for q, want := range c.finds {
+				if got := found(t, e, q); len(got) != want {
+					t.Errorf("%q found %v, want %d", q, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Task 3.2: the engine reads the recorded tokenizer at query time. After a
+// rebuild the same engine uses the new rules, and a changed setting alone,
+// as with ask --no-index, changes nothing until a run.
+func TestEngineFollowsTheRecordedTokenizer(t *testing.T) {
+	c, e := languageCorpus(t, tokenizer.English)
+	if got := found(t, e, "arga"); len(got) != 0 {
+		t.Fatalf("english: %v", got)
+	}
+
+	// The setting changes; no run yet. The index still answers by its own
+	// rules: the stem matches and the substring does not.
+	c.ix.Settings.Tokenizer = tokenizer.Trigram
+	if got := found(t, e, "decide"); len(got) != 1 {
+		t.Fatalf("before the run, stem: %v", got)
+	}
+	if got := found(t, e, "arga"); len(got) != 0 {
+		t.Fatalf("before the run, substring: %v", got)
+	}
+	if typ, err := c.store.KeywordTokenizer(); err != nil || typ != tokenizer.English {
+		t.Fatalf("recorded %q, %v", typ, err)
+	}
+
+	// The run rebuilds; the engine, not recreated, now asks trigram questions.
+	if sum := c.index(t); !sum.KeywordRebuilt || sum.Indexed != 0 {
+		t.Fatalf("%+v", sum)
+	}
+	if got := found(t, e, "arga"); len(got) != 1 || got[0] != "harga.md" {
+		t.Fatalf("after the run, substring: %v", got)
+	}
+	if got := found(t, e, "is it ok"); len(got) != 0 {
+		t.Fatalf("after the run, short words: %v", got)
+	}
+
+	// And back to unicode: an exact word, no stem, no substring.
+	c.ix.Settings.Tokenizer = tokenizer.Unicode
+	c.index(t)
+	if got := found(t, e, "harga"); len(got) != 1 {
+		t.Fatalf("unicode: %v", got)
+	}
+	if got := append(found(t, e, "arga"), found(t, e, "decide")...); len(got) != 0 {
+		t.Fatalf("unicode matched a substring or a stem: %v", got)
+	}
+}
+
+// A recorded tokenizer this build does not know fails the question with a
+// reason; nothing is searched with guessed rules.
+func TestSearchRefusesAnUnknownRecordedTokenizer(t *testing.T) {
+	c, e := languageCorpus(t, tokenizer.English)
+	if err := c.store.SetMeta(index.MetaSearchTokenizer, "klingon\x1b[2J"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Search(context.Background(), "harga")
+	var te *index.TokenizerError
+	if !errors.As(err, &te) || strings.ContainsRune(err.Error(), 0x1b) || !strings.Contains(err.Error(), "idxr index") {
+		t.Fatalf("err = %v", err)
+	}
+	// The next run repairs it.
+	if sum := c.index(t); !sum.KeywordRebuilt {
+		t.Fatalf("%+v", sum)
+	}
+	if got := found(t, e, "harga"); len(got) != 1 {
+		t.Fatalf("after the repair: %v", got)
+	}
+	// An index that records nothing is an English one.
+	if _, err := c.store.SearchKeywordFor(context.Background(), 5, func(typ tokenizer.Type) (string, bool) {
+		if typ != tokenizer.English {
+			t.Errorf("built for %q", typ)
+		}
+		return "", false
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

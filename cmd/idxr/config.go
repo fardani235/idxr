@@ -72,6 +72,7 @@ Flags, each with the environment variable that sets the same value:
     --embed-backend backend     IDXR_EMBED_BACKEND       local or remote
     --embed-model model         IDXR_EMBED_MODEL         embedding model of the local service
     --remote-embed-model model  IDXR_REMOTE_EMBED_MODEL  embedding model of the API endpoint
+    --tokenizer name            IDXR_TOKENIZER           keyword tokenizer: english, unicode, or trigram
   Services
     --local-url url             IDXR_LOCAL_URL           the local model service, on this machine
     --remote-url url            IDXR_REMOTE_URL          the API endpoint, https
@@ -85,6 +86,12 @@ A flag overrides its variable. A variable that is empty is not set. An empty
 model flag clears that model, an empty --mail-address clears the account, and
 an empty --mail-folder selects the default mail folder; any other flag needs
 a value. The mail app password is not a setting; see idxr mail setup --help.
+
+The tokenizer decides how keyword search reads words: english stems English
+words, unicode matches whole words of any language as written, and trigram
+matches any run of three or more characters inside a word. The next idxr
+index rebuilds the keyword index for a changed tokenizer from the passages it
+already holds; no file is read again and nothing is embedded again.
 `
 
 // configFlag is one setting flag of the config command.
@@ -107,6 +114,7 @@ var configFlags = []configFlag{
 	{"embed-backend", false, func(o *config.Overrides) **string { return &o.EmbeddingBackend }},
 	{"embed-model", true, func(o *config.Overrides) **string { return &o.EmbeddingModel }},
 	{"remote-embed-model", true, func(o *config.Overrides) **string { return &o.RemoteEmbeddingModel }},
+	{"tokenizer", false, func(o *config.Overrides) **string { return &o.Tokenizer }},
 	{"mail-address", true, func(o *config.Overrides) **string { return &o.MailAddress }},
 	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
 }
@@ -365,7 +373,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 	} else {
 		chat += ", context window automatic (0)"
 	}
-	search := cfg.Search.Mode
+	search := cfg.Search.Mode + ", tokenizer " + orNone(cfg.Search.Tokenizer)
 	if cfg.Search.Mode == config.SearchHybrid {
 		search += ", embeddings " + cfg.Search.EmbeddingBackend + ", model " + orNone(cfg.ActiveEmbeddingModel())
 	}

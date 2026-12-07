@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"idxr/internal/tokenizer"
 )
 
 // Limits on what one question can turn into.
@@ -16,9 +18,11 @@ const (
 	maxQueryLen = 4096
 )
 
-// stopwords are question words that say nothing about the subject. They are
-// dropped from unquoted input so a question outside the corpus does not match
-// every note that contains "the". A quoted phrase is never filtered.
+// stopwords are English question words that say nothing about the subject.
+// They are dropped from unquoted input so a question outside the corpus does
+// not match every note that contains "the". A quoted phrase is never
+// filtered. They are used with the English tokenizer only: in another
+// language "air" or "into" may be the word that was asked about.
 var stopwords = map[string]bool{}
 
 func init() {
@@ -30,7 +34,10 @@ func init() {
 	}
 }
 
-// BuildMatch turns a question into an FTS5 MATCH expression.
+// BuildMatch turns a question into an FTS5 MATCH expression for an index
+// built with the tokenizer t. The tokenizer is the one the index records,
+// not the one the configuration asks for: the expression has to fit the
+// table that exists.
 //
 // Text inside double quotes is a phrase: its words must appear together and
 // in order. Every other word is a term. Units are joined with OR and ranked
@@ -41,7 +48,24 @@ func init() {
 // doubled. Nothing the user types is interpreted as query syntax: operators
 // such as AND, NOT, NEAR, a column filter, or a prefix star arrive as plain
 // words. ok is false when the question has no searchable word.
-func BuildMatch(question string) (match string, ok bool) {
+//
+// The tokenizer decides two things and nothing else:
+//
+//   - english drops the English stop words from unquoted input, unless the
+//     question holds nothing else;
+//   - unicode and trigram keep every word;
+//   - trigram leaves out a term or a phrase shorter than three characters,
+//     which a trigram index cannot match. It is left out when it is added,
+//     before duplicates are removed and before the term limit applies, so
+//     short words never use up the limit and hide a longer word after them.
+//     A question of nothing but such words has no searchable word.
+//
+// A value of t that is not a tokenizer has no rules, so it has no
+// expression: ok is false.
+func BuildMatch(question string, t tokenizer.Type) (match string, ok bool) {
+	if !t.Valid() {
+		return "", false
+	}
 	if len(question) > maxQueryLen {
 		question = question[:maxQueryLen]
 		for !utf8.ValidString(question) && len(question) > 0 {
@@ -51,6 +75,9 @@ func BuildMatch(question string) (match string, ok bool) {
 	var phrases, terms, dropped []string
 	seen := map[string]bool{}
 	add := func(list *[]string, unit string) {
+		if t == tokenizer.Trigram && utf8.RuneCountInString(unit) < tokenizer.MinTrigramRunes {
+			return
+		}
 		key := strings.ToLower(unit)
 		if !seen[key] {
 			seen[key] = true
@@ -69,7 +96,7 @@ func BuildMatch(question string) (match string, ok bool) {
 			continue
 		}
 		for _, w := range ws {
-			if stopwords[strings.ToLower(w)] {
+			if t == tokenizer.English && stopwords[strings.ToLower(w)] {
 				dropped = append(dropped, w)
 				continue
 			}
@@ -96,8 +123,10 @@ func BuildMatch(question string) (match string, ok bool) {
 	return strings.Join(quotedUnits, " OR "), true
 }
 
-// words splits text into runs of letters and digits, the same units the
-// unicode61 tokenizer indexes. Punctuation never reaches the expression.
+// words splits text into runs of letters, digits, and marks, the units the
+// unicode61 tokenizer indexes. Punctuation never reaches the expression,
+// whatever the tokenizer. An unbroken run of characters is one unit, so text
+// written without spaces, such as Chinese or Japanese, is one term per run.
 func words(text string) []string {
 	fields := strings.FieldsFunc(text, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)

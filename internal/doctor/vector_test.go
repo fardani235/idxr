@@ -28,7 +28,7 @@ func TestIndexCheckNamesTheVectorIndex(t *testing.T) {
 	b = newBench(t)
 	cfg := b.configure(hybrid(srv))
 	b.build(cfg)
-	want(t, b.run(), CheckIndex, OK, "2 files, 2 passages; vector index: exact scan in memory, about 544 bytes of memory a question", "")
+	want(t, b.run(), CheckIndex, OK, "2 files, 2 passages, english tokenizer; vector index: exact scan in memory, about 544 bytes of memory a question", "")
 
 	t.Cleanup(index.SetVectorLimitsForTest(index.VectorLimits{MemoryMax: 1, ExactMax: 1000}))
 	c := want(t, b.run(), CheckIndex, OK, "; vector index: exact scan from disk, about ", "")

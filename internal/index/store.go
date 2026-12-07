@@ -15,12 +15,13 @@ import (
 
 	_ "modernc.org/sqlite" // pure-Go driver, so the binary builds without cgo
 
+	"idxr/internal/tokenizer"
 	"idxr/internal/vec"
 )
 
 // SchemaVersion is written to meta. An index of an older version is upgraded
 // in place or rebuilt, and one of a newer version is refused; see OpenUpgrade.
-const SchemaVersion = "2"
+const SchemaVersion = "3"
 
 // Meta keys.
 const (
@@ -43,6 +44,11 @@ const (
 	// MetaConfirmedEgress records what the user agreed, in the setup screen,
 	// to send off the machine and where.
 	MetaConfirmedEgress = "confirmed_egress"
+	// MetaSearchTokenizer is the tokenizer the full-text table was created
+	// with: one of the tokenizer names. It is written in the transaction
+	// that creates the table, so the two never disagree. An index without it
+	// was built with the English tokenizer.
+	MetaSearchTokenizer = "search_tokenizer"
 )
 
 // File statuses.
@@ -53,7 +59,9 @@ const (
 	StatusTooLarge   = "too_large"
 )
 
-const schema = `
+// baseSchema is the stored corpus: the files, their passages, and the vectors.
+// The full-text table is not part of it; see ftsSchema.
+const baseSchema = `
 CREATE TABLE meta(
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -87,10 +95,31 @@ CREATE TABLE chunks(
 );
 CREATE INDEX chunks_file ON chunks(file_id, ordinal);
 
+CREATE TABLE vectors(
+  chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+  dims     INTEGER NOT NULL,
+  scale    REAL NOT NULL,
+  blob     BLOB NOT NULL
+);
+`
+
+// ftsSchema is the full-text table and the two triggers that keep it in step
+// with chunks, for the tokenizer t. It must run after the chunks table
+// exists: the triggers are on it.
+//
+// The tokenizer clause is a constant chosen from t, never text from a
+// setting or from the index, and a value that is not a tokenizer is refused,
+// so nothing from outside the program reaches the table definition.
+func ftsSchema(t tokenizer.Type) (string, error) {
+	if !t.Valid() {
+		_, err := tokenizer.Parse(t.String())
+		return "", fmt.Errorf("keyword tokenizer %w", err)
+	}
+	return `
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
   text, path,
   content='chunks', content_rowid='id',
-  tokenize='porter unicode61 remove_diacritics 2'
+  tokenize='` + t.SQL() + `'
 );
 CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
   INSERT INTO chunks_fts(rowid, text, path) VALUES (new.id, new.text, new.path);
@@ -98,14 +127,8 @@ END;
 CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, text, path) VALUES ('delete', old.id, old.text, old.path);
 END;
-
-CREATE TABLE vectors(
-  chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
-  dims     INTEGER NOT NULL,
-  scale    REAL NOT NULL,
-  blob     BLOB NOT NULL
-);
-` + vectorIndexSchema
+`, nil
+}
 
 // vectorIndexSchema is what schema version 2 added: the approximate vector
 // index, an inverted file. vector_lists holds one k-means centroid per list
@@ -161,6 +184,13 @@ type Store struct {
 	path string
 	// ro is set by OpenReadOnly.
 	ro *readOnly
+	// rebuildStep is a test seam: when set, RebuildKeyword calls it after
+	// each of its steps, and an error from it fails the rebuild there.
+	rebuildStep func(step string) error
+	// maintainErr is a test seam: when set, Maintain returns it before it
+	// does any work, so a test can exercise the warning a failed tidying
+	// run produces without damaging the index.
+	maintainErr error
 }
 
 // Open opens the index at path, creating it with the current schema when the
@@ -318,13 +348,152 @@ func (s *Store) create() error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(schema); err != nil {
+	// The order matters: the full-text triggers are on chunks, and the
+	// approximate vector index refers to vectors. A new index always starts
+	// with the English table, because Open sees no configuration; the first
+	// indexing run rebuilds the table, still empty, when the setting differs.
+	fts, err := ftsSchema(tokenizer.English)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, MetaSchemaVersion, currentVersion()); err != nil {
-		return err
+	for _, ddl := range []string{baseSchema, fts, vectorIndexSchema} {
+		if _, err := tx.Exec(ddl); err != nil {
+			return err
+		}
+	}
+	for _, kv := range [][2]string{
+		{MetaSchemaVersion, currentVersion()},
+		{MetaSearchTokenizer, tokenizer.English.String()},
+	} {
+		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, kv[0], kv[1]); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
+}
+
+// TokenizerError reports an index whose recorded keyword tokenizer is not
+// one this build knows. The index is not searched with guessed rules. The
+// next indexing run rebuilds the keyword index for the configured tokenizer,
+// which repairs the record.
+type TokenizerError struct {
+	Path string
+	// Err is the parse failure. It quotes the recorded value shortened and
+	// escaped: the value comes from a file.
+	Err error
+}
+
+func (e *TokenizerError) Error() string {
+	return fmt.Sprintf("index %s records a keyword tokenizer this build does not know: %v; "+
+		"run idxr index to rebuild the keyword index", e.Path, e.Err)
+}
+
+func (e *TokenizerError) Unwrap() error { return e.Err }
+
+// KeywordTokenizer is the tokenizer the full-text table was built with, as
+// recorded in the index. An index that records none was built with the
+// English tokenizer. A recorded value that is not a tokenizer returns a
+// *TokenizerError, and a failed read is returned as it is.
+func (s *Store) KeywordTokenizer() (tokenizer.Type, error) {
+	return keywordTokenizer(s.db, s.path)
+}
+
+func keywordTokenizer(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, path string) (tokenizer.Type, error) {
+	var v string
+	err := q.QueryRow(`SELECT value FROM meta WHERE key = ?`, MetaSearchTokenizer).Scan(&v)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return tokenizer.English, nil
+	case err != nil:
+		return "", err
+	}
+	t, err := tokenizer.Parse(v)
+	if err != nil {
+		return "", &TokenizerError{Path: path, Err: err}
+	}
+	return t, nil
+}
+
+// HasKeywordTable reports whether the full-text table is present. A damaged
+// or partly restored file can lose it while the recorded tokenizer still
+// matches the configuration, so a run checks this as well as the record.
+func (s *Store) HasKeywordTable() (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'`).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// RebuildKeyword replaces the full-text table with one for the tokenizer t
+// and fills it from the stored passages. No file is read and no vector is
+// touched.
+//
+// Everything happens in one transaction: the triggers and the table are
+// dropped, both are created for t, the table is filled from chunks, and t is
+// recorded. A reader in another connection or process therefore sees the old
+// table with the old record or the new table with the new record, never a
+// missing table and never a table that disagrees with the record. A failure,
+// a cancelled ctx, or a crash leaves the index as it was.
+//
+// The caller holds the write lock of an indexing run.
+func (s *Store) RebuildKeyword(ctx context.Context, t tokenizer.Type) (err error) {
+	if s.ro != nil {
+		return errors.New("the index is open read-only")
+	}
+	ddl, err := ftsSchema(t)
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fail := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("rebuild the keyword index: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer tx.Rollback()
+	steps := []struct{ name, sql string }{
+		// IF EXISTS, so an index that lost a trigger or the table is
+		// repaired and not refused.
+		{"drop", `DROP TRIGGER IF EXISTS chunks_ai; DROP TRIGGER IF EXISTS chunks_ad; DROP TABLE IF EXISTS chunks_fts`},
+		{"create", ddl},
+		{"fill", `INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')`},
+	}
+	for _, step := range steps {
+		if _, err := tx.ExecContext(ctx, step.sql); err != nil {
+			return fail(err)
+		}
+		if err := s.afterRebuildStep(step.name); err != nil {
+			return fail(err)
+		}
+	}
+	if err := setMeta(tx, MetaSearchTokenizer, t.String()); err != nil {
+		return fail(err)
+	}
+	if err := s.afterRebuildStep("record"); err != nil {
+		return fail(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+func (s *Store) afterRebuildStep(step string) error {
+	if s.rebuildStep == nil {
+		return nil
+	}
+	return s.rebuildStep(step)
 }
 
 // Close closes the index.
@@ -484,7 +653,39 @@ func scanHit(rows *sql.Rows) (Hit, error) {
 // BM25. The expression must come from search.BuildMatch, which quotes every
 // term; it is bound as a parameter either way.
 func (s *Store) SearchKeyword(ctx context.Context, match string, limit int) ([]Hit, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return searchKeyword(ctx, s.db, match, limit)
+}
+
+// SearchKeywordFor searches with an expression built for the tokenizer the
+// index records. build is given that tokenizer and returns the expression,
+// or false when the question has no searchable word, which finds nothing.
+//
+// The record is read and the table is searched in one read transaction, so
+// the expression always fits the table it runs against: a keyword rebuild
+// that commits meanwhile is seen whole or not at all. A recorded value that
+// is not a tokenizer returns a *TokenizerError and nothing is searched.
+func (s *Store) SearchKeywordFor(ctx context.Context, limit int, build func(tokenizer.Type) (match string, ok bool)) ([]Hit, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	// Nothing is written; the rollback only ends the read.
+	defer tx.Rollback()
+	t, err := keywordTokenizer(tx, s.path)
+	if err != nil {
+		return nil, err
+	}
+	match, ok := build(t)
+	if !ok {
+		return nil, nil
+	}
+	return searchKeyword(ctx, tx, match, limit)
+}
+
+func searchKeyword(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, match string, limit int) ([]Hit, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT `+hitColumns+`
 		FROM chunks_fts
 		JOIN chunks c ON c.id = chunks_fts.rowid

@@ -16,6 +16,7 @@ import (
 
 	"idxr/internal/llm"
 	"idxr/internal/settings"
+	"idxr/internal/tokenizer"
 )
 
 // Chat backends.
@@ -74,6 +75,8 @@ type Search struct {
 	EmbeddingBackend     string `json:"embedding_backend"`
 	EmbeddingModel       string `json:"embedding_model"`
 	RemoteEmbeddingModel string `json:"remote_embedding_model"`
+	// Tokenizer is the keyword tokenizer: english, unicode, or trigram.
+	Tokenizer string `json:"tokenizer"`
 }
 
 // Local is the local model service.
@@ -112,9 +115,10 @@ func Default() Config {
 	return Config{
 		Version: CurrentVersion,
 		Chat:    Chat{Backend: ChatNone},
-		Search:  Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel},
-		Local:   Local{URL: llm.DefaultLocalURL},
-		Remote:  Remote{URL: llm.DefaultRemoteURL},
+		Search: Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel,
+			Tokenizer: tokenizer.Default.String()},
+		Local:  Local{URL: llm.DefaultLocalURL},
+		Remote: Remote{URL: llm.DefaultRemoteURL},
 		Credential: Credential{
 			KeyringService: llm.KeyringService,
 			KeyringAccount: llm.KeyringAccount,
@@ -148,6 +152,9 @@ func (c *Config) Normalize() error {
 	}
 	if c.Search.EmbeddingModel == "" {
 		c.Search.EmbeddingModel = d.Search.EmbeddingModel
+	}
+	if c.Search.Tokenizer == "" {
+		c.Search.Tokenizer = d.Search.Tokenizer
 	}
 	if c.Local.URL == "" {
 		c.Local.URL = d.Local.URL
@@ -218,6 +225,13 @@ func (c *Config) Normalize() error {
 	default:
 		return fmt.Errorf("search.embedding_backend %q is not one of local, remote", c.Search.EmbeddingBackend)
 	}
+	// Only the canonical name is kept. The value is parsed here once, and
+	// nothing later builds anything from the text of the setting.
+	tok, err := tokenizer.Parse(c.Search.Tokenizer)
+	if err != nil {
+		return fmt.Errorf("search.tokenizer %w", err)
+	}
+	c.Search.Tokenizer = tok.String()
 	if _, err := llm.NewLocal(c.Local.URL); err != nil {
 		return fmt.Errorf("local.url: %w", err)
 	}
@@ -319,6 +333,13 @@ func (c Config) Settings() settings.Settings {
 	}
 	if m := c.ActiveEmbeddingModel(); m != "" {
 		s.EmbeddingModel = m
+	}
+	// An empty tokenizer keeps the default: the first run shows and uses a
+	// configuration that was never normalized. Any other text is carried as
+	// it is, so Validate refuses an unknown one instead of this silently
+	// choosing another.
+	if c.Search.Tokenizer != "" {
+		s.Tokenizer = tokenizer.Type(c.Search.Tokenizer)
 	}
 	return s
 }

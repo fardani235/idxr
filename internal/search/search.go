@@ -8,6 +8,7 @@ import (
 
 	"idxr/internal/index"
 	"idxr/internal/safetext"
+	"idxr/internal/tokenizer"
 	"idxr/internal/vec"
 	"idxr/internal/vecindex"
 )
@@ -126,12 +127,16 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 	}
 	res := Result{Mode: ModeKeyword}
 
-	var keyword []index.Hit
-	if match, ok := BuildMatch(question); ok {
-		var err error
-		if keyword, err = e.Store.SearchKeyword(ctx, match, opts.Candidates); err != nil {
-			return res, err
-		}
+	// The expression is built for the tokenizer the index records, read at
+	// query time and in the same read as the search. The configuration is
+	// the input of the next indexing run; the index is the authority for the
+	// table that exists, so a question asked after the setting changed and
+	// before a run still uses the rules the table was built with.
+	keyword, err := e.Store.SearchKeywordFor(ctx, opts.Candidates, func(t tokenizer.Type) (string, bool) {
+		return BuildMatch(question, t)
+	})
+	if err != nil {
+		return res, err
 	}
 
 	var scored []vec.Scored

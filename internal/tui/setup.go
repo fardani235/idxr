@@ -341,6 +341,18 @@ func (s *setupModel) problems() []string {
 	return out
 }
 
+// tokenizer names the keyword tokenizer the configuration selects. A
+// configuration that names none, as the defaults of a first run that were
+// never normalized, uses the default. Text that is not a tokenizer is not
+// shown as one: the configuration is refused when it is saved.
+func (s *setupModel) tokenizer() string {
+	t := s.base.Settings().Tokenizer
+	if !t.Valid() {
+		return "not set"
+	}
+	return t.String()
+}
+
 // result builds the configuration the current choices describe.
 func (s *setupModel) result() config.Config {
 	cfg := s.base
@@ -559,6 +571,12 @@ func (s *setupModel) view(w, h int, th theme) string {
 	case 2:
 		detail(th.warn.Render("The text of every indexed file leaves this machine: it is sent to " + host + " to compute embeddings."))
 	}
+	// The tokenizer is not a choice of this screen: it is shown, with the
+	// command that changes it, and saving keeps it.
+	// The command is on a line of its own, so it is never wrapped.
+	detail("Keyword tokenizer: " + s.tokenizer() + ".")
+	detail("To change it, with english, unicode, or trigram as NAME:")
+	add("            " + th.command.Render("idxr config set --tokenizer NAME"))
 	add("")
 
 	if s.usesRemote() {

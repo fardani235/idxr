@@ -13,6 +13,8 @@ import (
 type Overrides struct {
 	Folder, Chat, LocalModel, RemoteModel, LocalURL, RemoteURL     *string
 	Search, EmbeddingBackend, EmbeddingModel, RemoteEmbeddingModel *string
+	// Tokenizer is the keyword tokenizer.
+	Tokenizer *string
 	// ContextTokens is the number as it was written, so a value that is not
 	// a number is reported with the flag that gave it.
 	ContextTokens *string
@@ -77,6 +79,8 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.EmbeddingModel }, func(c *Config) *string { return &c.Search.EmbeddingModel }, nil},
 	{"search.remote_embedding_model", "IDXR_REMOTE_EMBED_MODEL", "--remote-embed-model",
 		func(o *Overrides) *string { return o.RemoteEmbeddingModel }, func(c *Config) *string { return &c.Search.RemoteEmbeddingModel }, nil},
+	{"search.tokenizer", "IDXR_TOKENIZER", "--tokenizer",
+		func(o *Overrides) *string { return o.Tokenizer }, func(c *Config) *string { return &c.Search.Tokenizer }, nil},
 	{"mail.address", "IDXR_MAIL_ADDRESS", "--mail-address",
 		func(o *Overrides) *string { return o.MailAddress }, func(c *Config) *string { return &c.Mail.Address }, nil},
 	{"mail.folder", "IDXR_MAIL_FOLDER", "--mail-folder",
