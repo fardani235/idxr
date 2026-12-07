@@ -54,6 +54,9 @@ func init() {
 //   - english drops the English stop words from unquoted input, unless the
 //     question holds nothing else;
 //   - unicode and trigram keep every word;
+//   - trigram keeps a quoted part as written, punctuation included, so an
+//     exact identifier or part number can be searched; unquoted input is
+//     still split into words at punctuation;
 //   - trigram leaves out a term or a phrase shorter than three characters,
 //     which a trigram index cannot match. It is left out when it is added,
 //     before duplicates are removed and before the term limit applies, so
@@ -72,6 +75,11 @@ func BuildMatch(question string, t tokenizer.Type) (match string, ok bool) {
 			question = question[:len(question)-1]
 		}
 	}
+	if !utf8.ValidString(question) {
+		// A question can arrive as arbitrary bytes. An invalid byte is a
+		// separator, as punctuation is, so no unit carries one into FTS5.
+		question = strings.ToValidUTF8(question, " ")
+	}
 	var phrases, terms, dropped []string
 	seen := map[string]bool{}
 	add := func(list *[]string, unit string) {
@@ -87,6 +95,13 @@ func BuildMatch(question string, t tokenizer.Type) (match string, ok bool) {
 	parts := strings.Split(question, `"`)
 	for i, part := range parts {
 		quoted := i%2 == 1 && i < len(parts)-1 // an unbalanced quote is not a phrase
+		if quoted && t == tokenizer.Trigram {
+			// A trigram index holds punctuation as characters, so a quoted
+			// part is kept as written: "v1.2.3" and "pkg/module.Run" match
+			// exactly. Runs of whitespace are folded to one space.
+			add(&phrases, phraseText(part))
+			continue
+		}
 		ws := words(part)
 		if len(ws) == 0 {
 			continue
@@ -124,9 +139,10 @@ func BuildMatch(question string, t tokenizer.Type) (match string, ok bool) {
 }
 
 // words splits text into runs of letters, digits, and marks, the units the
-// unicode61 tokenizer indexes. Punctuation never reaches the expression,
-// whatever the tokenizer. An unbroken run of characters is one unit, so text
-// written without spaces, such as Chinese or Japanese, is one term per run.
+// unicode61 tokenizer indexes. Punctuation splits a word for english and
+// unicode, and for an unquoted part of a question under trigram. An unbroken
+// run of characters is one unit, so text written without spaces, such as
+// Chinese or Japanese, is one term per run.
 func words(text string) []string {
 	fields := strings.FieldsFunc(text, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
@@ -139,4 +155,19 @@ func words(text string) []string {
 		out = append(out, f)
 	}
 	return out
+}
+
+// phraseText is a quoted part of a question as written, with control
+// characters and runs of whitespace folded to one space. A trigram index
+// holds punctuation as characters, so the punctuation is kept: an exact
+// identifier or part number can be searched. A control character, a NUL in
+// particular, would end an FTS5 string, so it is a separator.
+func phraseText(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text)
+	return strings.Join(strings.Fields(text), " ")
 }

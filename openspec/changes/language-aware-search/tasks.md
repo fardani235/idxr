@@ -18,6 +18,7 @@
 
 - [x] 3.1 Make `BuildMatch` take the tokenizer: English stop words only for `english`; quoted units and `OR` for all three; a trigram unit shorter than three runes is rejected when it is added, before deduplication and before the term limit; a question whose every unit is rejected returns `ok == false`. Test and fuzz all three, including 48 two-character words followed by a longer one.
 - [x] 3.2 Make the search engine read `Store.KeywordTokenizer` at query time. Test a query after a tokenizer rebuild, and a query after the setting changed but before any indexing run (`ask --no-index`).
+- [x] 3.3 Under `trigram`, keep a quoted part of the question as written, punctuation included, so `"v1.2.3"` and `"pkg/module.Run"` match exactly, and keep unquoted input split at punctuation. Test the expression and the search.
 
 ## 4. Reporting and documentation
 

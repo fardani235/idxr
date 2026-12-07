@@ -185,9 +185,12 @@ corpus and silently break the promise of this change.
 - `english`: the current rules, including the English stop-word list;
 - `unicode`: the same quoted terms and phrases, without English stemming and
   without the English stop-word list;
-- `trigram`: the same units, but a phrase or term shorter than three runes is
+- `trigram`: unquoted text is split into words as for the others, and a
+  quoted part is kept as written, punctuation included, because the trigram
+  index holds punctuation; that is what makes an exact identifier such as
+  `"v1.2.3"` searchable. A quoted or unquoted unit shorter than three runes is
   dropped, because the trigram tokenizer cannot match it. A quoted unit is a
-  substring query for the trigram tokenizer.
+  substring query.
 
 A short trigram unit is rejected when it is added, before the deduplication and
 before `maxTerms` truncates the list, so 48 two-character words cannot use up
@@ -195,12 +198,15 @@ the term budget and hide a longer word that follows them. If every unit is
 dropped the question has no searchable word, and no keyword match is returned;
 this is the same answer as a question with no words.
 
-`words()` still splits on anything that is not a letter, digit, or mark, so
-punctuation never reaches the expression. For CJK text that means one run of
-characters is one unit: `unicode61` indexes `この価格` as a single token and
-does not match `価格`, and `trigram` matches only a run of three or more
-characters, so the two-character `价格` matches neither. The README states
-this rather than claiming that trigram makes CJK searchable.
+`words()` splits on anything that is not a letter, digit, or mark. That is the
+rule for unquoted text under every tokenizer, and for a quoted part under
+`english` and `unicode`. A quoted part under `trigram` instead keeps its
+punctuation, with runs of whitespace folded to one space. For CJK text one run
+of characters is one unit under the word tokenizers: `unicode61` indexes
+`この価格` as a single token and does not match `価格`, and `trigram` matches
+only a run of three or more characters, so the two-character `价格` matches
+neither. The README states this rather than claiming that trigram makes CJK
+searchable.
 
 The engine reads the tokenizer from the index (`Store.KeywordTokenizer`) at
 query time, not from the configuration. The configuration is the input to the
@@ -236,10 +242,13 @@ keeps `ask --no-index` working with the old tokenizer until the next run.
 - `unicode` is for a language whose words should not be stemmed by an English
   stemmer, such as Indonesian. It matches tokens exactly after Unicode
   tokenization and diacritic removal.
-- `trigram` is for substring and affix matching and identifiers. It ignores
-  case but not diacritics, and it has no stemming. A query shorter than three
-  characters cannot match. It stores many more terms than a word index, so a
-  large corpus uses more index space and more time to rebuild.
+- `trigram` is for substring and affix matching, and for exact identifiers
+  and part numbers when they are quoted. It ignores case but not diacritics,
+  and it has no stemming. A quoted identifier keeps its punctuation; an
+  unquoted one is split at punctuation, and a piece shorter than three
+  characters is dropped. A query shorter than three characters cannot match.
+  It stores many more terms than a word index, so a large corpus uses more
+  index space and more time to rebuild.
 
 ## Decisions made during implementation
 
@@ -278,6 +287,16 @@ here, in the delta specifications where it is behaviour, and in the tests.
   reports it as a failure of the index check, because questions fail, with
   `idxr index` as the hint. The error is a `*TokenizerError`; the recorded
   value is quoted shortened and escaped, because it comes from a file.
+- **A quoted trigram part keeps its punctuation.** `words()` splits at
+  punctuation for the word tokenizers, which is right for them. A trigram
+  index holds punctuation as characters, so a quoted part is taken as written
+  (whitespace folded to one space) instead: `"v1.2.3"` and
+  `"pkg/module.Run"` match exactly. A control character is a separator, so a
+  NUL cannot end an FTS5 string. Unquoted input is still split, so an
+  identifier typed without quotes remains a fragment search; the README says
+  to quote it. Keeping punctuation in unquoted text was rejected: a question
+  mark or a comma would become part of the unit and change every trigram
+  match.
 - **`BuildMatch` with a value that is not a tokenizer returns `ok == false`.**
   The engine never passes one. If something else does, there are no rules to
   build by, so there is no expression.
@@ -367,7 +386,8 @@ here, in the delta specifications where it is behaviour, and in the tests.
 - Existing tests that count the settings are extended: the overlay map, the
   default configuration, and the empty-tokenizer cases.
 - Query builder: phrases, stop words per tokenizer, the three-rune trigram
-  minimum, every word too short, the term limit.
+  minimum, every word too short, a quoted trigram identifier with punctuation,
+  the term limit.
 - Index: changing the tokenizer rebuilds `chunks_fts` without reading files or
   embedding; `Indexed == 0` and every file unchanged; the counts and vectors
   are unchanged; the meta and summary; a concurrent reader during the rebuild;

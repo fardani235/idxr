@@ -586,6 +586,23 @@ func TestBuildMatchPerTokenizer(t *testing.T) {
 		{en, `harga "usage tiers"`, `"usage tiers" OR "harga"`, true},
 		{un, `harga "usage tiers"`, `"usage tiers" OR "harga"`, true},
 		{tri, `harga "usage tiers"`, `"usage tiers" OR "harga"`, true},
+		// A quoted identifier is kept as written under trigram, punctuation
+		// included, so an exact identifier or part number can be searched.
+		// The other two still split it into words.
+		{tri, `"v1.2.3"`, `"v1.2.3"`, true},
+		{tri, `"pkg/module.Run"`, `"pkg/module.Run"`, true},
+		{tri, `"a.b"`, `"a.b"`, true},
+		{tri, `"a.b" code`, `"a.b" OR "code"`, true},
+		{un, `"v1.2.3"`, `"v1 2 3"`, true},
+		{en, `"v1.2.3"`, `"v1 2 3"`, true},
+		{tri, `"a."`, "", false},
+		{tri, "pkg/module.Run", `"pkg" OR "module" OR "Run"`, true},
+		// An invalid byte is a separator, never part of a unit.
+		{tri, "\"\xa8v1.2.3\"", `"v1.2.3"`, true},
+		{tri, "\"\xa800\"", "", false},
+		// A NUL or another control character is a separator too.
+		{tri, "\"00\x00\"", "", false},
+		{tri, "\x01\"v1.2.3\"\x02", `"v1.2.3"`, true},
 		// A trigram unit of fewer than three characters is not used: a term,
 		// and a phrase.
 		{tri, "ab", "", false},
@@ -709,6 +726,34 @@ func TestSearchPerTokenizer(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A quoted identifier is searched as written under trigram: punctuation is
+// part of the index, so an exact identifier or part number matches, and an
+// unquoted question is still split into fragments.
+func TestTrigramQuotedIdentifier(t *testing.T) {
+	files := map[string]string{
+		"ids.md":   "# Identifiers\n\nCall pkg/module.Run and set version v1.2.3 before user_name is read. Also a.b.\n",
+		"other.md": "# Other\n\nThe module handles a user account and nothing else at all today, as agreed.\n",
+	}
+	c := newCorpus(t, files)
+	c.ix.Settings.Tokenizer = tokenizer.Trigram
+	c.index(t)
+	e := &Engine{Store: c.store, Options: DefaultOptions()}
+
+	for _, q := range []string{`"pkg/module.Run"`, `"v1.2.3"`, `"a.b"`} {
+		if got := found(t, e, q); len(got) != 1 || got[0] != "ids.md" {
+			t.Errorf("%s found %v, want [ids.md]", q, got)
+		}
+	}
+	if got := found(t, e, `"ab"`); len(got) != 0 {
+		t.Errorf("a two-character quoted phrase found %v", got)
+	}
+	// Unquoted input is still split at punctuation: the fragments find both
+	// notes, because the other note mentions the module.
+	if got := found(t, e, "pkg/module.Run"); len(got) != 2 {
+		t.Errorf("unquoted fragments found %v, want two notes", got)
 	}
 }
 

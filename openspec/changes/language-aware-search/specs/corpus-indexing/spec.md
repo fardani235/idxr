@@ -39,6 +39,26 @@ tokenizer, and a trigram unit shorter than three characters SHALL not be used.
 - **THEN** the query uses the tokenizer recorded in the index, and the next
   indexing run rebuilds for the new setting
 
+### Requirement: A quoted trigram search keeps punctuation
+
+With the `trigram` tokenizer, a quoted part of a question SHALL be searched as
+written, with punctuation kept and runs of whitespace folded to one space, so
+an exact identifier or part number can be found. An unquoted part SHALL still
+be split into words at punctuation. A quoted part shorter than three
+characters SHALL not be used.
+
+#### Scenario: A quoted identifier matches exactly
+
+- **WHEN** the tokenizer is `trigram` and a note contains `v1.2.3`
+- **THEN** a question for `"v1.2.3"` returns that note, and not a note that
+  only shares its fragments
+
+#### Scenario: An unquoted identifier is split
+
+- **WHEN** the tokenizer is `trigram` and the question is `pkg/module.Run`
+  without quotes
+- **THEN** `pkg`, `module`, and `Run` are searched as separate terms
+
 ### Requirement: Changing the tokenizer rebuilds the keyword index
 
 Changing `search.tokenizer` SHALL cause the next indexing run to rebuild the

@@ -577,7 +577,7 @@ tokenizer is a setting, `search.tokenizer`. There are three:
 | --- | --- | --- |
 | `english` (the default) | English words by their stem: "decide" finds "decided" and "decides". Case and diacritics are ignored. | notes in English |
 | `unicode` | whole words exactly as written, in any language. Case and diacritics are ignored; nothing is stemmed. | notes in a language an English stemmer should not touch, such as Indonesian |
-| `trigram` | any run of three or more characters, also inside a word: "arga" finds "harga". Case is ignored; diacritics are not. | substrings, prefixes and suffixes, identifiers, part numbers |
+| `trigram` | any run of three or more characters, also inside a word: "arga" finds "harga". Case is ignored; diacritics are not. | substrings, prefixes and suffixes; quote an exact identifier or part number |
 
 ```sh
 ./idxr config set --tokenizer unicode
@@ -615,8 +615,13 @@ What the tokenizers do with a question:
 - With `trigram`, a word or a quoted phrase shorter than three characters is
   left out: a trigram index cannot match it. A question of nothing but such
   words finds nothing by keyword.
-- A quoted phrase is kept by all three. With `trigram` it is a substring: the
-  words must be in the note with exactly one space between them.
+- A quoted phrase is kept by all three. With `trigram` it is a substring,
+  searched as written: punctuation inside it is kept, so `"v1.2.3"` finds that
+  version, and runs of whitespace count as one space.
+- With `trigram`, an identifier without quotes is split at its punctuation,
+  and a piece shorter than three characters is dropped. Quote an identifier
+  or part number, such as `"v1.2.3"` or `"pkg/module.Run"`, to search it
+  exactly.
 - `trigram` ignores case and keeps diacritics, so "cafe" does not find
   "café". `english` and `unicode` ignore both.
 - `trigram` stores many more terms than a word index. Expect a noticeably
@@ -1109,7 +1114,8 @@ are added, and nothing is read or embedded again.
   tokenizer a question with "decide" finds "decided", and words of another
   language are run through the same English stemmer, which is wrong for
   them. Choose `unicode` for exact words of any language or `trigram` for
-  substrings; there is no stemmer for a language other than English, no
+  substrings, and quote an identifier or part number with `trigram` to search
+  it exactly; there is no stemmer for a language other than English, no
   language detection, and one tokenizer for the whole folder. See
   [The keyword tokenizer](#the-keyword-tokenizer).
 - **A trigram index is larger and has a three-character minimum.** It stores
