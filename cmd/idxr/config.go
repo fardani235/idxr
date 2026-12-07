@@ -73,6 +73,7 @@ Flags, each with the environment variable that sets the same value:
     --embed-model model         IDXR_EMBED_MODEL         embedding model of the local service
     --remote-embed-model model  IDXR_REMOTE_EMBED_MODEL  embedding model of the API endpoint
     --tokenizer name            IDXR_TOKENIZER           keyword tokenizer: english, unicode, or trigram
+    --rerank off|on             IDXR_RERANK              order the passages with the chat model before answering
     --embed-price number        IDXR_EMBED_PRICE         US dollars per million embedding tokens; 0 is not set
   Services
     --local-url url             IDXR_LOCAL_URL           the local model service, on this machine
@@ -93,6 +94,13 @@ words, unicode matches whole words of any language as written, and trigram
 matches any run of three or more characters inside a word. The next idxr
 index rebuilds the keyword index for a changed tokenizer from the passages it
 already holds; no file is read again and nothing is embedded again.
+
+Re-ranking is off unless it is turned on. When it is on and a chat model is
+configured, one extra call to that model orders the retrieved passages
+against the question before the answer is written. The call is given two
+minutes; when it fails, takes longer, or returns something that is not an
+order, the passages keep the order the search gave them and the answer says
+so. Without a chat model nothing is re-ranked.
 
 The embedding price is what the API endpoint charges for embeddings. It is
 used only to estimate the cost of an embedding run before it starts, and it
@@ -121,6 +129,7 @@ var configFlags = []configFlag{
 	{"embed-model", true, func(o *config.Overrides) **string { return &o.EmbeddingModel }},
 	{"remote-embed-model", true, func(o *config.Overrides) **string { return &o.RemoteEmbeddingModel }},
 	{"tokenizer", false, func(o *config.Overrides) **string { return &o.Tokenizer }},
+	{"rerank", false, func(o *config.Overrides) **string { return &o.Rerank }},
 	{"embed-price", false, func(o *config.Overrides) **string { return &o.EmbeddingPrice }},
 	{"mail-address", true, func(o *config.Overrides) **string { return &o.MailAddress }},
 	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
@@ -392,6 +401,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 	} else {
 		search += ", embedding price $" + config.FormatPrice(cfg.Search.EmbeddingPricePerMillion) + " per million tokens"
 	}
+	search += ", re-ranking " + orNone(cfg.Search.Rerank)
 	rows := [][2]string{
 		{"configuration", file},
 		{"folder", orNone(cfg.Folder)},

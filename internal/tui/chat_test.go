@@ -411,7 +411,10 @@ func TestSourceViewGolden(t *testing.T) {
 	screen := h.screen()
 	golden(t, "source_markdown.golden", screen+"\n")
 	checkWidth(t, screen, 80)
-	if !strings.Contains(screen, "projects/deploy.md · lines 5–15 · citation [1]") {
+	// The title names the section the passage sits in, shortened to fit, and
+	// keeps the file, the lines, and the citation number whole.
+	if title := strings.Split(screen, "\n")[0]; !strings.HasPrefix(title, " projects/deploy.md · Deploy ch") ||
+		!strings.HasSuffix(title, "Health check · lines 5–15 · citation [1]") {
 		t.Errorf("header:\n%s", screen)
 	}
 	// The cited lines are visible and marked; lines outside are not marked.

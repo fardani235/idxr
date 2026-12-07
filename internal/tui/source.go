@@ -32,6 +32,12 @@ type sourceDoc struct {
 	lines  []srcLine
 	banner []string // why this is not simply the file, when it is not
 	first  int      // index of the first marked line, or 0
+	// section is the index of the first line of the section the passage sits
+	// in: its heading in a Markdown file, the top of the page in a PDF. The
+	// view opens there only when it is before first; a document that does
+	// not know its section leaves it at first, or at 0 with first, and the
+	// view then opens at the passage.
+	section int
 }
 
 // sourceData is what loading a citation produces.
@@ -60,17 +66,101 @@ func (v *sourceView) doc() *sourceDoc {
 	return &v.data.indexed
 }
 
-// open resets the view for a citation and positions it at the cited range.
-func (v *sourceView) setData(d sourceData) {
+// setData shows what loading the citation produced, in a view of w by h, and
+// positions it at the cited passage.
+func (v *sourceView) setData(d sourceData, w, h int) {
 	v.data, v.loading, v.current = d, false, false
-	v.toMark()
+	v.toMark(w, h)
 }
 
-func (v *sourceView) toMark() {
-	v.offset = v.doc().first - 2
-	if v.offset < 0 {
-		v.offset = 0
+// The lines kept above where the view opens, for context, and the lines of
+// the passage that must be on screen for the view to open at its section.
+const (
+	sourceContextLines = 2
+	sourcePassageLines = 3
+)
+
+// toMark positions the view, of w by h, at the cited passage. The view opens
+// at the section the passage sits in, so the heading the passage belongs
+// under is on screen above it. When the passage starts too far into its
+// section to be on screen from there, the view opens at the passage instead,
+// with two lines of context above it, and without them when they alone
+// would fill the screen. The marked lines are so always visible, and the
+// whole file stays above and below to scroll through.
+//
+// What fits is counted in rows of the screen, not in lines of the file: a
+// long line takes several rows, and a section of a few long paragraphs is
+// taller than its line numbers say.
+func (v *sourceView) toMark(w, h int) {
+	doc := v.doc()
+	open := func(line int) int { return max(line-sourceContextLines, 0) }
+	body := v.bodyHeight(w, h)
+	// The passage is on screen when its first lines end within the body.
+	until := min(doc.first+sourcePassageLines, len(doc.lines))
+	candidates := []int{open(doc.first), doc.first}
+	if doc.section >= 0 && doc.section < doc.first {
+		candidates = append([]int{open(doc.section)}, candidates...)
 	}
+	v.offset = max(min(doc.first, len(doc.lines)-1), 0)
+	for _, at := range candidates {
+		if v.rows(at, until, w, body) <= body {
+			v.offset = at
+			return
+		}
+	}
+}
+
+// rows is the number of screen rows the lines [from, to) of the document
+// take in a view w wide, counted up to limit and no further: a caller only
+// needs to know whether they fit.
+func (v *sourceView) rows(from, to, w, limit int) int {
+	doc := v.doc()
+	textW := v.textWidth(w)
+	n := 0
+	for i := max(from, 0); i < to && i < len(doc.lines) && n <= limit; i++ {
+		n += len(wrap(safetext.Display(doc.lines[i].text), textW))
+	}
+	return n
+}
+
+// numberWidth is the width of the line number column, and 0 for a document
+// without line numbers; textWidth is what a view w wide leaves for the text.
+func (v *sourceView) numberWidth() int {
+	doc := v.doc()
+	if n := len(doc.lines); n > 0 && doc.lines[n-1].num > 0 {
+		return len(itoa(doc.lines[n-1].num))
+	}
+	return 0
+}
+
+func (v *sourceView) textWidth(w int) int {
+	return max(w-2-v.numberWidth()-3, 8)
+}
+
+// bodyHeight is the number of lines the view of w by h has for the text:
+// what the title, the banners, the two rules, and the footer leave.
+func (v *sourceView) bodyHeight(w, h int) int {
+	used := 1 // the title
+	for _, b := range v.doc().banner {
+		used += len(wrap(b, w-4))
+	}
+	used++ // the rule under the title
+	return max(h-used-2, 1)
+}
+
+// heading is the heading path of the section the passage sits in, as the
+// title names it. A passage that names no section has its own heading path,
+// which is the same thing. A PDF page has no heading. It is not named for a
+// stale citation: the file changed, and the view shows the passage as it was
+// indexed, not the section.
+func (v *sourceView) heading() string {
+	if v.data.stale {
+		return ""
+	}
+	if v.hit.HasSection() {
+		return v.hit.SectionHeading
+	}
+	return v.hit.HeadingPath
 }
 
 func (v *sourceView) scroll(n int) {
@@ -84,20 +174,34 @@ func (v *sourceView) scroll(n int) {
 	}
 }
 
-// header names the file and the cited location.
-func (v *sourceView) header() string {
+// minHeadingWidth is the least room worth giving a heading in the title.
+const minHeadingWidth = 8
+
+// header names the file, the section the passage sits in, and the cited
+// location, for a title of w columns. The heading comes from a file, so it
+// is shown as one escaped line, like the path. It is the part that gives
+// way in a narrow terminal: it is shortened to the room the rest leaves, and
+// left out when that is too little, so the location and the citation number
+// are not what is cut.
+func (v *sourceView) header(w int) string {
 	h := v.hit
 	loc := locator(h)
 	if h.Page > 0 && h.Pages > 0 {
 		loc = fmt.Sprintf("page %d of %d", h.Page, h.Pages)
 	}
-	return fmt.Sprintf("%s · %s · citation [%d]", safetext.Line(h.Path), loc, v.number)
+	path := safetext.Line(h.Path)
+	rest := fmt.Sprintf("%s · citation [%d]", loc, v.number)
+	heading := strings.TrimSpace(safetext.Line(v.heading()))
+	if room := w - width(path+" · "+" · "+rest); heading != "" && room >= minHeadingWidth {
+		return path + " · " + elideMiddle(heading, room) + " · " + rest
+	}
+	return path + " · " + rest
 }
 
 // view renders the source view at w by h.
 func (v *sourceView) view(w, h int, th theme) string {
 	var out []string
-	out = append(out, th.title.Render(fit(" "+elideMiddle(v.header(), w-2), w)))
+	out = append(out, th.title.Render(fit(" "+elideMiddle(v.header(w-2), w-2), w)))
 	doc := v.doc()
 	for _, b := range doc.banner {
 		for i, l := range wrap(b, w-4) {
@@ -118,23 +222,13 @@ func (v *sourceView) view(w, h int, th theme) string {
 			footer = " c current file text · r re-index · ↑/↓ scroll · esc back"
 		}
 	}
-	body := h - len(out) - 2
-	if body < 1 {
-		body = 1
-	}
+	body := v.bodyHeight(w, h)
 
 	var lines []string
 	if v.loading {
 		lines = append(lines, " "+th.dim.Render("Reading the file…"))
 	} else {
-		numW := 0
-		if n := len(doc.lines); n > 0 && doc.lines[n-1].num > 0 {
-			numW = len(itoa(doc.lines[n-1].num))
-		}
-		textW := w - 2 - numW - 3
-		if textW < 8 {
-			textW = 8
-		}
+		numW, textW := v.numberWidth(), v.textWidth(w)
 		for i := v.offset; i < len(doc.lines) && len(lines) < body; i++ {
 			l := doc.lines[i]
 			bar, style := "  ", th.dim
@@ -239,6 +333,12 @@ func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, h
 				d.indexed.lines[i].marked = n >= hit.FirstLine && n <= hit.LastLine
 			}
 			d.indexed.first = hit.FirstLine - 1
+			// The section the passage sits in starts at or above it. A
+			// section that claims to start anywhere else is not used.
+			d.indexed.section = d.indexed.first
+			if hit.HasSection() && hit.SectionFirstLine >= 1 && hit.SectionFirstLine <= hit.FirstLine {
+				d.indexed.section = hit.SectionFirstLine - 1
+			}
 			return d
 		}
 	}
@@ -283,6 +383,9 @@ func pdfDoc(page string, err error, hit search.Hit) (sourceDoc, bool) {
 	}
 	doc := sourceDoc{lines: plainLines(page)}
 	markRange(&doc, page, hit.CharStart, hit.CharEnd)
+	// A page is a section: the view opens at the top of the page when the
+	// passage is on screen from there.
+	doc.section = 0
 	return doc, true
 }
 
@@ -331,7 +434,7 @@ func markRange(doc *sourceDoc, text string, start, end int) {
 	if first < 0 || first >= len(doc.lines) {
 		first = 0
 	}
-	doc.first = first
+	doc.first, doc.section = first, first
 }
 
 func numberedLines(text string, from int) []srcLine {

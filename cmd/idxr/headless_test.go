@@ -863,13 +863,15 @@ func TestAskJSON(t *testing.T) {
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
 	wantKeys := []string{"answer", "answer_tokens", "citations", "command", "context_tokens", "error", "mode", "model", "outcome",
-		"prompt_tokens", "question", "sources_dropped", "sources_used", "version", "warnings"}
+		"prompt_tokens", "question", "rerank_notice", "reranked", "sources_dropped", "sources_used", "version", "warnings"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}
 	for k, want := range map[string]any{
 		"version": 1.0, "command": "ask", "question": "pricing floor", "outcome": "answered", "mode": "keyword",
 		"answer": "The notes cover this [1].", "model": "qwen-test", "error": "",
+		// Re-ranking is off by default: the two fields are there and empty.
+		"reranked": false, "rerank_notice": "",
 	} {
 		if doc[k] != want {
 			t.Errorf("%s = %v, want %v", k, doc[k], want)

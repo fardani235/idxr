@@ -537,7 +537,7 @@ func (s *setupModel) view(w, h int, th theme) string {
 			detail("Answers are written on this machine. Nothing is sent anywhere.")
 		}
 	case config.ChatRemote:
-		detail(th.warn.Render("Sends each question and the passages retrieved for it to " + host + "."))
+		detail(th.warn.Render("Sends each question with its passages or sections to " + host + "."))
 	}
 	add("")
 

@@ -11,6 +11,7 @@ import (
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
+	idxsession "idxr/internal/session"
 )
 
 const askHelp = `idxr ask answers one question about the folder, with numbered citations.
@@ -29,6 +30,11 @@ in a terminal once before the first use.
 The prompt is fitted to the chat model's context window: the lowest-ranked
 passages are left out when they do not all fit, and only the passages in the
 prompt are cited. A line on standard error says what the prompt cost.
+
+At most 2 passages of one section and 3 of one file are sources of an answer.
+With search.rerank on (IDXR_RERANK=on for one run, or idxr config set
+--rerank on) the chat model orders the passages before it answers; when that
+call fails, the order of the search is used and a warning says so.
 
 Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found or no
 room for one in the model's context window, 130 or 143 interrupted.
@@ -77,6 +83,12 @@ type askDocument struct {
 	AnswerTokens   int `json:"answer_tokens"`
 	SourcesUsed    int `json:"sources_used"`
 	SourcesDropped int `json:"sources_dropped"`
+	// Reranked says the re-ranking call ran and returned an order, whether
+	// or not it changed the order. RerankNotice is why it did not, when it
+	// was tried: "timeout", "failed", or "unreadable", and "" otherwise.
+	// Both are present whether re-ranking is on or off.
+	Reranked     bool   `json:"reranked"`
+	RerankNotice string `json:"rerank_notice"`
 
 	Warnings []string `json:"warnings"`
 	Error    string   `json:"error"`
@@ -301,7 +313,8 @@ func runAsk(e *cmdEnv, args []string) int {
 	// is no model. A passage the token budget dropped is not among them, so
 	// it is never numbered or listed.
 	var hits []search.Hit
-	out := ask.New(sess.Engine, sess.Chat).Answer(e.ctx, ask.Request{Question: question}, func(ev ask.Event) {
+	svc := ask.New(sess.Engine, sess.Chat, ask.Options{Rerank: sess.Config.Reranks(), Expander: sess.Engine})
+	out := svc.Answer(e.ctx, ask.Request{Question: question}, func(ev ask.Event) {
 		if ev.Kind != ask.Retrieved {
 			return // the answer is written whole, and only when it succeeded
 		}
@@ -309,6 +322,12 @@ func runAsk(e *cmdEnv, args []string) int {
 		doc.Mode = string(ev.Result.Mode)
 		if ev.Result.Notice != "" {
 			warn(ev.Result.Notice)
+		}
+		// The document carries the code; the warning is the sentence for it.
+		// Neither holds text from the model.
+		doc.Reranked, doc.RerankNotice = ev.Reranked, idxsession.RerankCode(ev.RerankNotice)
+		if why := idxsession.RerankNote(ev.RerankNotice); why != "" {
+			warn(why)
 		}
 		if cost := ev.Cost; cost.Context > 0 {
 			doc.PromptTokens, doc.ContextTokens, doc.AnswerTokens = cost.Prompt, cost.Context, cost.Answer
@@ -322,6 +341,10 @@ func runAsk(e *cmdEnv, args []string) int {
 			}
 		}
 	})
+
+	// The outcome is the last word on the re-ranking call: a question that
+	// ended before its passages were reported still says what the call did.
+	doc.Reranked, doc.RerankNotice = out.Reranked, idxsession.RerankCode(out.RerankNotice)
 
 	// cite fills the document's citations with the given source numbers.
 	cite := func(numbers []int) {

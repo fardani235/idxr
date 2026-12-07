@@ -16,6 +16,8 @@ type Overrides struct {
 	Search, EmbeddingBackend, EmbeddingModel, RemoteEmbeddingModel *string
 	// Tokenizer is the keyword tokenizer.
 	Tokenizer *string
+	// Rerank is off or on.
+	Rerank *string
 	// EmbeddingPrice is the number as it was written, so a value that is not
 	// a number is reported with the flag that gave it.
 	EmbeddingPrice *string
@@ -106,6 +108,8 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.RemoteEmbeddingModel }, func(c *Config) *string { return &c.Search.RemoteEmbeddingModel }, nil},
 	{"search.tokenizer", "IDXR_TOKENIZER", "--tokenizer",
 		func(o *Overrides) *string { return o.Tokenizer }, func(c *Config) *string { return &c.Search.Tokenizer }, nil},
+	{"search.rerank", "IDXR_RERANK", "--rerank",
+		func(o *Overrides) *string { return o.Rerank }, func(c *Config) *string { return &c.Search.Rerank }, nil},
 	{"search.embedding_price_per_million", "IDXR_EMBED_PRICE", "--embed-price",
 		func(o *Overrides) *string { return o.EmbeddingPrice }, nil, setEmbeddingPrice},
 	{"mail.address", "IDXR_MAIL_ADDRESS", "--mail-address",

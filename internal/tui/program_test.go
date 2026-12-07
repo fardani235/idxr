@@ -195,7 +195,7 @@ func TestProgramKeywordOnly(t *testing.T) {
 	pr.send(keyTab)
 	pr.wait("▸ [1] pricing.md")
 	pr.send(keyEnter)
-	s = pr.wait("pricing.md · lines 5–10 · citation [1]")
+	s = pr.wait("pricing.md · Pricing / Decision · lines 5–10 · citation [1]")
 	pr.snap("source view", s)
 	if !strings.Contains(s, "▌  5 │ ## Decision") || !strings.Contains(s, "▌  7 │ We decided on usage tiers with a floor.") {
 		t.Errorf("source view:\n%s", s)

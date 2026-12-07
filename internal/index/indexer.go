@@ -491,7 +491,11 @@ func (ix *Indexer) syncMeta(sum *Summary) error {
 	}
 	defer tx.Rollback()
 	if have != "" && have != fp {
+		// Passages first, through their trigger; then the sections they named.
 		if _, err := tx.Exec(`DELETE FROM chunks`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM chunk_sections`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM files`); err != nil {
@@ -741,7 +745,10 @@ func pageList(pages []int) string {
 	return b.String()
 }
 
-// writeFile replaces one file's record and chunks in a single transaction.
+// writeFile replaces one file's record, sections, and chunks in a single
+// transaction: the old passages go first, then the old sections, then the
+// new sections are inserted, and then the new passages, each naming its
+// section.
 func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
 	tx, err := ix.Store.db.Begin()
 	if err != nil {
@@ -763,15 +770,19 @@ func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
 	if err != nil {
 		return err
 	}
+	sectionIDs, err := writeSections(tx, fileID, res.chunks)
+	if err != nil {
+		return err
+	}
 	stmt, err := tx.Prepare(`INSERT INTO chunks(file_id, ordinal, path, text, heading_path, code_langs,
-		first_line, last_line, page, char_start, char_end) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		first_line, last_line, page, char_start, char_end, section_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
-	for _, c := range res.chunks {
+	for i, c := range res.chunks {
 		if _, err := stmt.Exec(fileID, c.Ordinal, r.Path, c.Text, c.HeadingPath, strings.Join(c.CodeLangs, ","),
-			c.FirstLine, c.LastLine, c.Page, c.CharStart, c.CharEnd); err != nil {
+			c.FirstLine, c.LastLine, c.Page, c.CharStart, c.CharEnd, sectionIDs[i]); err != nil {
 			return err
 		}
 	}
@@ -791,9 +802,14 @@ func (ix *Indexer) removeFile(id int64) error {
 }
 
 // deleteFile removes chunks before the file row so the delete trigger keeps
-// the full-text index in step; vectors go with their chunks.
+// the full-text index in step; vectors go with their chunks. The sections go
+// after the chunks that name them and before the file: deleting a section
+// first would remove its chunks through the cascade, not through this delete.
 func deleteFile(tx *sql.Tx, id int64) error {
 	if _, err := tx.Exec(`DELETE FROM chunks WHERE file_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM chunk_sections WHERE file_id = ?`, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM files WHERE id = ?`, id)

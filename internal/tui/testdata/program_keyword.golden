@@ -63,6 +63,9 @@ idxr · first-run setup
  ~/notes · 4 files · 12 passages · keyword                        no chat model
 
 === answer: ranked passages ===
+  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
+  removed).
+  2 files could not be fully indexed:
     scan.pdf — no text layer: the pages hold no extractable text, and OCR is
       not supported
     tiny.md — too little text: 2 letters, the minimum is 40
@@ -77,9 +80,6 @@ idxr · first-run setup
   [2] # Pricing Notes from the third quarter pricing review.
   [3] ## Open questions - Annual discount is undecided. - Enterprise contracts
       stay custom.
-  [4] ## Floor The floor exists because small accounts cost more to support than
-      they pay. Finance modelled three floors and the twenty dollar floor lost
-      the fewest accounts.
   · No chat model is configured. Showing search results instead of a written
     answer.
 
@@ -87,7 +87,7 @@ idxr · first-run setup
     [1] pricing.md  lines 5–10
     [2] pricing.md  lines 1–4
     [3] pricing.md  lines 17–20
-    [4] pricing.md  lines 11–16
+
 
 ────────────────────────────────────────────────────────────────────────────────
 > Ask about your notes
@@ -95,7 +95,7 @@ idxr · first-run setup
  ~/notes · 4 files · 12 passages · keyword             search results, no model
 
 === source view ===
- pricing.md · lines 5–10 · citation [1]
+ pricing.md · Pricing / Decision · lines 5–10 · citation [1]
 ────────────────────────────────────────────────────────────────────────────────
    3 │ Notes from the third quarter pricing review.
    4 │
@@ -127,6 +127,9 @@ idxr · first-run setup
  ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back
 
 === back in the transcript ===
+  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
+  removed).
+  2 files could not be fully indexed:
     scan.pdf — no text layer: the pages hold no extractable text, and OCR is
       not supported
     tiny.md — too little text: 2 letters, the minimum is 40
@@ -141,9 +144,6 @@ idxr · first-run setup
   [2] # Pricing Notes from the third quarter pricing review.
   [3] ## Open questions - Annual discount is undecided. - Enterprise contracts
       stay custom.
-  [4] ## Floor The floor exists because small accounts cost more to support than
-      they pay. Finance modelled three floors and the twenty dollar floor lost
-      the fewest accounts.
   · No chat model is configured. Showing search results instead of a written
     answer.
 
@@ -151,7 +151,7 @@ idxr · first-run setup
   ▸ [1] pricing.md  lines 5–10
     [2] pricing.md  lines 1–4
     [3] pricing.md  lines 17–20
-    [4] pricing.md  lines 11–16
+
 
 ────────────────────────────────────────────────────────────────────────────────
 > Ask about your notes

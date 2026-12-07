@@ -21,7 +21,7 @@ import (
 
 // SchemaVersion is written to meta. An index of an older version is upgraded
 // in place or rebuilt, and one of a newer version is refused; see OpenUpgrade.
-const SchemaVersion = "3"
+const SchemaVersion = "4"
 
 // Meta keys.
 const (
@@ -59,8 +59,13 @@ const (
 	StatusTooLarge   = "too_large"
 )
 
-// baseSchema is the stored corpus: the files, their passages, and the vectors.
-// The full-text table is not part of it; see ftsSchema.
+// baseSchema is the stored corpus: the files, their sections, their passages,
+// and the vectors. The full-text table is not part of it; see ftsSchema.
+//
+// A section is one heading's text of a Markdown file or one page of a PDF,
+// and every passage names the one it was cut from. The table is called
+// chunk_sections and the column section_id; sectionSchema adds the same two
+// to an index of schema version 3, and the two definitions must agree.
 const baseSchema = `
 CREATE TABLE meta(
   key   TEXT PRIMARY KEY,
@@ -79,6 +84,19 @@ CREATE TABLE files(
   pages        INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE chunk_sections(
+  id           INTEGER PRIMARY KEY,
+  file_id      INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  ordinal      INTEGER NOT NULL,
+  heading_path TEXT NOT NULL DEFAULT '',
+  first_line   INTEGER NOT NULL DEFAULT 0,
+  last_line    INTEGER NOT NULL DEFAULT 0,
+  page         INTEGER NOT NULL DEFAULT 0,
+  char_start   INTEGER NOT NULL,
+  char_end     INTEGER NOT NULL
+);
+CREATE INDEX chunk_sections_file ON chunk_sections(file_id, ordinal);
+
 CREATE TABLE chunks(
   id           INTEGER PRIMARY KEY,
   file_id      INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -91,9 +109,11 @@ CREATE TABLE chunks(
   last_line    INTEGER NOT NULL DEFAULT 0,
   page         INTEGER NOT NULL DEFAULT 0,
   char_start   INTEGER NOT NULL,
-  char_end     INTEGER NOT NULL
+  char_end     INTEGER NOT NULL,
+  section_id   INTEGER REFERENCES chunk_sections(id) ON DELETE CASCADE
 );
 CREATE INDEX chunks_file ON chunks(file_id, ordinal);
+CREATE INDEX chunks_section ON chunks(section_id, ordinal);
 
 CREATE TABLE vectors(
   chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
@@ -630,6 +650,35 @@ type Hit struct {
 	CharEnd     int
 	FileHash    string
 	Pages       int
+	// SectionID names the section the passage was cut from: one heading's
+	// text of a Markdown file, or one page of a PDF. It is 0 for a passage
+	// that names no section, and the other Section fields are then zero too.
+	// The section's lines, page, and character range are the union of its
+	// passages'.
+	SectionID        int64
+	SectionHeading   string
+	SectionFirstLine int
+	SectionLastLine  int
+	SectionPage      int
+	SectionCharStart int
+	SectionCharEnd   int
+}
+
+// HasSection reports whether the passage names a section.
+func (h Hit) HasSection() bool { return h.SectionID > 0 }
+
+// SectionLocator names where the passage's section sits in its file, in the
+// form of Locator. It is "" for a passage that names no section.
+func (h Hit) SectionLocator() string {
+	switch {
+	case !h.HasSection():
+		return ""
+	case h.SectionPage > 0:
+		return fmt.Sprintf("page %d", h.SectionPage)
+	case h.SectionFirstLine == h.SectionLastLine:
+		return fmt.Sprintf("line %d", h.SectionFirstLine)
+	}
+	return fmt.Sprintf("lines %d-%d", h.SectionFirstLine, h.SectionLastLine)
 }
 
 // Locator names where the chunk sits in its file: "line 14" or "lines 14-38"
@@ -646,14 +695,40 @@ func (h Hit) Locator() string {
 	return fmt.Sprintf("lines %d-%d", h.FirstLine, h.LastLine)
 }
 
-const hitColumns = `c.id, c.path, f.kind, c.text, c.heading_path, c.code_langs,
-	c.first_line, c.last_line, c.page, c.char_start, c.char_end, f.content_hash, f.pages`
+// hitColumns are the columns of a Hit, and hitJoins the tables they come
+// from, for a query that names the passage table c. The section is joined
+// from the left: a passage that names no section, or names one that is not
+// there or belongs to another file, is still a hit, with no section.
+const (
+	hitColumns = `c.id, c.path, f.kind, c.text, c.heading_path, c.code_langs,
+	c.first_line, c.last_line, c.page, c.char_start, c.char_end, f.content_hash, f.pages,
+	sec.id, sec.heading_path, sec.first_line, sec.last_line, sec.page, sec.char_start, sec.char_end`
+	hitJoins = `JOIN files f ON f.id = c.file_id
+		LEFT JOIN chunk_sections sec ON sec.id = c.section_id AND sec.file_id = c.file_id`
+)
 
 func scanHit(rows *sql.Rows) (Hit, error) {
-	var h Hit
+	var (
+		h                              Hit
+		id, first, last, page, cs, end sql.NullInt64
+		heading                        sql.NullString
+	)
 	err := rows.Scan(&h.ChunkID, &h.Path, &h.Kind, &h.Text, &h.HeadingPath, &h.CodeLangs,
-		&h.FirstLine, &h.LastLine, &h.Page, &h.CharStart, &h.CharEnd, &h.FileHash, &h.Pages)
-	return h, err
+		&h.FirstLine, &h.LastLine, &h.Page, &h.CharStart, &h.CharEnd, &h.FileHash, &h.Pages,
+		&id, &heading, &first, &last, &page, &cs, &end)
+	if err != nil {
+		return h, err
+	}
+	// A section is used whole or not at all: an id that is not a positive
+	// number, or a range that is not one, is no section.
+	if id.Valid && id.Int64 > 0 && cs.Valid && end.Valid && cs.Int64 >= 0 && end.Int64 >= cs.Int64 {
+		h.SectionID = id.Int64
+		h.SectionHeading = heading.String
+		h.SectionFirstLine, h.SectionLastLine = int(first.Int64), int(last.Int64)
+		h.SectionPage = int(page.Int64)
+		h.SectionCharStart, h.SectionCharEnd = int(cs.Int64), int(end.Int64)
+	}
+	return h, nil
 }
 
 // SearchKeyword runs an FTS5 MATCH expression and returns the best chunks by
@@ -696,7 +771,7 @@ func searchKeyword(ctx context.Context, q interface {
 		SELECT `+hitColumns+`
 		FROM chunks_fts
 		JOIN chunks c ON c.id = chunks_fts.rowid
-		JOIN files f ON f.id = c.file_id
+		`+hitJoins+`
 		WHERE chunks_fts MATCH ?
 		ORDER BY bm25(chunks_fts, 1.0, 0.3), c.id
 		LIMIT ?`, match, limit)
@@ -726,7 +801,7 @@ func (s *Store) HitsByID(ctx context.Context, ids []int64) ([]Hit, error) {
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+hitColumns+`
-		FROM chunks c JOIN files f ON f.id = c.file_id
+		FROM chunks c `+hitJoins+`
 		WHERE c.id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
 	if err != nil {
 		return nil, err

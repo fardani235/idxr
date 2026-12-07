@@ -56,10 +56,12 @@ func embeddedIndex(t *testing.T) string {
 
 // makeVersion1 turns an index this build wrote into the index a version 1
 // build wrote: the same files, chunks, and vectors, without the tables of the
-// approximate vector index and the index that counts the vectors. The tests of the migration engine start there and
-// pretend their own later versions.
+// approximate vector index and the index that counts the vectors, and without
+// the sections. The tests of the migration engine start there and pretend
+// their own later versions.
 func makeVersion1(t *testing.T, s *Store) {
 	t.Helper()
+	dropSections(t, s)
 	for _, q := range []string{
 		`DROP TABLE vector_map`,
 		`DROP TABLE vector_lists`,
@@ -72,6 +74,58 @@ func makeVersion1(t *testing.T, s *Store) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+}
+
+// dropSections removes what schema version 4 added, leaving the passages as a
+// version 3 build wrote them. The order matters: the index and the column go
+// before the table, because dropping the table first would remove every
+// passage through the cascade.
+func dropSections(t *testing.T, s *Store) {
+	t.Helper()
+	for _, q := range []string{
+		`DROP INDEX chunks_section`,
+		`ALTER TABLE chunks DROP COLUMN section_id`,
+		`DROP TABLE chunk_sections`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// makeVersion3 turns an index this build wrote into the one a version 3 build
+// wrote: the same files, passages, and vectors, without the sections.
+func makeVersion3(t *testing.T, s *Store) {
+	t.Helper()
+	dropSections(t, s)
+	if _, err := s.db.Exec(`UPDATE meta SET value = '3' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keywordPaths asks the full-text table alone. The tests of the migration
+// engine pretend their own versions on an index of version 1, which has no
+// sections, so they cannot use the query a hit is read with.
+func keywordPaths(t *testing.T, s *Store, match string) []string {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT c.path FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
+		WHERE chunks_fts MATCH ? ORDER BY c.id`, match)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 type rowCounts struct{ Files, Chunks, Vectors, FTS int }
@@ -209,16 +263,23 @@ func TestShippedMigrations(t *testing.T) {
 	if plan, err := PlanUpgrade("0"); err != nil || !plan.Destructive || plan.Reason == "" {
 		t.Fatalf("version 0: %+v %v", plan, err)
 	}
-	if plan, err := PlanUpgrade("1"); err != nil || plan.Destructive || len(plan.Steps) != 2 ||
-		plan.Steps[0].To != 2 || plan.Steps[1].To != 3 {
+	if plan, err := PlanUpgrade("1"); err != nil || plan.Destructive || len(plan.Steps) != 3 ||
+		plan.Steps[0].To != 2 || plan.Steps[1].To != 3 || plan.Steps[2].To != 4 {
 		t.Fatalf("version 1: %+v %v", plan, err)
 	}
-	if plan, err := PlanUpgrade("2"); err != nil || plan.Destructive || len(plan.Steps) != 1 || plan.Steps[0].To != 3 {
+	if plan, err := PlanUpgrade("2"); err != nil || plan.Destructive || len(plan.Steps) != 2 ||
+		plan.Steps[0].To != 3 || plan.Steps[1].To != 4 {
 		t.Fatalf("version 2: %+v %v", plan, err)
 	}
+	if plan, err := PlanUpgrade("3"); err != nil || plan.Destructive || len(plan.Steps) != 1 || plan.Steps[0].To != 4 {
+		t.Fatalf("version 3: %+v %v", plan, err)
+	}
+	if SchemaVersion != "4" {
+		t.Fatalf("SchemaVersion %q", SchemaVersion)
+	}
 	var newer *NewerSchemaError
-	if _, err := PlanUpgrade("4"); !errors.As(err, &newer) {
-		t.Fatalf("version 4: %v", err)
+	if _, err := PlanUpgrade("5"); !errors.As(err, &newer) {
+		t.Fatalf("version 5: %v", err)
 	}
 
 	noop := func(context.Context, *sql.Tx) error { return nil }
@@ -281,7 +342,7 @@ func TestUpgradeKeepsTheIndex(t *testing.T) {
 	if err := s.integrity(); err != nil {
 		t.Fatalf("the full-text index is out of step: %v", err)
 	}
-	if got := paths(t, s, `"rollback"`); len(got) == 0 {
+	if got := keywordPaths(t, s, `"rollback"`); len(got) == 0 {
 		t.Fatal("the full-text index does not answer after the upgrade")
 	}
 	// The confirmation of what may leave the machine is kept: the index was
@@ -382,7 +443,7 @@ func TestFailedStepLeavesTheIndex(t *testing.T) {
 			if err := st.integrity(); err != nil {
 				t.Fatal(err)
 			}
-			if got := paths(t, st, `"rollback"`); len(got) == 0 {
+			if got := keywordPaths(t, st, `"rollback"`); len(got) == 0 {
 				t.Fatal("the index does not answer after the failed step")
 			}
 		})
@@ -415,7 +476,7 @@ func TestUpgradeInterruptedInAStep(t *testing.T) {
 // Task 1.2: an index written by a newer build is refused, by every open, and
 // is not touched. It is refused at once, without waiting for a writer.
 func TestNewerIndexIsRefused(t *testing.T) {
-	for _, version := range []string{"4", "999", strings.Repeat("7", 64)} {
+	for _, version := range []string{"5", "999", strings.Repeat("7", 64)} {
 		file := embeddedIndex(t)
 		setVersion(t, file, version)
 		sum := fileSum(t, file)
@@ -432,12 +493,12 @@ func TestNewerIndexIsRefused(t *testing.T) {
 		if !errors.As(err, &newer) || s != nil || rebuilt != "" {
 			t.Fatalf("version %s: store %v, rebuilt %q, err %v", version, s, rebuilt, err)
 		}
-		if newer.Path != file || newer.Found != version || newer.Build != 3 {
+		if newer.Path != file || newer.Found != version || newer.Build != 4 {
 			t.Fatalf("newer = %+v", newer)
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "newer build") || !strings.Contains(msg, shortVersion(version)) ||
-			!strings.Contains(msg, "this build uses 3") || len(msg) > len(file)+300 {
+			!strings.Contains(msg, "this build uses 4") || len(msg) > len(file)+300 {
 			t.Fatalf("message: %s", msg)
 		}
 

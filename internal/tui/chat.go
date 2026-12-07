@@ -11,6 +11,7 @@ import (
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
+	"idxr/internal/session"
 )
 
 // openChat shows the chat screen, placing any waiting notes in the
@@ -225,7 +226,7 @@ func (a *App) ask(question string) tea.Cmd {
 	a.cancelAsk = cancel
 	ch := make(chan streamEvent, 64)
 	a.stream = ch
-	svc := ask.New(a.engine, a.be.chat)
+	svc := ask.New(a.engine, a.be.chat, ask.Options{Rerank: a.reranks(), Expander: a.engine})
 	req := ask.Request{Question: question, Previous: previous, History: history}
 
 	go func() {
@@ -247,6 +248,15 @@ func (a *App) ask(question string) tea.Cmd {
 		send(streamEvent{outcome: &out})
 	}()
 	return waitStream(ch, gen)
+}
+
+// reranks reports whether re-ranking is turned on in the configuration the
+// session was opened with.
+func (a *App) reranks() bool {
+	if a.sess != nil {
+		return a.sess.Config.Reranks()
+	}
+	return a.cfg.Reranks()
 }
 
 func (a *App) onStream(msg streamMsg) tea.Cmd {
@@ -289,6 +299,11 @@ func (a *App) onRetrieved(ex *exchange, ev ask.Event) {
 	a.mode = res.Mode
 	if res.Notice != "" {
 		ex.notes = append(ex.notes, note{noteWarn, res.Notice})
+	}
+	// A re-ranking call that fell back: the sentence is built from the code,
+	// so nothing the model or the network wrote is shown.
+	if why := session.RerankNote(ev.RerankNotice); why != "" {
+		ex.notes = append(ex.notes, note{noteWarn, why})
 	}
 	ex.hits, ex.cost = res.Hits, ev.Cost
 	if len(res.Hits) > 0 && a.be.chat != nil {
@@ -481,13 +496,13 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 	case "pgup", "ctrl+u":
 		a.src.scroll(-page)
 	case "g", "home":
-		a.src.toMark()
+		a.src.toMark(a.w, a.h)
 	case "G", "end":
 		a.src.scroll(len(a.src.doc().lines))
 	case "c":
 		if a.src.data.stale && a.src.data.current != nil {
 			a.src.current = !a.src.current
-			a.src.toMark()
+			a.src.toMark(a.w, a.h)
 		}
 	case "r":
 		if a.src.data.stale && !a.asking {

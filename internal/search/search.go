@@ -27,6 +27,8 @@ type Options struct {
 	// placed in the prompt.
 	TopK int
 	// Candidates is how many results each ranking contributes to the merge.
+	// It is wider than TopK by enough that the section and file caps still
+	// have other files to draw from when one file leads both rankings.
 	Candidates int
 	// MinCosine is the relevance floor for meaning-based results. A chunk
 	// below it is not returned even when it is the closest one.
@@ -38,7 +40,7 @@ type Options struct {
 // DefaultOptions returns the starting values. The keyword floor is a match on
 // at least one question word that is not a stop word.
 func DefaultOptions() Options {
-	return Options{TopK: 6, Candidates: 20, MinCosine: 0.5, RRFK: 60}
+	return Options{TopK: 6, Candidates: 60, MinCosine: 0.5, RRFK: 60}
 }
 
 // Hit is a retrieved chunk and how it was found.
@@ -52,7 +54,13 @@ type Hit struct {
 // Result is the outcome of one search. Hits is empty when nothing reached the
 // relevance floor.
 type Result struct {
+	// Hits are the passages returned as sources: at most MaxPerSection from
+	// one section and MaxPerFile from one file, in the diversity order, and
+	// at most TopK of them.
 	Hits []Hit
+	// Dropped are the candidates set aside because their section or their
+	// file already had its share, in rank order. They are not sources.
+	Dropped []Hit
 	// Mode is the mode that actually ran, which is keyword when
 	// meaning-based search was unavailable.
 	Mode Mode
@@ -166,9 +174,9 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	res.Hits = Fuse(keyword, vector, opts.RRFK)
-	if len(res.Hits) > opts.TopK {
-		res.Hits = res.Hits[:opts.TopK]
+	res.Hits, res.Dropped, err = e.diversify(ctx, Fuse(keyword, vector, opts.RRFK), opts.TopK)
+	if err != nil {
+		return Result{Mode: res.Mode}, err
 	}
 	return res, nil
 }

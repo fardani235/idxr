@@ -8,7 +8,7 @@
 ▌ what did we decide about pricing
 
   The notes cover this [1]. More detail is in [2].
-  · Prompt: about 662 of 8,192 tokens; answer reserve 2,048; sources 4 of 4.
+  · Prompt: about 552 of 8,192 tokens; answer reserve 2,048; sources 3 of 3.
 
   Sources
     [1] pricing.md  lines 5–10

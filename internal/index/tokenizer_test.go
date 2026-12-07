@@ -100,7 +100,7 @@ func TestNewIndexWithEachTokenizer(t *testing.T) {
 	if def := ftsDefinition(t, fresh); !strings.Contains(def, "tokenize='porter unicode61 remove_diacritics 2'") {
 		t.Fatalf("a new index: %s", def)
 	}
-	if v, _ := fresh.Meta(MetaSchemaVersion); v != "3" || triggerCount(t, fresh) != 2 {
+	if v, _ := fresh.Meta(MetaSchemaVersion); v != "4" || triggerCount(t, fresh) != 2 {
 		t.Fatalf("version %q, %d triggers", v, triggerCount(t, fresh))
 	}
 
@@ -246,9 +246,11 @@ func TestRunRepairsAMissingKeywordTable(t *testing.T) {
 }
 
 // makeVersion2 turns an index this build wrote into the one a version 2 build
-// wrote: the same rows and tables, without the tokenizer record.
+// wrote: the same rows and tables, without the tokenizer record and without
+// the sections.
 func makeVersion2(t *testing.T, s *Store) {
 	t.Helper()
+	dropSections(t, s)
 	for _, q := range []string{
 		`DELETE FROM meta WHERE key = 'search_tokenizer'`,
 		`UPDATE meta SET value = '2' WHERE key = 'schema_version'`,
@@ -259,9 +261,9 @@ func makeVersion2(t *testing.T, s *Store) {
 	}
 }
 
-// Task 2.2: a version 2 index is upgraded in place by the shipped step. It
-// keeps its files, passages, and vectors, records english, and the next run
-// reads and embeds nothing.
+// Task 2.2: a version 2 index is upgraded in place by the shipped steps, 3
+// and 4. It keeps its files, passages, and vectors, records english, gives
+// every passage its section, and the next run reads and embeds nothing.
 func TestVersion2IndexUpgradesInPlace(t *testing.T) {
 	rootPath, err := ResolveRoot(copyFixtures(t))
 	if err != nil {
@@ -289,7 +291,7 @@ func TestVersion2IndexUpgradesInPlace(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Plan == nil || schema.Plan.Destructive ||
-		len(schema.Plan.Steps) != 1 || schema.Plan.From != 2 || schema.Plan.To != 3 {
+		len(schema.Plan.Steps) != 2 || schema.Plan.From != 2 || schema.Plan.To != 4 {
 		t.Fatalf("OpenReadOnly: %v", err)
 	}
 	if fileSum(t, file) != sum {
@@ -300,12 +302,13 @@ func TestVersion2IndexUpgradesInPlace(t *testing.T) {
 	if err != nil || rebuilt != "" {
 		t.Fatalf("upgrade: rebuilt %q, %v", rebuilt, err)
 	}
-	if v, _ := s.Meta(MetaSchemaVersion); v != "3" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "4" {
 		t.Fatalf("version %q", v)
 	}
 	if v, _ := s.Meta(MetaSearchTokenizer); v != "english" || recordedTokenizer(t, s) != tokenizer.English {
 		t.Fatalf("recorded tokenizer %q", v)
 	}
+	checkSections(t, s)
 	if after := countRows(t, s); after != before {
 		t.Fatalf("rows changed: before %+v after %+v", before, after)
 	}

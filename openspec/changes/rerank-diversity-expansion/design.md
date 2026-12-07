@@ -245,6 +245,14 @@ passage, so `locator`, `first_line`, `last_line`, `page`, and `text` keep their
 current meaning. The model sees the section, the user cites the passage, and
 the source view opens the section with the passage marked.
 
+A section is offered once per prompt. The section cap lets two passages of
+one section through, and with the default chunk settings a section of 1501
+to 2000 characters is exactly two passages, so both would expand to the same
+text. The higher-ranked one is offered as the section and the other as its
+own passage: the model does not read identical text under two numbers, and
+the budget does not pay for it twice. (Decided during implementation; an
+independent review flagged the duplicate as a defect.)
+
 ### The source view opens the section
 
 The source view still loads and scrolls the whole file. The header names the
@@ -316,3 +324,74 @@ strings and changes only if the stale header changes.
   placeholder unknown key in `config_test.go`.
 - Verification: `gofmt`, `go vet`, build, `go test ./...`, end-to-end, race,
   and the OpenSpec validation.
+
+## Decisions made during implementation
+
+These were open in the design or came up while building and testing. Each
+was decided without asking and is recorded here.
+
+- **Section numbers start at 1.** `chunk.Chunk.Section` counts the Markdown
+  sections that produce a passage from 1, so that 0 means "no section", as a
+  NULL does in the index; a PDF section is the page number, which already
+  starts at 1.
+- **A section is complete only when its passages join exactly.**
+  `Store.SectionText` reports `complete` only when the passages run without a
+  gap from the section's recorded first character to its last and every
+  passage's range is the range of its text. An index that was damaged or
+  edited falls back to the passage instead of offering partial text as the
+  whole section. The read stops at the cap.
+- **A stored vector that cannot be compared skips the diversity order.**
+  `Store.VectorsByID` returns an error for a vector of another size or type,
+  where the full scan skips such a row; the search then keeps the fused
+  order, as the design asks for an unreadable vector. A call is bounded to
+  4096 ids.
+- **Fewer than two passages are not re-ranked.** There is no order to find,
+  so no call is made, `reranked` is false, and the notice is empty.
+- **The order is the last bracketed list in the reply.** The permutation is
+  read strictly (plain numbers, each passage once, nothing missing), but a
+  model that writes a sentence or a code fence around it is still read. The
+  reply is read up to 16 KiB, and at most 20 passages are ordered.
+- **The re-ranking prompt states the count and the numbers.** With the first,
+  shorter prompt two small local models (`qwen2.5-coder:3b`, `qwen3:0.6b`)
+  answered with the one best passage (`[1]`) for most questions, which is
+  not an order and fell back as `unreadable`. The prompt now says the array
+  is as long as the list and repeats the numbers; both models then returned
+  full orders in every trial.
+- **A prompt that does not fit the window is not sent for re-ranking.** The
+  call is skipped and reported as `failed` when the request is larger than
+  the model's context window, because a backend that cuts the request would
+  return an order judged on part of the passages and report it as a success.
+- **`failed` covers a backend error and a call that could not be made;** the
+  note is the same fixed sentence for both.
+- **The event carries the re-ranking result too.** `ask.Event` has `Reranked`
+  and `RerankNotice` beside `ask.Outcome`, so the chat can show the note
+  with the passages, also for a question that is stopped while the answer
+  streams.
+- **The fallback sentence is built in `internal/session`** (`RerankNote`),
+  shared by the chat and `ask`, and `RerankCode` lets only the three codes
+  into a document.
+- **The config row ends with the setting:** `..., re-ranking off`. `ask`
+  takes no setting flags, so one run is switched with `IDXR_RERANK`.
+- **The source view title drops the heading for a stale citation** and
+  shortens it first in a narrow terminal, so the lines and the citation
+  number are never what is cut.
+- **The source view counts screen rows.** It opens at the section, with two
+  lines of context above the heading, only when the first lines of the
+  passage are still on screen from there, counting wrapped rows and not file
+  lines; otherwise it opens at the passage. (An independent review found the
+  first version counted lines and could leave the passage off screen.)
+- **A section is joined only to a passage of its own file.** The hit query
+  joins `chunk_sections` on the id and the file, so an edited index cannot
+  put another file's heading and lines on a passage.
+- **The setup screen's sentence about what is sent names the sections.** The
+  confirmation a user gives for a remote chat backend should describe what
+  is sent after this change.
+- **Step 4 fails whole on a row it cannot read.** A passage whose range is
+  not a number stops the upgrade with the index left at version 3, as every
+  step does; such a row already failed every search that returned it. The
+  alternative, leaving that passage without a section, was not taken: it
+  would carry a damaged index forward silently.
+- **The migration-engine tests ask the full-text table directly.** They
+  pretend their own versions on a version 1 fixture, which has no sections,
+  so the real hit query cannot run there; `keywordPaths` keeps what they
+  check.

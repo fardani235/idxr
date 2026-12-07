@@ -193,3 +193,34 @@ func BenchmarkScan50kx768(b *testing.B) {
 		}
 	}
 }
+
+// Cosine compares two stored rows as TopK compares a row with a query: the
+// scale of a row does not matter, a zero row has no direction, and a row that
+// is not there is not compared.
+func TestSetCosine(t *testing.T) {
+	s := &Set{Dims: 3}
+	add := func(id int64, v ...float32) {
+		q, scale := Quantize(v)
+		s.Add(id, q, scale)
+	}
+	add(1, 1, 0, 0)
+	add(2, 50, 0, 0) // the same direction at another scale
+	add(3, 0, 1, 0)  // orthogonal
+	add(4, -3, 0, 0) // opposite
+	add(5, 0, 0, 0)  // no direction
+	add(6, 1, 1, 0)  // 45 degrees
+	for _, c := range []struct {
+		i, j int
+		want float32
+		ok   bool
+	}{
+		{0, 0, 1, true}, {0, 1, 1, true}, {0, 2, 0, true}, {0, 3, -1, true},
+		{0, 5, 0.70710677, true}, {5, 0, 0.70710677, true},
+		{0, 4, 0, false}, {4, 4, 0, false}, {-1, 0, 0, false}, {0, 6, 0, false},
+	} {
+		got, ok := s.Cosine(c.i, c.j)
+		if ok != c.ok || got < c.want-1e-3 || got > c.want+1e-3 {
+			t.Errorf("Cosine(%d, %d) = %v %v, want %v %v", c.i, c.j, got, ok, c.want, c.ok)
+		}
+	}
+}

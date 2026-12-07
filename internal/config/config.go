@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"idxr/internal/llm"
+	"idxr/internal/safetext"
 	"idxr/internal/settings"
 	"idxr/internal/tokenizer"
 )
@@ -33,6 +34,12 @@ const (
 	SearchHybrid  = "hybrid"
 	EmbedLocal    = "local"
 	EmbedRemote   = "remote"
+)
+
+// Values of search.rerank.
+const (
+	RerankOff = "off"
+	RerankOn  = "on"
 )
 
 // CurrentVersion is the version of the configuration file this build writes.
@@ -78,6 +85,10 @@ type Search struct {
 	RemoteEmbeddingModel string `json:"remote_embedding_model"`
 	// Tokenizer is the keyword tokenizer: english, unicode, or trigram.
 	Tokenizer string `json:"tokenizer"`
+	// Rerank is off or on. When it is on and a chat model is configured, one
+	// extra call to that model orders the retrieved passages against the
+	// question before the prompt is built.
+	Rerank string `json:"rerank"`
 	// EmbeddingPricePerMillion is what the remote embedding backend charges,
 	// in US dollars per million tokens. 0 means the price is not set, not
 	// that embedding is free: an estimate then shows no cost. It changes
@@ -127,7 +138,7 @@ func Default() Config {
 		Version: CurrentVersion,
 		Chat:    Chat{Backend: ChatNone},
 		Search: Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel,
-			Tokenizer: tokenizer.Default.String()},
+			Tokenizer: tokenizer.Default.String(), Rerank: RerankOff},
 		Local:  Local{URL: llm.DefaultLocalURL},
 		Remote: Remote{URL: llm.DefaultRemoteURL},
 		Credential: Credential{
@@ -166,6 +177,9 @@ func (c *Config) Normalize() error {
 	}
 	if c.Search.Tokenizer == "" {
 		c.Search.Tokenizer = d.Search.Tokenizer
+	}
+	if c.Search.Rerank == "" {
+		c.Search.Rerank = d.Search.Rerank
 	}
 	if c.Local.URL == "" {
 		c.Local.URL = d.Local.URL
@@ -252,6 +266,12 @@ func (c *Config) Normalize() error {
 		return fmt.Errorf("search.tokenizer %w", err)
 	}
 	c.Search.Tokenizer = tok.String()
+	switch c.Search.Rerank {
+	case RerankOff, RerankOn:
+	default:
+		// The value is shortened: it can come from a variable of any length.
+		return fmt.Errorf("search.rerank %s is not one of off, on", strconv.Quote(safetext.Truncate(c.Search.Rerank, 40)))
+	}
 	if _, err := llm.NewLocal(c.Local.URL); err != nil {
 		return fmt.Errorf("local.url: %w", err)
 	}
@@ -321,6 +341,10 @@ func FormatPrice(p float64) string {
 	}
 	return s
 }
+
+// Reranks reports whether re-ranking is turned on. It still needs a chat
+// model to run.
+func (c Config) Reranks() bool { return c.Search.Rerank == RerankOn }
 
 // UsesRemote reports whether any backend sends data to the remote endpoint.
 func (c Config) UsesRemote() bool {

@@ -271,3 +271,84 @@ func TestChunkLimit(t *testing.T) {
 		t.Fatalf("%d windows, want 3", len(ws))
 	}
 }
+
+// A Markdown section is one heading's text. The sections that produce a
+// passage are counted from 1 in file order: a section of white space has no
+// number, and a section split into several passages gives them all its
+// number.
+func TestMarkdownSectionOrdinals(t *testing.T) {
+	src := "Preamble before any heading.\n\n# Alpha\n\n" + strings.Repeat("Alpha has a long body of text. ", 40) +
+		"\n\n# Alpha\n\nA second heading with the same title.\n\n# Gamma\n\nGamma text.\n"
+	secs := extract.ParseMarkdown(src)
+	// An empty section between two others: only white space.
+	blank := strings.Index(src, "\n\n# Alpha\n\nA second")
+	secs = slices.Insert(secs, 2, extract.Section{HeadingPath: []string{"Blank"}, Start: blank, End: blank + 2})
+	// Keep the sections in file order and not overlapping.
+	secs[1].End = blank
+	secs[3].Start = blank + 2
+	chunks := Markdown(src, secs, small())
+
+	perSection := map[int]int{}
+	for i, c := range chunks {
+		perSection[c.Section]++
+		if c.Section < 1 {
+			t.Fatalf("chunk %d has section %d", i, c.Section)
+		}
+		if i > 0 {
+			prev := chunks[i-1]
+			if c.Section != prev.Section && c.Section != prev.Section+1 {
+				t.Fatalf("chunk %d: section %d after %d", i, c.Section, prev.Section)
+			}
+			if c.Section == prev.Section && c.HeadingPath != prev.HeadingPath {
+				t.Fatalf("chunk %d: one section, two heading paths", i)
+			}
+		}
+		if strings.Contains(c.HeadingPath, "Blank") {
+			t.Fatalf("the empty section produced a passage: %+v", c)
+		}
+	}
+	// Preamble, the long Alpha, the second Alpha, and Gamma: four sections,
+	// and the empty one took no number.
+	if len(perSection) != 4 || chunks[len(chunks)-1].Section != 4 {
+		t.Fatalf("sections %v", perSection)
+	}
+	if perSection[1] != 1 || perSection[2] < 3 || perSection[3] != 1 || perSection[4] != 1 {
+		t.Fatalf("passages per section %v", perSection)
+	}
+	// Two adjacent headings with the same path are two sections.
+	var second Chunk
+	for _, c := range chunks {
+		if c.Section == 3 {
+			second = c
+		}
+	}
+	if second.HeadingPath != "Alpha" || !strings.Contains(second.Text, "second heading") {
+		t.Fatalf("section 3 is %+v", second)
+	}
+}
+
+// A PDF section is one page: the number is the page number, a page without
+// text has no passage, and a long page gives all its passages its number.
+func TestPDFSectionIsThePage(t *testing.T) {
+	long := strings.Repeat("Page three has a long paragraph of text. ", 30)
+	pages := []string{"Page one has enough text to pass the minimum threshold.", "  \n ", long}
+	chunks, empty := PDF(pages, small())
+	if fmt.Sprint(empty) != "[2]" {
+		t.Fatalf("empty pages %v", empty)
+	}
+	onThree := 0
+	for i, c := range chunks {
+		if c.Section != c.Page {
+			t.Fatalf("chunk %d: section %d on page %d", i, c.Section, c.Page)
+		}
+		if c.Section == 2 {
+			t.Fatalf("the empty page produced a passage: %+v", c)
+		}
+		if c.Section == 3 {
+			onThree++
+		}
+	}
+	if chunks[0].Section != 1 || onThree < 3 {
+		t.Fatalf("first section %d, %d passages on page 3", chunks[0].Section, onThree)
+	}
+}

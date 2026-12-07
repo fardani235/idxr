@@ -129,7 +129,7 @@ func run(ctx context.Context, s ask.Searcher, chat *fakeChat, req ask.Request) (
 		c = chat
 	}
 	rec := &recorder{}
-	return ask.New(s, c).Answer(ctx, req, rec.emit), rec
+	return ask.New(s, c, ask.Options{}).Answer(ctx, req, rec.emit), rec
 }
 
 func question(q string) ask.Request { return ask.Request{Question: q} }
@@ -144,7 +144,7 @@ func wantKind(t *testing.T, out ask.Outcome, kind ask.OutcomeKind) {
 // --- 2.1: the service builds ---
 
 func TestNewBuildsAService(t *testing.T) {
-	if ask.New(found(1), &fakeChat{}) == nil {
+	if ask.New(found(1), &fakeChat{}, ask.Options{}) == nil {
 		t.Fatal("New returned nil")
 	}
 	// *search.Engine is the searcher the program uses.
@@ -526,10 +526,10 @@ func TestAnswerIsBoundedWhateverTheChatDoes(t *testing.T) {
 }
 
 func TestNilEmitAndNilSearcher(t *testing.T) {
-	out := ask.New(found(1), &fakeChat{tokens: []string{"fine [1]"}}).Answer(context.Background(), question("q"), nil)
+	out := ask.New(found(1), &fakeChat{tokens: []string{"fine [1]"}}, ask.Options{}).Answer(context.Background(), question("q"), nil)
 	wantKind(t, out, ask.Answered)
 
-	out = ask.New(nil, nil).Answer(context.Background(), question("q"), nil)
+	out = ask.New(nil, nil, ask.Options{}).Answer(context.Background(), question("q"), nil)
 	wantKind(t, out, ask.SearchFailed)
 	if out.Err == nil {
 		t.Fatal("a service without a searcher reported no error")
@@ -745,11 +745,11 @@ func TestCostIsReportedWhenAPromptWasBuilt(t *testing.T) {
 // answer passages: not for a question that found nothing.
 func TestBudgetIsAskedOnlyWhenAPromptIsBuilt(t *testing.T) {
 	chat := &budgetChat{fakeChat: fakeChat{tokens: []string{"Yes [1]."}}}
-	ask.New(found(0), chat).Answer(context.Background(), question("q"), nil)
+	ask.New(found(0), chat, ask.Options{}).Answer(context.Background(), question("q"), nil)
 	if chat.asked != 0 {
 		t.Fatalf("the budget was asked for %d times with no passage", chat.asked)
 	}
-	ask.New(found(2), chat).Answer(context.Background(), question("q"), nil)
+	ask.New(found(2), chat, ask.Options{}).Answer(context.Background(), question("q"), nil)
 	if chat.asked != 1 || chat.calls != 1 {
 		t.Fatalf("the budget was asked for %d times and the model called %d times", chat.asked, chat.calls)
 	}
@@ -761,7 +761,7 @@ func TestCancelledWhileTheBudgetIsLearned(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	chat := &cancellingChat{cancel: cancel}
 	rec := &recorder{}
-	out := ask.New(found(3), chat).Answer(ctx, question("q"), rec.emit)
+	out := ask.New(found(3), chat, ask.Options{}).Answer(ctx, question("q"), rec.emit)
 	if out.Kind != ask.Answered || !out.Stopped || out.Text != "" {
 		t.Fatalf("outcome %+v", out)
 	}

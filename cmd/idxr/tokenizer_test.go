@@ -53,7 +53,7 @@ func TestConfigTokenizer(t *testing.T) {
 	// The default is shown, on the search row, next to the mode.
 	r := d.run("config")
 	wantStatus(t, r, exitOK)
-	if !strings.Contains(r.stdout, "search         hybrid, tokenizer english, embeddings local, model embed-x, embedding price not set (0)\n") {
+	if !strings.Contains(r.stdout, "search         hybrid, tokenizer english, embeddings local, model embed-x, embedding price not set (0), re-ranking off\n") {
 		t.Fatalf("%s", r.stdout)
 	}
 	// The flag and the variable are shown and write nothing; the flag wins.

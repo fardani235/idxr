@@ -80,8 +80,8 @@ func mapCounts(t testing.TB, s *Store) (mapped, lists, recorded int) {
 }
 
 // 1.1: an index a version 1 build wrote, with chunks and vectors, is
-// upgraded in place by the two steps this build ships. Nothing is read or
-// embedded again, and an index of version 4 is refused.
+// upgraded in place by the three steps this build ships. Nothing is read or
+// embedded again, and an index of version 5 is refused.
 func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	file := embeddedIndex(t) // a version 1 index: no vector index tables
 	before, version := countsOf(t, file)
@@ -92,7 +92,7 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	// A run that may not write refuses it, and says an upgrade is next.
 	var schema *SchemaError
 	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Plan == nil ||
-		schema.Plan.Destructive || len(schema.Plan.Steps) != 2 || schema.Plan.To != 3 {
+		schema.Plan.Destructive || len(schema.Plan.Steps) != 3 || schema.Plan.To != 4 {
 		t.Fatalf("read-only open of a version 1 index: %v", err)
 	}
 
@@ -100,7 +100,7 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	if err != nil || rebuilt != "" {
 		t.Fatalf("upgrade: rebuilt %q, %v", rebuilt, err)
 	}
-	if v, _ := s.Meta(MetaSchemaVersion); v != "3" || SchemaVersion != "3" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "4" || SchemaVersion != "4" {
 		t.Fatalf("version after the upgrade: %q", v)
 	}
 	// The second step records what a version 1 index was built with.
@@ -121,6 +121,8 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	if err := s.integrity(); err != nil {
 		t.Fatal(err)
 	}
+	// The third step gives every passage its section.
+	checkSections(t, s)
 	if v, _ := s.Meta(MetaConfirmedEgress); v != "confirmed-here" {
 		t.Fatalf("the egress confirmation was lost: %q", v)
 	}
@@ -132,6 +134,9 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	defer fresh.Close()
 	if got, want := schemaOf(t, s), schemaOf(t, fresh); got != want {
 		t.Fatalf("the upgraded schema differs from a new one:\n%s\n---\n%s", got, want)
+	}
+	if got, want := sectionSchemaOf(t, s), sectionSchemaOf(t, fresh); got != want {
+		t.Fatalf("the upgraded sections differ from a new index's:\n%s\n---\n%s", got, want)
 	}
 	rootPath, _ := s.Meta(MetaRootPath)
 	s.Close()
@@ -152,12 +157,12 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	}
 	ix.Store.Close()
 
-	// Version 4 is a newer build's: refused and untouched.
-	setVersion(t, file, "4")
+	// Version 5 is a newer build's: refused and untouched.
+	setVersion(t, file, "5")
 	state := fileSum(t, file)
 	var newer *NewerSchemaError
-	if s, _, err := OpenUpgrade(context.Background(), file); !errors.As(err, &newer) || s != nil || newer.Build != 3 {
-		t.Fatalf("a version 4 index: %v", err)
+	if s, _, err := OpenUpgrade(context.Background(), file); !errors.As(err, &newer) || s != nil || newer.Build != 4 {
+		t.Fatalf("a version 5 index: %v", err)
 	}
 	if fileSum(t, file) != state {
 		t.Fatal("the newer index was changed")

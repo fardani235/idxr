@@ -5,10 +5,10 @@
 ### Requirement: Retrieval precedes generation
 
 For each question the tool SHALL retrieve a bounded set of chunks and build
-the prompt from the highest-ranked passages, in rank order, until the token
-budget is full. A passage SHALL be offered as its enclosing section when the
-section is complete within 2000 runes, and as the passage otherwise. The chunk
-that does not fit and every lower-ranked chunk SHALL be left out. Every
+the prompt from the passages in rank order, until the token budget is full. A
+passage SHALL be offered as its enclosing section, once per prompt, when the
+section is complete within 2000 runes, and as the passage otherwise. A chunk
+that does not fit, and every lower-ranked one, SHALL be left out. Every
 citation marker SHALL refer to a passage in the prompt, and a dropped passage
 SHALL not be numbered, cited, or shown.
 
@@ -34,6 +34,12 @@ SHALL not be numbered, cited, or shown.
 
 - **WHEN** the passage's section is longer than the cap
 - **THEN** the prompt offers the passage
+
+#### Scenario: A section is offered once
+
+- **WHEN** two passages of one complete section are sources of one prompt
+- **THEN** the higher-ranked one is offered as the section and the other as
+  its own passage, and both keep their own numbers and citations
 
 ### Requirement: Source view
 

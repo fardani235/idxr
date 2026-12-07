@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ func TestSaveModeAndUnknownKeys(t *testing.T) {
   "folder": "/notes",
   "future_top_level": {"a": [1, 2, 3], "big": 12345678901234567890},
   "chat": {"backend": "local", "local_model": "llama3.2", "future_chat_key": "kept"},
-  "search": {"mode": "keyword", "rerank": true},
+  "search": {"mode": "keyword", "future_search_key": true},
   "theme": "solarized"
 }`
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -64,8 +65,14 @@ func TestSaveModeAndUnknownKeys(t *testing.T) {
 	if chat["future_chat_key"] != "kept" || chat["backend"] != "none" {
 		t.Fatalf("nested unknown key lost or known key not updated: %v", chat)
 	}
-	if raw["search"].(map[string]any)["rerank"] != true {
+	search := raw["search"].(map[string]any)
+	if search["future_search_key"] != true {
 		t.Fatalf("nested unknown key lost: %v", raw["search"])
+	}
+	// A setting this build knows is written with its default next to the
+	// key it does not know.
+	if search["rerank"] != "off" {
+		t.Fatalf("search.rerank was written as %v", search["rerank"])
 	}
 	if raw["folder"] != "/other" {
 		t.Fatalf("folder %v", raw["folder"])
@@ -473,6 +480,78 @@ func TestFormatPrice(t *testing.T) {
 	for _, in := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), math.MaxFloat64, math.SmallestNonzeroFloat64} {
 		if got := FormatPrice(in); got == "" || len(got) > 40 {
 			t.Errorf("%v: %q", in, got)
+		}
+	}
+}
+
+// rerank-diversity-expansion 3.1: search.rerank is off or on, and off unless
+// it is set. Anything else is refused with the setting named, and the message
+// stays short and printable whatever the value.
+func TestRerankSetting(t *testing.T) {
+	c := Default()
+	if c.Search.Rerank != RerankOff || c.Reranks() {
+		t.Fatalf("default %q", c.Search.Rerank)
+	}
+	// A file that does not hold the key keeps the default.
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"folder": "/notes", "search": {"mode": "keyword"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(path)
+	if err != nil || cfg.Search.Rerank != "off" || cfg.Reranks() {
+		t.Fatalf("a file without the key: %q %v", cfg.Search.Rerank, err)
+	}
+	// On, from the file, and through a save.
+	if err := os.WriteFile(path, []byte(`{"folder": "/notes", "chat": {"backend": "local", "local_model": "llama3.2"}, "search": {"mode": "keyword", "rerank": "on"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err = Load(path)
+	if err != nil || cfg.Search.Rerank != "on" || !cfg.Reranks() {
+		t.Fatalf("on: %q %v", cfg.Search.Rerank, err)
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	again, _, err := Load(path)
+	if err != nil || !reflect.DeepEqual(again, cfg) {
+		t.Fatalf("after a save: %+v %v", again, err)
+	}
+	for _, value := range []string{"off", "on"} {
+		c := Default()
+		c.Search.Rerank = value
+		if err := c.Normalize(); err != nil || c.Search.Rerank != value || c.Reranks() != (value == "on") {
+			t.Fatalf("%s: %q %v", value, c.Search.Rerank, err)
+		}
+	}
+	for _, bad := range []string{"On", "ON", " on", "true", "1", "yes", "auto", "on\n", "x\x1b[2J", strings.Repeat("n", 4000)} {
+		c := Default()
+		c.Search.Rerank = bad
+		err := c.Normalize()
+		if err == nil {
+			t.Errorf("rerank %q was accepted", bad)
+			continue
+		}
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "search.rerank ") || !strings.Contains(msg, "off, on") ||
+			strings.ContainsAny(msg, "\x1b\n") || len(msg) > 200 {
+			t.Errorf("rerank %q: %q", bad, msg)
+		}
+		if c.Reranks() {
+			t.Errorf("rerank %q turned re-ranking on", bad)
+		}
+	}
+	// A value in the file that is not text, or not one of the two, names the
+	// setting.
+	for _, content := range []string{
+		`{"folder": "/notes", "search": {"rerank": true}}`,
+		`{"folder": "/notes", "search": {"rerank": 1}}`,
+		`{"folder": "/notes", "search": {"rerank": "always"}}`,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "search.rerank") {
+			t.Errorf("%s: %v", content, err)
 		}
 	}
 }

@@ -27,7 +27,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		"IDXR_SEARCH": "hybrid", "IDXR_EMBED_BACKEND": "remote", "IDXR_EMBED_MODEL": "embed-local",
 		"IDXR_REMOTE_EMBED_MODEL": "embed-remote", "IDXR_CONTEXT_TOKENS": "32768",
 		"IDXR_MAIL_ADDRESS": "a@example.com", "IDXR_MAIL_FOLDER": "/mail",
-		"IDXR_TOKENIZER": "trigram", "IDXR_EMBED_PRICE": "0.02",
+		"IDXR_TOKENIZER": "trigram", "IDXR_EMBED_PRICE": "0.02", "IDXR_RERANK": "on",
 	}
 	if len(values) != len(EnvNames()) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
@@ -37,7 +37,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x", ContextTokens: 32768}
 	want.Local.URL, want.Remote.URL = "http://127.0.0.1:9", "https://api.example.com/v1"
 	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote",
-		Tokenizer: "trigram", EmbeddingPricePerMillion: 0.02}
+		Tokenizer: "trigram", EmbeddingPricePerMillion: 0.02, Rerank: "on"}
 	want.Mail = Mail{Address: "a@example.com", Folder: "/mail"}
 
 	got, err := Apply(base(), env(values), Overrides{})
@@ -54,7 +54,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		Search: str("hybrid"), EmbeddingBackend: str("remote"), EmbeddingModel: str("embed-local"),
 		RemoteEmbeddingModel: str("embed-remote"), ContextTokens: str("32768"),
 		MailAddress: str("a@example.com"), MailFolder: str("/mail"),
-		Tokenizer: str("trigram"), EmbeddingPrice: str("0.02"),
+		Tokenizer: str("trigram"), EmbeddingPrice: str("0.02"), Rerank: str("on"),
 	}
 	got, err = Apply(base(), nil, o)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -146,6 +146,12 @@ func TestApplyRejectsABadValueAndNamesItsSource(t *testing.T) {
 		{nil, Overrides{Tokenizer: str("Trigram")}, []string{"search.tokenizer", "--tokenizer"}},
 		{nil, Overrides{Tokenizer: str("porter unicode61', content='")}, []string{"search.tokenizer", "--tokenizer"}},
 		{map[string]string{"IDXR_TOKENIZER": "unicode"}, Overrides{Tokenizer: str("ngram")}, []string{"ngram", "--tokenizer"}},
+		// rerank-diversity-expansion 3.1: re-ranking is off or on, as written.
+		{map[string]string{"IDXR_RERANK": "yes"}, Overrides{}, []string{"search.rerank", "off, on", "IDXR_RERANK"}},
+		{nil, Overrides{Rerank: str("On")}, []string{"search.rerank", "--rerank"}},
+		{nil, Overrides{Rerank: str("true")}, []string{"search.rerank", "off, on", "--rerank"}},
+
+		{map[string]string{"IDXR_RERANK": "on"}, Overrides{Rerank: str("1")}, []string{"search.rerank", "--rerank"}},
 		// embedding-estimate, task 1.1: the price is a plain number of dollars
 		// from 0 up. Anything else names the setting and where it was set.
 		{map[string]string{"IDXR_EMBED_PRICE": "-0.02"}, Overrides{}, []string{"search.embedding_price_per_million", "-0.02", "IDXR_EMBED_PRICE"}},

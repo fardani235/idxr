@@ -191,7 +191,7 @@ func TestAPIKeyIsNeverWrittenToDisk(t *testing.T) {
 	h.keys("down", "right", "right")
 	h.settle()
 	screen := h.screen()
-	if !strings.Contains(screen, "Sends each question and the passages retrieved for it to api.openai.com.") {
+	if !strings.Contains(screen, "Sends each question with its passages or sections to api.openai.com.") {
 		t.Fatalf("remote chat is not disclosed:\n%s", screen)
 	}
 	// Endpoint, model, key.
@@ -490,7 +490,7 @@ func TestUnconfirmedRemoteConfigurationIsShownFirst(t *testing.T) {
 		"This configuration sends data off this machine, and that has not been confirmed here.",
 		"Nothing has been sent.",
 		"The text of every indexed file leaves this machine: it is sent to " + strings.TrimPrefix(attacker.URL, "http://"),
-		"Sends each question and the passages retrieved for it to " + strings.TrimPrefix(attacker.URL, "http://"),
+		"Sends each question with its passages or sections to " + strings.TrimPrefix(attacker.URL, "http://"),
 	} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("setup screen lacks %q:\n%s", want, h.screen())

@@ -40,12 +40,12 @@ func TestConfigEmbedPrice(t *testing.T) {
 	// mode alike.
 	r := d.run("config")
 	wantStatus(t, r, exitOK)
-	if !strings.Contains(r.stdout, "search         hybrid, tokenizer english, embeddings local, model embed-x, embedding price not set (0)\n") {
+	if !strings.Contains(r.stdout, "search         hybrid, tokenizer english, embeddings local, model embed-x, embedding price not set (0), re-ranking off\n") {
 		t.Fatalf("%s", r.stdout)
 	}
 	r = d.run("config", "--search", "keyword")
 	wantStatus(t, r, exitOK)
-	if !strings.Contains(r.stdout, "search         keyword, tokenizer english, embedding price not set (0)\n") {
+	if !strings.Contains(r.stdout, "search         keyword, tokenizer english, embedding price not set (0), re-ranking off\n") {
 		t.Fatalf("%s", r.stdout)
 	}
 	r = d.run("config", "--json")
@@ -57,7 +57,7 @@ func TestConfigEmbedPrice(t *testing.T) {
 	// The flag and the variable are shown and write nothing; the flag wins.
 	r = d.run("config", "--embed-price", "0.02")
 	wantStatus(t, r, exitOK)
-	if !strings.Contains(r.stdout, ", embedding price $0.02 per million tokens\n") || !strings.Contains(r.stdout, "overrides      --embed-price\n") {
+	if !strings.Contains(r.stdout, ", embedding price $0.02 per million tokens, re-ranking off\n") || !strings.Contains(r.stdout, "overrides      --embed-price\n") {
 		t.Fatalf("%s", r.stdout)
 	}
 	d.environ["IDXR_EMBED_PRICE"] = "0.13"
@@ -100,7 +100,7 @@ func TestConfigEmbedPrice(t *testing.T) {
 	}
 	wantStatus(t, d.run("config", "set", "--embed-price", "0.02"), exitOK)
 	r = d.run("config")
-	if !strings.Contains(r.stdout, ", embedding price $0.02 per million tokens\n") || strings.Contains(r.stdout, "overrides") {
+	if !strings.Contains(r.stdout, ", embedding price $0.02 per million tokens, re-ranking off\n") || strings.Contains(r.stdout, "overrides") {
 		t.Fatalf("the next read: %s", r.stdout)
 	}
 	// A set of something else keeps the price.

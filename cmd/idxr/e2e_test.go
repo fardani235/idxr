@@ -276,7 +276,7 @@ func TestEndToEndKeywordOnly(t *testing.T) {
 	tm.keys("Tab")
 	tm.wait("▸ [1] pricing.md")
 	tm.keys("Enter")
-	s = tm.wait("pricing.md · lines 5–10 · citation [1]")
+	s = tm.wait("pricing.md · Pricing / Decision · lines 5–10 · citation [1]")
 	tm.snap("source view", s)
 	if !strings.Contains(s, "▌  5 │ ## Decision") || !strings.Contains(s, "▌  7 │ We decided on usage tiers with a floor.") {
 		t.Errorf("source view:\n%s", s)

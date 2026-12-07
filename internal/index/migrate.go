@@ -15,8 +15,9 @@ import (
 // Step moves the index from schema version To-1 to To.
 //
 // A step that only adds to the schema (a table, a column, an index) keeps
-// the stored chunks and vectors and runs in the upgrade transaction. A step
-// that touches the chunk table or the full-text table definition is marked
+// the stored chunks and vectors and runs in the upgrade transaction; it may
+// fill what it added from the rows already stored. A step that changes what
+// the chunk table already holds or the full-text table definition is marked
 // Destructive: the external-content table and the vectors cannot be carried
 // across it, so the index is discarded and built again.
 type Step struct {
@@ -39,6 +40,10 @@ type Step struct {
 //     is, built with the English tokenizer. The version rises all the same,
 //     so that an older build, which would query a trigram or unstemmed table
 //     with the English rules and say nothing, refuses such an index instead.
+//   - 4 adds the sections: a table of them and, on each passage, the section
+//     it was cut from. Both are filled from the passages already stored, so
+//     no file is read and no vector is computed again; see addSections. The
+//     passage text, the full-text table, and the vectors are not touched.
 var migrations = []Step{
 	{To: 2, Apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, vectorIndexSchema)
@@ -47,6 +52,7 @@ var migrations = []Step{
 	{To: 3, Apply: func(ctx context.Context, tx *sql.Tx) error {
 		return setMeta(tx, MetaSearchTokenizer, tokenizer.English.String())
 	}},
+	{To: 4, Apply: addSections},
 }
 
 // targetVersion is SchemaVersion as a number. It is a variable only so a test

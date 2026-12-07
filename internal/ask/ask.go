@@ -1,6 +1,8 @@
 // Package ask answers one question over the index: it composes the retrieval
-// query, searches, fits the prompt to the model's context window, streams the
-// model's answer, and checks the answer's citation markers. It also decides
+// query, searches, optionally has the model order the passages, offers each
+// passage's section to the prompt, fits the prompt to the model's context
+// window, streams the model's answer, and checks the answer's citation
+// markers. It also decides
 // what a question ends as when there is no passage, no model, no room for a
 // passage, a model failure, a cancellation, or an answer that passes the size
 // limit.
@@ -8,6 +10,8 @@
 // The prompt set is the citation set. The passages that fit the token budget
 // are the ones that are numbered, sent, and reported; a passage the budget
 // dropped has no number, so a marker that would name it is an invented one.
+// A source may be sent as the whole section its passage sits in; the passage
+// is still what is numbered, reported, and cited.
 //
 // Boundary rule: this package returns data and kinds, never presentation. It
 // holds no sentence meant for a screen, no styling, and no terminal type. The
@@ -23,10 +27,64 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"idxr/internal/llm"
 	"idxr/internal/search"
 )
+
+// Expander offers the section a passage sits in, for a prompt that shows the
+// section in place of the passage. *search.Engine is one.
+//
+// complete is false when the passage names no section or the section is too
+// long to offer whole; the passage is then used. A section is never cut.
+type Expander interface {
+	Section(ctx context.Context, h search.Hit) (text, locator, heading string, complete bool, err error)
+}
+
+// Options are the optional stages of a service.
+type Options struct {
+	// Rerank has the chat model order the retrieved passages against the
+	// question, in one bounded call, before the prompt is built. It does
+	// nothing without a chat model.
+	Rerank bool
+	// Expander, when set, is asked for the section of each passage.
+	Expander Expander
+}
+
+// The reasons a re-ranking call did not order the passages, as
+// Outcome.RerankNotice and Event.RerankNotice carry them. They are codes: the
+// caller turns one into words. No text from the model or the network is in
+// them.
+const (
+	// RerankTimeout: the call did not finish within RerankTimeLimit.
+	RerankTimeout = "timeout"
+	// RerankFailed: the backend returned an error, or the request did not
+	// fit the model's context window and was not sent.
+	RerankFailed = "failed"
+	// RerankUnreadable: the reply was not an order of the passages.
+	RerankUnreadable = "unreadable"
+)
+
+// RerankTimeLimit bounds the re-ranking call. It is long because a local
+// model that is not loaded yet can take most of it before its first token;
+// a call that passes it falls back to the order the search gave, so a
+// question is never held up for longer.
+const RerankTimeLimit = 2 * time.Minute
+
+// rerankLimit is RerankTimeLimit. It is a variable only so a test can make a
+// call time out without waiting two minutes; see SetRerankLimitForTest.
+var rerankLimit = RerankTimeLimit
+
+// SetRerankLimitForTest replaces the time limit of the re-ranking call for
+// the services made after it, and returns a function that restores it. It
+// exists so tests in other packages can exercise the timeout; nothing outside
+// a test calls it. It is not safe to use from tests that run in parallel.
+func SetRerankLimitForTest(d time.Duration) (restore func()) {
+	old := rerankLimit
+	rerankLimit = d
+	return func() { rerankLimit = old }
+}
 
 // Searcher retrieves the passages for a query. *search.Engine is one.
 type Searcher interface {
@@ -62,12 +120,18 @@ type Event struct {
 	Kind EventKind
 	// Result is set for Retrieved. When a model is about to answer, its Hits
 	// are the passages in the prompt, in prompt order: source n is Hits[n-1].
-	// Without a model they are every passage found.
+	// Without a model they are every passage found. Its Dropped are the
+	// passages the search set aside under its section and file caps, as the
+	// search returned them; they are not moved into Dropped below.
 	Result search.Result
 	// Dropped is set for Retrieved: the lower-ranked passages the search
 	// found and the token budget left out of the prompt. They have no number
-	// and are not sources of the answer.
+	// and are not sources of the answer. A passage is here for the budget
+	// and for no other reason.
 	Dropped []search.Hit
+	// Reranked and RerankNotice are set for Retrieved, as in Outcome.
+	Reranked     bool
+	RerankNotice string
 	// Cost is set for Retrieved when a prompt was built: what the prompt
 	// costs against the model's context window. Its Context is 0 when no
 	// prompt was built.
@@ -122,18 +186,29 @@ type Outcome struct {
 	Stopped bool
 	// TooLong reports that the answer was cut off at llm.MaxAnswerBytes.
 	TooLong bool
+	// Reranked reports that the re-ranking call ran and returned an order,
+	// whether or not the order differs from the one the search gave.
+	// RerankNotice is why it did not, when it was tried: one of the Rerank
+	// codes. Both are zero when re-ranking is off, when there is no chat
+	// model, when there were fewer than two passages to order, and when the
+	// question ended before the call.
+	Reranked     bool
+	RerankNotice string
 }
 
 // Service answers questions with one searcher and one chat model.
 type Service struct {
 	searcher Searcher
 	chat     llm.Chat
+	opts     Options
+	// rerankLimit bounds the re-ranking call: RerankTimeLimit.
+	rerankLimit time.Duration
 }
 
 // New returns a service. chat is nil when no chat model is configured; a
 // question with passages then ends as NoModel.
-func New(searcher Searcher, chat llm.Chat) *Service {
-	return &Service{searcher: searcher, chat: chat}
+func New(searcher Searcher, chat llm.Chat, opts Options) *Service {
+	return &Service{searcher: searcher, chat: chat, opts: opts, rerankLimit: rerankLimit}
 }
 
 // errNoSearcher is the search error of a service built without a searcher.
@@ -146,8 +221,9 @@ var errNoSearcher = errors.New("ask: no searcher")
 //
 // Answer blocks until the question is finished. The caller owns the goroutine
 // and any buffering. Cancelling ctx stops the question: the context is
-// checked before the search, before the prompt is fitted, before the stream,
-// and on every token, and no event is emitted after it is cancelled.
+// checked before the search, before and after the re-ranking call, while the
+// sections are read, before the prompt is fitted, before the stream, and on
+// every token, and no event is emitted after it is cancelled.
 func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Outcome {
 	if emit == nil {
 		emit = func(Event) {}
@@ -186,13 +262,34 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	if err := ctx.Err(); err != nil {
 		return ended(err, ModelFailed, 0)
 	}
-	prompt := llm.BuildPrompt(req.History, sources(res.Hits), req.Question, budget)
+
+	// The optional order from the model, over what the search returned. It
+	// changes which passages come first, and so which fit; it adds none.
+	var reranked bool
+	var notice string
+	if s.opts.Rerank {
+		res.Hits, reranked, notice = s.rerank(ctx, req.Question, res.Hits, budget)
+		if err := ctx.Err(); err != nil {
+			return ended(err, ModelFailed, 0)
+		}
+	}
+	// Every outcome from here on says what the re-ranking call did.
+	done := func(out Outcome) Outcome {
+		out.Reranked, out.RerankNotice = reranked, notice
+		return out
+	}
+
+	offered, err := s.sources(ctx, res.Hits)
+	if err != nil {
+		return done(ended(err, ModelFailed, 0))
+	}
+	prompt := llm.BuildPrompt(req.History, offered, req.Question, budget)
 	n := len(prompt.Sources)
 	dropped := res.Hits[n:]
 	res.Hits = res.Hits[:n:n]
-	emit(Event{Kind: Retrieved, Result: res, Dropped: dropped, Cost: prompt.Cost})
+	emit(Event{Kind: Retrieved, Result: res, Dropped: dropped, Cost: prompt.Cost, Reranked: reranked, RerankNotice: notice})
 	if n == 0 {
-		return Outcome{Kind: NoRoom, Cost: prompt.Cost}
+		return done(Outcome{Kind: NoRoom, Cost: prompt.Cost})
 	}
 
 	// The backends enforce the answer size limit themselves. It is enforced
@@ -224,7 +321,73 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	}
 	out := conclude(text.String(), n, err)
 	out.Cost = prompt.Cost
-	return out
+	return done(out)
+}
+
+// rerank asks the chat model, once, to order hits against the question, and
+// returns them in that order. When the call fails, passes the time limit, or
+// returns something that is not an order of exactly these passages, hits come
+// back as they were with the reason as a code. Fewer than two passages have
+// no order to find, and no call is made.
+//
+// Only the first llm.MaxRerankPassages are ordered; any beyond them stay
+// behind, in place. The reply is read up to llm.MaxRankingBytes and no
+// further, whatever the backend sends. A request that does not fit the
+// model's window is not sent, and is reported as failed: a backend that cut
+// it would order what it kept. An ended ctx returns hits unchanged; the
+// caller checks ctx.
+func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit, budget llm.Budget) (out []search.Hit, ran bool, notice string) {
+	n := min(len(hits), llm.MaxRerankPassages)
+	if n < 2 {
+		return hits, false, ""
+	}
+	passages := make([]llm.RerankPassage, n)
+	for i, h := range hits[:n] {
+		passages[i] = llm.RerankPassage{Heading: h.HeadingPath, Text: h.Text}
+	}
+	messages := llm.RerankMessages(question, passages)
+	if !llm.RerankFits(messages, budget) {
+		return hits, false, RerankFailed
+	}
+	callCtx, cancel := context.WithTimeout(ctx, s.rerankLimit)
+	defer cancel()
+	var reply strings.Builder
+	over := false
+	err := s.chat.Stream(callCtx, messages, func(tok string) {
+		if over || callCtx.Err() != nil {
+			return
+		}
+		if reply.Len()+len(tok) > llm.MaxRankingBytes {
+			over = true
+			cancel()
+			return
+		}
+		reply.WriteString(tok)
+	})
+	switch {
+	case ctx.Err() != nil:
+		// The question was stopped or ran out of time, not the call.
+		return hits, false, ""
+	case over:
+		return hits, false, RerankUnreadable
+	case err != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded):
+		return hits, false, RerankTimeout
+	case err != nil:
+		return hits, false, RerankFailed
+	}
+	order, ok := llm.ParseRanking(reply.String(), n)
+	if !ok {
+		// A reply that was cut off by the limit is a timeout, not a bad reply.
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return hits, false, RerankTimeout
+		}
+		return hits, false, RerankUnreadable
+	}
+	out = make([]search.Hit, 0, len(hits))
+	for _, i := range order {
+		out = append(out, hits[i])
+	}
+	return append(out, hits[n:]...), true, ""
 }
 
 // Interrupted is the outcome of a question the caller stopped after text had
@@ -270,10 +433,39 @@ func conclude(text string, n int, err error) Outcome {
 // sources offers the retrieved chunks to the prompt, in rank order. The
 // prompt keeps the first ones that fit and numbers them: citation n in the
 // answer is hits[n-1], and nothing else is shown to the model.
-func sources(hits []search.Hit) []llm.Source {
+//
+// A passage whose section the expander returns complete is offered as that
+// section: its text, where it sits in the file, and its heading. Any other is
+// offered as the passage: one that names no section, one whose section is
+// over the cap, and one whose section could not be read. A failed read is
+// not a failed question. The hits are not changed either way, so what is
+// numbered and cited is still the passage.
+//
+// A section is offered once. The search returns up to two passages of one
+// section, and both would otherwise carry the same text: the model would
+// read it twice under two numbers, and the budget would pay for it twice.
+// The higher-ranked of the two is offered as the section and the other as
+// its own passage.
+//
+// The only error is an ended ctx.
+func (s *Service) sources(ctx context.Context, hits []search.Hit) ([]llm.Source, error) {
 	out := make([]llm.Source, len(hits))
+	offered := map[int64]bool{} // the sections already in the prompt
 	for i, h := range hits {
-		out[i] = llm.Source{Number: i + 1, Path: h.Path, Locator: h.Locator(), Heading: h.HeadingPath, Text: h.Text}
+		src := llm.Source{Number: i + 1, Path: h.Path, Locator: h.Locator(), Heading: h.HeadingPath, Text: h.Text}
+		if s.opts.Expander != nil && !(h.HasSection() && offered[h.SectionID]) {
+			text, locator, heading, complete, err := s.opts.Expander.Section(ctx, h)
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
+			if err == nil && complete && text != "" && locator != "" {
+				src.Text, src.Locator, src.Heading = text, locator, heading
+				if h.HasSection() {
+					offered[h.SectionID] = true
+				}
+			}
+		}
+		out[i] = src
 	}
-	return out
+	return out, nil
 }

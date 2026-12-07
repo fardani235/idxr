@@ -21,8 +21,15 @@ const MaxCodeLangs = 8
 // FirstLine and LastLine are 1-based line numbers. For PDF, Page is the
 // 1-based page number and the character range is relative to that page's
 // extracted text. Offsets count Unicode characters; CharEnd is exclusive.
+//
+// Section names the section the passage was cut from, counted from 1 within
+// the file. A Markdown section is one heading's text, and the sections that
+// produce a passage are counted in file order; a PDF section is one page, and
+// its number is the page number. Passages with the same Section are adjacent
+// and in order.
 type Chunk struct {
 	Ordinal     int
+	Section     int
 	Text        string
 	HeadingPath string
 	CodeLangs   []string
@@ -49,6 +56,7 @@ func MarkdownLimit(src string, sections []extract.Section, s settings.Settings, 
 	// the first and the last line of each without a table of line starts.
 	var first, last lineCursor
 	runePos, bytePos := 0, 0
+	section := 0 // sections that produced a passage so far
 	for _, sec := range sections {
 		runePos += utf8.RuneCountInString(src[bytePos:sec.Start])
 		bytePos = sec.Start
@@ -58,12 +66,14 @@ func MarkdownLimit(src string, sections []extract.Section, s settings.Settings, 
 		}
 		// One heading path string serves every chunk of the section.
 		path := sec.Path()
+		section++
 		// Windows and blocks are both in order: firstBlock only moves forward.
 		firstBlock := 0
 		for w := range windows(text, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
 			bs, be := sec.Start+w.byteStart, sec.Start+w.byteEnd
 			c := Chunk{
 				Ordinal:     len(chunks),
+				Section:     section,
 				Text:        src[bs:be],
 				HeadingPath: path,
 				FirstLine:   first.at(src, bs),
@@ -108,6 +118,7 @@ func PDFLimit(pages []string, s settings.Settings, maxChunks int) (chunks []Chun
 		for w := range windows(page, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
 			chunks = append(chunks, Chunk{
 				Ordinal:   len(chunks),
+				Section:   i + 1,
 				Text:      page[w.byteStart:w.byteEnd],
 				Page:      i + 1,
 				CharStart: w.runeStart,

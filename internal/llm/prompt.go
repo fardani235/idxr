@@ -238,14 +238,18 @@ func RetrievalQuery(question, previous string) string {
 // ASCII letters. The text is never lowered as a whole: lowering changes the
 // length of some characters, and offsets into a lowered copy then point at
 // the wrong bytes of the passage, or past its end.
-func guardSource(text string) string {
+func guardSource(text string) string { return guardTag(text, "source") }
+
+// guardTag is guardSource for a wrapper with the given tag name, which is
+// lower-case ASCII.
+func guardTag(text, tag string) string {
 	if !strings.Contains(text, "<") {
 		return text
 	}
 	var b strings.Builder
 	for i := 0; i < len(text); i++ {
 		b.WriteByte(text[i])
-		if text[i] == '<' && (hasFoldPrefix(text[i+1:], "source") || hasFoldPrefix(text[i+1:], "/source")) {
+		if text[i] == '<' && (hasFoldPrefix(text[i+1:], tag) || hasFoldPrefix(text[i+1:], "/"+tag)) {
 			b.WriteByte('\\')
 		}
 	}

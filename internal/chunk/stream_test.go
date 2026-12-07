@@ -128,6 +128,7 @@ func markdownTable(src string, sections []extract.Section, s settings.Settings) 
 	line := lineTable(src)
 	var chunks []Chunk
 	runePos, bytePos := 0, 0
+	section := 0
 	for _, sec := range sections {
 		runePos += len([]rune(src[bytePos:sec.Start]))
 		bytePos = sec.Start
@@ -135,11 +136,12 @@ func markdownTable(src string, sections []extract.Section, s settings.Settings) 
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
+		section++
 		firstBlock := 0
 		for _, w := range windowsTable(text, s.ChunkMaxChars, s.ChunkOverlap, -1) {
 			bs, be := sec.Start+w.byteStart, sec.Start+w.byteEnd
 			c := Chunk{
-				Ordinal: len(chunks), Text: src[bs:be], HeadingPath: sec.Path(),
+				Ordinal: len(chunks), Section: section, Text: src[bs:be], HeadingPath: sec.Path(),
 				FirstLine: line(bs), LastLine: line(be - 1),
 				CharStart: runePos + w.runeStart, CharEnd: runePos + w.runeEnd,
 			}

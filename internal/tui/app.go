@@ -669,7 +669,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.onStream(msg)
 	case sourceLoadedMsg:
 		if msg.data.id == a.src.id {
-			a.src.setData(msg.data)
+			a.src.setData(msg.data, a.w, a.h)
 		}
 		return a, nil
 	}

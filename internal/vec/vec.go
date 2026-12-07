@@ -89,6 +89,22 @@ func (s *Set) Add(id int64, q []int8, scale float32) {
 // Len is the number of vectors.
 func (s *Set) Len() int { return len(s.IDs) }
 
+// Cosine is the cosine similarity of rows i and j. It is computed on the
+// stored values: each row's scale multiplies its dot product and its norm
+// alike, so it cancels. ok is false when either row is a zero vector, which
+// has no direction, or when a row is not in the set.
+func (s *Set) Cosine(i, j int) (cos float32, ok bool) {
+	if i < 0 || j < 0 || i >= s.Len() || j >= s.Len() || s.norms[i] == 0 || s.norms[j] == 0 {
+		return 0, false
+	}
+	a, b := s.Data[i*s.Dims:(i+1)*s.Dims], s.Data[j*s.Dims:(j+1)*s.Dims]
+	var dot int64
+	for k, x := range a {
+		dot += int64(x) * int64(b[k])
+	}
+	return float32(float64(dot) / (float64(s.norms[i]) * float64(s.norms[j]))), true
+}
+
 // Scored is a chunk and its cosine similarity to the query.
 type Scored struct {
 	ID    int64

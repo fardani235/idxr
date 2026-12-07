@@ -18,6 +18,13 @@ server, no daemon, no database service, and no upload.
   words of any language, or substrings.
 - Optionally searches by meaning with a local Ollama embedding model or a remote
   embedding endpoint, and merges both result lists.
+- Keeps one long section or one file from filling an answer: at most 2
+  passages of a section and 3 of a file, with near-duplicates moved behind
+  different material.
+- Optionally has the chat model order the passages against the question
+  before it answers, and falls back to the search's order when that fails.
+- Shows the model the whole section a passage sits in when the section is
+  short enough, while the citation still names the passage.
 - Answers through a local Ollama chat model or an OpenAI-compatible endpoint.
   With no model at all, it answers with ranked, cited passages.
 - Fits every prompt to the chat model's context window, keeps part of the
@@ -25,8 +32,9 @@ server, no daemon, no database service, and no upload.
 - Estimates an embedding run before it sends anything: the passages, the
   tokens, the time when it has measured the backend, and the cost when you
   give it a price.
-- Numbers every citation, then opens it in a full-screen source view: line
-  numbers for Markdown, page numbers for PDF.
+- Numbers every citation, then opens it in a full-screen source view, at the
+  section the passage sits in: line numbers for Markdown, page numbers for
+  PDF.
 - Highlights fenced code blocks inside answers.
 - Asks once, on first run, for the folder, the chat backend, and the search
   mode, and keeps each choice reversible.
@@ -166,9 +174,13 @@ Before the answer, two lines on standard error name the model and what the
 prompt costs; see [The token budget](#the-token-budget):
 
 ```text
-idxr: asking llama3.2 (local) with 4 passages
-idxr: Prompt: about 1,234 of 131,072 tokens; answer reserve 4,096; sources 4 of 6.
+idxr: asking llama3.2 (local) with 3 passages
+idxr: Prompt: about 1,234 of 131,072 tokens; answer reserve 4,096; sources 3 of 3.
 ```
+
+The pricing note has four sections that match the question. Three of them
+are passages of the answer: no more than 3 passages come from one file; see
+[How passages are chosen](#how-passages-are-chosen).
 
 The question is one argument, so quote it. With no argument it is read from
 standard input. An empty question, or one longer than 2000 characters, is a
@@ -245,7 +257,7 @@ interrupted, or whose backend failed, still carries what it set out to embed.
 ```
 
 ```json
-{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"warnings":[],"error":""}
+{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","warnings":[],"error":""}
 ```
 
 `error` is empty exactly when the status is 0. `outcome` is one of `answered`,
@@ -264,13 +276,31 @@ prompt, `context_tokens` the model's context window, and `answer_tokens` the
 part of the window kept for the answer, which is also the limit the model is
 asked to stop at. The token counts are estimates, counted high on purpose,
 not the model's own. `sources_used` is the number of passages in the prompt
-and `sources_dropped` the number the search found and the prompt had no room
-for. `citations` only ever holds passages that were in the prompt. All five
+and `sources_dropped` the number the search returned and the prompt had no
+room for. It counts the token budget's drops and nothing else: a passage
+that was set aside because its section or its file already had its share
+was never returned by the search, and is not counted. `citations` only ever
+holds passages that were in the prompt. All five
 are 0 when there is no passage, no chat model, or a failure before the
 question was asked. The `no_room` outcome sends no prompt, but its budget
 keys are still set: `context_tokens`, `answer_tokens`, and `prompt_tokens`
 describe the window and the fixed parts, and `sources_dropped` counts the
 passages that did not fit.
+
+`reranked` and `rerank_notice` say what the optional re-ranking call did; see
+[How passages are chosen](#how-passages-are-chosen). `reranked` is `true`
+when the call ran and returned an order, whether or not that order differs
+from the search's. `rerank_notice` is empty then, and also when re-ranking
+is off, when there is no chat model, and when fewer than two passages were
+found. Otherwise it is the reason the call did not order the passages, one
+of three codes: `timeout`, `failed`, or `unreadable`. The answer is then
+written from the passages in the order the search gave them, the status is
+whatever the answer earns, and `warnings` holds one sentence about it. Both
+keys are in every `ask` document.
+
+A citation is the passage, also when the model was shown the whole section
+around it: `locator`, `first_line`, `last_line`, `page`, `heading`, and
+`text` are the passage's own.
 
 A script that needs the citations should read them from the document. In the
 text form the answer is the model's own words, which can contain blank lines
@@ -458,7 +488,7 @@ without a terminal: it shows the settings, checks them, and writes the file.
 configuration  /home/you/.config/idxr/config.json, version 1
 folder         /home/you/notes
 chat           none, context window automatic (0)
-search         keyword, tokenizer english, embedding price not set (0)
+search         keyword, tokenizer english, embedding price not set (0), re-ranking off
 local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
@@ -477,7 +507,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","embedding_price_per_million":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -508,6 +538,7 @@ their flags. A variable that is empty is not set.
 | `IDXR_EMBED_MODEL` | `--embed-model` | `search.embedding_model` | a model of the local service |
 | `IDXR_REMOTE_EMBED_MODEL` | `--remote-embed-model` | `search.remote_embedding_model` | a model of the API endpoint |
 | `IDXR_TOKENIZER` | `--tokenizer` | `search.tokenizer` | `english`, `unicode`, `trigram`; see [The keyword tokenizer](#the-keyword-tokenizer) |
+| `IDXR_RERANK` | `--rerank` | `search.rerank` | `off`, `on`; `off` is the default; see [How passages are chosen](#how-passages-are-chosen) |
 | `IDXR_EMBED_PRICE` | `--embed-price` | `search.embedding_price_per_million` | US dollars per million embedding tokens, 0 to 1000000; 0 means not set; see [The embedding estimate](#the-embedding-estimate) |
 | `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
@@ -657,6 +688,85 @@ from before the setting refuses an index this build has written, as it
 refuses any index of a newer layout; it would otherwise search a `unicode` or
 `trigram` index by the English rules without saying so.
 
+## How passages are chosen
+
+A search finds candidates: up to 60 by keyword and, with meaning-based
+search, up to 60 by meaning, merged into one ranking by reciprocal rank
+fusion. Before any of them becomes a source of an answer, three things
+happen. The first always does; the second is a setting; the third depends on
+the size of the section.
+
+**One section and one file cannot fill the answer.** The merged ranking is
+walked best first, and at most 2 passages are kept from one section and at
+most 3 from one file. A section is one heading's text in a Markdown file and
+one page of a PDF. A passage over a cap is set aside: it is not a source, it
+is not numbered or listed, and it is not sent to a model. The 6 best of what
+is left are the passages of the answer. The caps are fixed; to read all of a
+long section, open it in the source view.
+
+**Near-duplicates give way.** The passages that are left are ordered by
+maximal marginal relevance: the next passage taken is the one with the best
+`0.7 × relevance − 0.3 × similarity`. Relevance is the merged score, scaled
+from 0 to 1 over the candidates. Similarity is the highest cosine between
+the passage and the ones already taken, from the embeddings stored in the
+index, with a negative cosine counted as 0. So of two passages that say the
+same thing, the more relevant one stays where it was and the other moves
+behind passages that say something else. A passage without a stored
+embedding has similarity 0: its rank alone places it. With keyword search
+and no embeddings at all the order is the merged ranking, and the caps still
+apply. If the stored embeddings cannot be read, the merged ranking is used
+and the question is answered as usual.
+
+**Re-ranking, when you turn it on.** It is off by default:
+
+```sh
+./idxr config set --rerank on
+```
+
+With `search.rerank` on and a chat model configured, idxr makes one extra
+request to that chat model before the answer: the question and the passages,
+each cut to 600 characters, with the instruction to return their numbers in
+order of usefulness. The passages then go into the prompt in that order.
+The request goes where the answer's request goes and to no other place, and
+it can only reorder the passages the search returned; it adds none.
+
+The call is bounded. It orders at most 20 passages, it is given 2 minutes,
+which a local model that is not loaded yet may need, and its reply is read
+up to 16 KiB. The reply counts as an order only when it names every passage
+exactly once. When the call fails, takes longer, or returns anything else,
+the passages keep the order the search gave them and the question is
+answered all the same. The chat then shows a note, and `ask` writes a
+warning and one of three codes in `rerank_notice`:
+
+| Code | The call |
+| --- | --- |
+| `timeout` | did not finish within 2 minutes |
+| `failed` | was refused or broke off, after the usual retries, or was larger than the model's context window and was not sent |
+| `unreadable` | returned something that is not an order of exactly these passages |
+
+The note and the code are fixed words. Nothing the model or the endpoint
+wrote in a failed call is shown or stored. Without a chat model the setting
+does nothing. The request is not part of the prompt cost the answer shows,
+and an API endpoint bills it as one more request.
+
+**The model reads the section; the citation names the passage.** The index
+records which section each passage was cut from. When the whole section is
+at most 2000 characters, the prompt offers the section, with its heading and
+its lines or page, in place of the passage, so a passage that starts in the
+middle of an argument is read with what leads up to it. A longer section is
+not cut down: the passage is offered as it is, and so is a passage of an
+index that could not say which section it belongs to. A section is offered
+once in a prompt: when two sources come from one section, the better one is
+the section and the other is its own passage. The token budget
+counts what is sent, so sections can mean fewer sources in a prompt; the
+cost line shows how many.
+
+The citation does not move. The number in the answer, the line in the list
+of sources, and the `citations` of `ask --json` are the passage that was
+found, with its own lines and text. The source view opens the file at the
+section and marks the passage in it, so what the model read and what you
+check are on one screen.
+
 ## The token budget
 
 A chat model reads a fixed number of tokens at once: its context window. The
@@ -703,7 +813,13 @@ until it fits.
 **Dropped passages are not sources.** A passage the prompt had no room for
 is not numbered, cannot be cited, and is not listed, in the chat or by `ask`.
 The answer is about the passages the model read, and the cost line says how
-many of the ones found those were.
+many of the ones the search returned those were. The count of the ones left
+out, `sources_dropped` in `ask --json`, is about the token budget only. The
+passages the search set aside under its section and file caps are not in
+either number; see [How passages are chosen](#how-passages-are-chosen).
+
+A source can be the whole section its passage sits in. The budget counts
+the section then, because that is what is sent.
 
 **No room.** When the window is so small that the rules, the question, and
 the reserve leave no room for the best passage, the model is not called. The
@@ -945,7 +1061,10 @@ Nothing, with the None or local chat backend and keyword or local-embedding
 search. The setup screen states the two cases where text is sent out:
 
 - **API key chat backend:** each question and the passages retrieved for it go
-  to the endpoint.
+  to the endpoint. A passage can be sent as the whole section it sits in, up
+  to 2000 characters of the same file. With `search.rerank` on, the question
+  and the first 600 characters of each passage are sent to the same endpoint
+  once more, before the answer.
 - **Remote embeddings:** the text of every indexed file goes to the endpoint.
 
 idxr only sends data out under a configuration you confirmed in the setup
@@ -992,10 +1111,17 @@ With the transcript focused:
 | `enter` | open the selected citation in the source view |
 | `esc` | back to the input |
 
-In the source view, `up` / `down` and `pgup` / `pgdn` scroll, `g` returns to
-the cited passage, and `esc` goes back to the same citation. If the file
+The source view shows the whole file, opened at the section the cited
+passage sits in. The title names the file, the section's heading, and the
+cited lines, and the passage is marked. When the passage starts too far into
+its section to be on screen from the heading, the view opens at the passage
+instead; the heading is a few lines up. A PDF opens at the page of the
+passage, with the page number in the title and the passage's lines marked.
+`up` / `down` and `pgup` / `pgdn` scroll, `g` returns to where the view
+opened, and `esc` goes back to the same citation. If the file
 changed after it was indexed, the view says so and shows the passage as it was
-indexed; `c` shows the current file text and `r` re-indexes.
+indexed, without its section; `c` shows the current file text and `r`
+re-indexes.
 
 ## Where things are stored
 
@@ -1024,7 +1150,10 @@ index it finds:
   stay as they are, nothing is read or embedded again, and a remote
   configuration stays confirmed. If a step fails, the index is left exactly as
   it was and the run stops with a message that names the version; nothing is
-  rebuilt.
+  rebuilt. The layout that records sections (version 4) is such a change: an
+  index from an earlier build gets its sections from the passages it already
+  holds, by starting a new section wherever the heading path or the page
+  changes.
 - **Rebuild it.** When the change cannot keep the stored passages, the index
   is discarded and every file is read again. A change of the chunk settings
   in the configuration file does the same. (A change of the keyword
@@ -1236,6 +1365,30 @@ are added, and nothing is read or embedded again.
   term per unbroken run, so `価格` does not find `この価格`. `trigram` lowers
   that to any three characters in a row; it does not make a two-character
   word such as `价格` searchable.
+- **The section and file caps are fixed.** At most 2 passages of a section
+  and 3 of a file are sources of one answer, whatever the question. A
+  question whose whole answer is one long section gets two passages of it
+  and the best of the rest of the folder; there is no setting to change the
+  caps or the 60 candidates they choose from.
+- **A section is sent once, and its second passage beside it.** Two sources
+  can come from one section. The better one is offered as the section and
+  the other as its own passage, which is part of that section, so the model
+  reads those lines twice. Both keep their numbers.
+- **Sections of an upgraded index are rebuilt from passages.** Two headings
+  with the same text and the same parents, one directly after the other, are
+  one section in an index that was upgraded from an earlier build, because
+  the passages alone do not tell them apart. A file that is indexed again has
+  its exact sections; change the file, or remove the index file, to get them.
+- **Re-ranking is one more model call, by the chat model.** There is no
+  separate re-ranking model or endpoint and no setting per question. It
+  shows the model 600 characters of each passage, so it cannot judge what
+  comes later in a long one. A small model can return an order that is no
+  better than the search's, or nothing usable, which falls back. A local
+  model that takes more than 2 minutes to load times out on the first
+  question and is usually loaded for the next.
+- **The diversity order needs stored embeddings.** With keyword search only,
+  near-duplicates are not recognised and stay next to each other; the caps
+  are all that applies.
 - No multi-hop answers across many documents.
 - No bundled model. The chat and embedding models run elsewhere.
 - The index is brought up to date when the tool starts or on request; the
@@ -1289,6 +1442,17 @@ are added, and nothing is read or embedded again.
 - Notes are passed to the model as reference text. The model has no tools, so
   a note that contains instructions can at most change the wording of an
   answer. Check a claim against its citation.
+- The re-ranking call is held to the same rule and to a narrower result. Its
+  reply is read as a list of passage numbers and as nothing else: it is
+  accepted only when it names every passage exactly once, it is read up to a
+  fixed size, and none of its text is shown, stored, or passed on. A note
+  that contains instructions can therefore at most change the order of
+  passages that were retrieved anyway, or make the call fall back. A passage
+  cannot close its own wrapper in that request or open another one.
+- A section offered to the model is rebuilt from the passages in the index,
+  not read from the folder again, and only when the passages join exactly
+  from the section's first character to its last. An index that was damaged
+  or edited so that they do not falls back to the passage.
 - The configuration file is trusted for your choices, not for secrets: it
   cannot name another program's keyring entry or an unrelated environment
   variable as the API key, and a change that sends data somewhere new is shown
