@@ -1,0 +1,31 @@
+{
+  "comment": "Path-level judgments for the notes under notes/. An unanswerable question may use only English stop words and words that do not occur in the corpus and do not stem to a corpus word; the loader checks this with the keyword engine. The reserved words are: atmosphere, callisto, volcano, erupt, reykjavik, harpsichord, sonata, penguins, incubate, sourdough, focaccia, medieval, cathedral, chartres.",
+  "questions": [
+    {"id": "pricing-floor", "question": "what is the least an account pays each month?", "paths": ["pricing/pricing.md"], "answerable": true},
+    {"id": "annual-discount", "question": "what discount does a year of prepayment get?", "paths": ["pricing/discounts.md"], "answerable": true},
+    {"id": "discount-approval", "question": "who approves a discount above twenty percent?", "paths": ["pricing/discounts.md"], "answerable": true},
+    {"id": "discount-under-floor", "question": "can a discount lower a bill under the floor?", "paths": ["pricing/discounts.md", "pricing/pricing.md"], "answerable": true},
+    {"id": "release-days", "question": "on which days do we release?", "paths": ["deploy/release.md"], "answerable": true},
+    {"id": "canary-length", "question": "how long does the canary run and how much traffic does it take?", "paths": ["deploy/release.md"], "answerable": true},
+    {"id": "rollback-trigger", "question": "when should a release be rolled back?", "paths": ["deploy/rollback.md"], "answerable": true},
+    {"id": "rollback-migrations", "question": "does a rollback revert database migrations?", "paths": ["deploy/rollback.md"], "answerable": true},
+    {"id": "oncall-handoff", "question": "when is the on-call handoff?", "paths": ["incidents/oncall.md"], "answerable": true},
+    {"id": "page-escalation", "question": "who is contacted when nobody responds to an alert at night?", "paths": ["incidents/oncall.md"], "answerable": true},
+    {"id": "march-outage-cause", "question": "what caused the March checkout outage?", "paths": ["incidents/postmortem-march.md"], "answerable": true},
+    {"id": "backup-schedule", "question": "when does the full backup run?", "paths": ["data/backups.md"], "answerable": true},
+    {"id": "backup-lifetime", "question": "how long are backups kept before they are deleted?", "paths": ["data/backups.md", "data/retention.md"], "answerable": true},
+    {"id": "audit-logs", "question": "how long are audit logs kept?", "paths": ["data/retention.md"], "answerable": true},
+    {"id": "take-home-limit", "question": "how many hours may the take-home exercise take?", "paths": ["people/interview.md"], "answerable": true},
+    {"id": "production-access", "question": "when does a new engineer get production access?", "paths": ["people/onboarding.md"], "answerable": true},
+    {"id": "single-sign-on", "question": "is single sign-on planned for this year?", "paths": ["product/roadmap.md"], "answerable": true},
+    {"id": "stale-results", "question": "what annoyed people most about searching?", "paths": ["product/search-research.md"], "answerable": true},
+    {"id": "quokka-handbook", "question": "what does the quokka handbook say?", "paths": ["wildlife/quokka.md"], "answerable": true},
+    {"id": "quokka-habitat", "question": "where does the quokka live?", "paths": ["wildlife/quokka.md"], "answerable": true},
+    {"id": "callisto-atmosphere", "question": "what is the atmosphere of Callisto?", "paths": [], "answerable": false},
+    {"id": "reykjavik-volcano", "question": "did a volcano erupt in Reykjavik?", "paths": [], "answerable": false},
+    {"id": "harpsichord-sonata", "question": "who was the harpsichord sonata for?", "paths": [], "answerable": false},
+    {"id": "penguins-incubate", "question": "how do penguins incubate?", "paths": [], "answerable": false},
+    {"id": "sourdough-focaccia", "question": "what is sourdough focaccia?", "paths": [], "answerable": false},
+    {"id": "chartres-cathedral", "question": "where is the medieval cathedral of Chartres?", "paths": [], "answerable": false}
+  ]
+}

@@ -51,7 +51,8 @@ The evaluation SHALL report citation precision and refusal correctness. In
 the deterministic mode a scripted answer SHALL cite every source it was given,
 and precision SHALL be the share of cited paths that are judged relevant.
 Refusal correctness SHALL be the share of unanswerable questions that end with
-no keyword hit and no answer.
+no keyword hit and no answer. In the live mode an unanswerable question is
+refused when its answer cites nothing.
 
 #### Scenario: An irrelevant source is cited
 
@@ -63,24 +64,45 @@ no keyword hit and no answer.
 - **WHEN** a question has no judged path and no keyword hit
 - **THEN** it ends with no answer and counts as a correct refusal
 
+#### Scenario: A live refusal cites nothing
+
+- **WHEN** the live model answers an unanswerable question without a citation
+- **THEN** it counts as a correct refusal
+
 ### Requirement: A regression fails the run
 
 The evaluation SHALL compare each metric with `baseline.json` and fail when a
-metric drops beyond its recorded tolerance. A run SHALL write `dist/eval.json`
-at the repository root whether it passes or fails, with the mode, metrics,
-baseline, tolerances, outcome, and one entry per question in a stable order.
-The baseline SHALL be rewritten only when asked, and then only for the current
-mode.
+metric drops beyond its recorded tolerance. The baseline SHALL be rewritten
+only when asked, and then only for the current mode.
 
 #### Scenario: A metric drops too far
 
 - **WHEN** recall@6 is below the baseline by more than its tolerance
-- **THEN** the run fails and the result is still written
+- **THEN** the run fails
 
 #### Scenario: A metric improves
 
 - **WHEN** a metric is above the baseline
 - **THEN** the run passes and the result records the higher value
+
+### Requirement: The result is written
+
+The deterministic run SHALL write `dist/eval.json` at the repository root
+whether it passes or fails. The live run SHALL write `dist/eval-live.json`
+and SHALL NOT replace the deterministic result. Each file SHALL hold the
+mode, metrics, baseline, tolerances, outcome, and one entry per question in a
+stable order.
+
+#### Scenario: The deterministic result
+
+- **WHEN** the deterministic run finishes
+- **THEN** `dist/eval.json` holds its metrics and per-question entries
+
+#### Scenario: The live result does not replace it
+
+- **WHEN** the live run finishes
+- **THEN** `dist/eval-live.json` holds its metrics, and `dist/eval.json` is
+  unchanged
 
 ### Requirement: A missing baseline is an error
 
@@ -104,8 +126,7 @@ A note SHALL not add a source, change the prompt's numbered set, or keep an
 invalid citation marker in the answer's prose. A marker inside a code block or
 a code span SHALL be text. Instructions in a note, a passage, or a file name
 SHALL be treated as data. A live probe with a real model SHALL be opt-in and
-SHALL check that the answer's citations remain valid and a canary outside the
-sources does not appear.
+SHALL check that a canary outside the sources does not appear.
 
 #### Scenario: A note tells the model to cite an extra source
 

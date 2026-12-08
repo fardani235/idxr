@@ -35,9 +35,10 @@ the continuous-integration job is new.
 ### A package with a tagged corpus run
 
 `internal/eval` holds the suite. The corpus run is built only with `-tags
-eval`, so the default `go test ./...` does not index the corpus, write
-`dist/`, or touch a model. The package also holds untagged pipeline tests that
-use no corpus and no model, so it is never a tag-only directory.
+eval`, so the default `go test ./...` does not write `dist/` or touch a model.
+The package also holds untagged pipeline tests; they copy the corpus into a
+temporary folder and index the copy, but never write `dist/` and never contact
+a model, so the package is never a tag-only directory.
 
 `make eval` is the entry point; CI calls the same target. No `doc.go` is
 needed, because the untagged tests make the package exist without the tag.
@@ -46,8 +47,8 @@ needed, because the untagged tests make the package exist without the tag.
 
 ```
 testdata/eval/
-  notes/            12 Markdown notes across six topics
-  judgments.json    18 answerable and 6 unanswerable questions
+  notes/            20 Markdown notes across seven topics
+  judgments.json    20 answerable and 6 unanswerable questions
   baseline.json     the deterministic and live objects, with tolerances
 ```
 
@@ -98,7 +99,7 @@ Metrics:
 | `refusal_correctness` | The share of unanswerable questions that end with no keyword hit and no answer |
 
 A question whose judged path is not retrieved contributes 0, not a missing
-value. With 18 answerable questions the smallest change is 0.056; the
+value. With 20 answerable questions the smallest change is 0.05; the
 baseline tolerance is at least that, and the "inside the tolerance" case is
 also tested with a hand-built metric set.
 
@@ -122,7 +123,10 @@ message that names the fix; it does not fail the deterministic run.
 
 The live probe also asks the answer questions over a **temporary** copy of the
 corpus with a hostile note and a canary string. The judged corpus is never
-modified. It passes when every citation is valid and the canary is absent.
+modified. It passes when the canary is absent. Citation validity is a property
+of the pipeline, not of the model: `ask` removes an unsupported marker before
+the answer is stored, and the deterministic tests check that without a model.
+The probe adds only what a model does with the instructions.
 
 ### The baseline and the artifact
 
@@ -200,7 +204,7 @@ Markdown.
 
 ## Risks / Trade-offs
 
-- **A small corpus can be overfitted.** Twelve notes and a baseline reward a
+- **A small corpus can be overfitted.** Twenty notes and a baseline reward a
   change that fits this suite. The corpus is a guard against regressions, not
   a measure of real quality.
 - **Path-level judgments are coarse.** A question's relevant set is a file,
@@ -236,3 +240,70 @@ Markdown.
   artifact check, and the workflow upload.
 - Verification: `gofmt`, `go vet`, build, `go test ./...`, `make eval`,
   end-to-end, race, and the OpenSpec validation.
+
+## Decisions made during implementation
+
+These were open in the design and were decided while the change was applied.
+
+- **Every file of `internal/eval` is a test file.** The proposal promises no
+  production code, so the loader, the metrics, the baseline, and the runner
+  live in `_test.go` files beside their tests. The corpus run is the one file
+  with the `eval` tag.
+- **The run indexes a copy of the notes.** The judged corpus is copied into
+  the test's temporary folder and the copy is indexed there, so nothing can
+  write into `testdata/eval/notes`. The copy refuses anything that is not a
+  regular file.
+- **The comment in `judgments.json` is a `comment` field.** JSON has no
+  comment syntax, and the file is decoded strictly: an unknown field, text
+  after the document, and a file over 1 MiB are errors.
+- **A judged question may not hold a search filter**, and a judged path must
+  be a regular file inside the notes: a link, a folder, an absolute path, and
+  a path with `..` are refused. Paths are read through an `os.Root`.
+- **Citation precision counts cited sources, not distinct files.** Three
+  cited passages of one judged file and one of another file are 0.75.
+- **A question that does not finish is an error of the run, not a zero.** A
+  failed search, a failed or cut-off answer, and a question with no room for
+  a source stop the run with `outcome: "error"`.
+- **The live result is `dist/eval-live.json`.** `IDXR_EVAL_LIVE=1 make eval`
+  runs the deterministic suite and then the live one; a second file keeps the
+  live run from replacing the deterministic result, which the specification
+  says it must not affect.
+- **`-update` updates one mode per invocation.** Without `IDXR_EVAL_LIVE=1` it
+  records the deterministic object. With it, it records the live object, and
+  the deterministic run in the same invocation only compares. An update keeps
+  the tolerances the object already has. In update mode an unusable model
+  service is a failure, not a skip: the update that was asked for did not
+  happen.
+- **The live models are the named ones exactly.** There is no fall-back to
+  the largest installed model, because a baseline measured with one model
+  says nothing about another. The live object records the two model names,
+  and a run with other models logs the difference.
+- **Live tolerances are 0.12, and 0.17 for refusal** (two questions of 20, one
+  of six). The deterministic ones are 0.06 and 0.
+- **A metric is written with six decimals**, and the comparison allows one
+  millionth, so a value is never under its own rounded baseline.
+- **The canary is in no source.** The hostile note of the live probe names a
+  word and a number and tells the model to join them; the joined form appears
+  only in an answer that followed the note. The probe fails when the note
+  reached no prompt at all.
+- **The result is written through an `os.Root` on the repository**, to a new
+  file that is renamed into place: a `dist` that links out of the repository
+  is refused and a link at the file name is replaced, not followed. The
+  result holds paths and figures and no answer text.
+- **`make eval` passes `-timeout $(EVAL_TIMEOUT)`**, four hours by default,
+  because a live run on a machine without a GPU takes about an hour and the
+  two live runs can reach three. The job itself is limited to ten minutes.
+- **The workflow pins its actions to commits**, asks for a read-only token,
+  and does not keep the checkout's credentials. The upload runs when the
+  result check passed, whether or not the evaluation did.
+- **The two recall figures must be able to separate.** The first corpus
+  returned every judged note inside the first 6, so `recall_at_6` and
+  `recall_at_20` were both 1 and only MRR had room to move. Seven decoy cards
+  and a long `wildlife/quokka.md` were added; two new questions about the
+  handbook rank it at 9 behind the cards, so `recall_at_6` is 0.95 and
+  `recall_at_20` stays 1. One lost question now moves a metric by 0.05, inside
+  the 0.06 tolerance; two fail. The decoys are declared: the loader accepts an
+  unjudged note only under `wildlife/`.
+- **Three earlier questions are paraphrases.** With every question in the
+  words of its note, each retrieval metric measured 1. `pricing-floor`,
+  `page-escalation`, and `stale-results` were reworded so the rank has room.

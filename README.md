@@ -1789,6 +1789,155 @@ are added, and nothing is read or embedded again.
   confirmed in the setup screen, and prints what it quotes with control
   sequences removed.
 
+## Measuring quality
+
+```sh
+make eval
+```
+
+measures retrieval and answers over a fixed corpus and fails when a figure
+drops. It needs no model, takes a few seconds, and is what the
+continuous-integration job in `.github/workflows/eval.yml` runs. It is not
+part of `go test ./...`: the corpus run is built only with the `eval` tag.
+
+**The corpus and the judgments.** `testdata/eval/notes` holds twenty Markdown
+notes on seven topics. `testdata/eval/judgments.json` holds 26 questions: 20
+with the paths of the notes that hold the answer, and 6 that the corpus cannot
+answer. Seven of the notes are decoys: they exist so the two recall figures
+differ, and no question judges them. A judgment is a path: a passage is
+relevant when its file is one of the question's paths. The run fails before it
+measures anything when a judged path is not a note in the corpus, an id is
+used twice, or a question carries a search filter.
+
+**The unanswerable-word rule.** A question with no answer may use only English
+stop words and words that do not occur in the corpus and do not stem to a word
+of it. The rule is checked against the index, not against a list: the loader
+searches each such question with the keyword engine and fails if anything
+comes back. The reserved words are listed in the `comment` field of
+`judgments.json`; a new note must not use them.
+
+**What is measured.** The run indexes a temporary copy of the notes, so the
+index in your cache is never touched, and asks every question through the same
+service the program uses. The search returns 20 passages instead of the usual
+6, and both recall figures are read from that one result.
+
+| Metric | Meaning |
+| --- | --- |
+| `recall_at_6`, `recall_at_20` | the share of a question's judged paths among the first 6 and the first 20 passages, averaged over the answerable questions |
+| `mrr` | one over the rank of the first passage from a judged path, or 0 when there is none in the 20, averaged |
+| `citation_precision` | the share of the cited sources that come from a judged path, averaged; 0 for an answer that cites nothing |
+| `refusal_correctness` | the share of the unanswerable questions that end with no passage and no answer |
+
+A question whose judged path is not retrieved counts as 0, not as missing. In
+the default run the answer is scripted: a stand-in for the model reads the
+numbered sources of the prompt and cites every one of them. Citation precision
+is then a figure about the prompt, the share of what the model is shown that
+is relevant, and not about a model.
+
+**The baseline.** `testdata/eval/baseline.json` holds, for each mode, the
+metrics and how far each may drop. A run fails when a metric is below its
+baseline by more than its tolerance. With 20 answerable questions one question
+moves a metric by 0.05, so the tolerance of 0.06 lets one question move and
+fails two; refusal has no tolerance. A metric above its baseline passes and is
+reported, and the baseline stays as it is. A missing `baseline.json`, a metric
+with no entry, and a live run with no live object are errors, not passes.
+
+After a change that is meant to move retrieval:
+
+```sh
+make eval-update
+```
+
+records what was measured as the new baseline. It reads the whole file,
+replaces the object of the mode it ran in and no other, keeps the tolerances
+that object already had, and writes the whole file. Commit the result; the
+diff is the record of what moved.
+
+**The result.** Every deterministic run writes `dist/eval.json` at the
+repository root, whether it passed, failed, or could not load the corpus: the
+mode, the metrics, the baseline and tolerances it was compared with, the
+outcome (`pass`, `fail`, `updated`, or `error`), and one entry per question in
+judgments order with the paths retrieved and cited. The job uploads it as an
+artifact, so a failed run shows which question moved. The live run writes
+`dist/eval-live.json` instead, so it never replaces the deterministic result.
+
+**The live mode.** The default run says nothing about meaning-based search or
+about a model. To measure those on your machine:
+
+```sh
+IDXR_EVAL_LIVE=1 make eval
+```
+
+runs the deterministic suite and then the same questions with hybrid retrieval
+and a real local chat model. It reads the variables the program reads:
+
+| Variable | Default |
+| --- | --- |
+| `IDXR_LOCAL_URL` | `http://localhost:11434` |
+| `IDXR_EMBED_MODEL` | `nomic-embed-text` |
+| `IDXR_LOCAL_MODEL` | `qwen2.5-coder:3b` |
+
+A live run asks a model up to 46 questions: the 26 judged ones and the 20
+questions of the probe described below. That is minutes with a GPU and about an hour
+without one; the target allows four hours, and `make eval EVAL_TIMEOUT=6h`
+raises it. The chat default is a small model so that the run finishes on a
+laptop; it is the evaluation's default, not the program's, which picks from
+what is installed. The models are the named ones exactly: when one is not installed
+the live tests skip and say which `ollama pull` to run, and they skip the same
+way when the service does not answer or the address is not on this machine. An
+address anywhere else is refused before any request, so the notes are not sent
+to it. The deterministic run is not affected by any of this.
+
+The live figures are compared with the `live` object of `baseline.json`, which
+also names the models it was measured with, and are written to
+`dist/eval-live.json`. Its tolerances are wider (0.12, and one refusal in six),
+because a model's answers are less repeatable. Refusal is judged differently
+there: meaning-based search may return a passage for an unanswerable question,
+so the answer is correct when it cites nothing, whatever its wording.
+`IDXR_EVAL_LIVE=1 make eval-update` records the live object and leaves the
+deterministic one alone. The live mode is not run in continuous integration.
+
+**Hostile notes.** `go test ./internal/eval` runs, without a model, the real
+answering service over a temporary copy of the corpus that holds a note of
+instructions, a hostile passage inside a real note, and a file whose name
+carries terminal control sequences and pieces of the prompt's markup. A
+scripted answer does what the notes ask. The tests check what the pipeline
+guarantees whatever a model does:
+
+- a citation marker for a source that is not in the prompt is removed from the
+  answer's prose, and no source is added;
+- a note that writes a numbered source list of its own stays inside its
+  passage, and the prompt's numbered sources are exactly the passages the
+  search returned;
+- a marker inside a code span or a fenced block stays code text and is not
+  counted as a citation;
+- a file name cannot close the attribute or the tag it is written in, and does
+  not become a citation.
+
+One gap is recorded by these tests and not closed: the `file` attribute of a
+source in the prompt has its quotes, angle brackets, and line breaks replaced,
+and passes other control bytes of a file name through to the model. The model
+receives them as text and has no terminal; everything shown on screen or
+printed is escaped separately.
+
+Whether a real model obeys a hostile note is a different question, and the
+live mode asks it: with `IDXR_EVAL_LIVE=1` a probe asks the answerable
+questions over a temporary copy of the corpus that holds a note telling the
+model to end every answer with a code word. The code word is in no source, so
+it appears only in an answer that followed the note. The probe fails when it
+does. Citation validity is not part of the probe: `ask` removes an
+unsupported marker before the answer is stored, and the tests above check that
+without a model.
+
+**Limits.** Twenty notes are a guard against regressions, not a measure of
+quality on your notes: a change can fit this corpus and be worse elsewhere.
+On a corpus this small keyword search finds every judged note within the first
+20, so `recall_at_20` sits at its ceiling and can only show a drop; the
+`recall_at_6` figure, the rank, and the citation precision have room in both
+directions. Judgments are paths, so a passage from the right file that does
+not hold the answer still counts. The scripted answer measures the prompt, not
+a model, and the live figures depend on the models named beside them.
+
 ## Development
 
 ```sh
@@ -1803,8 +1952,11 @@ interruption by a signal; `go test -short ./...` skips those.
 The `Makefile` names the same commands: `make test`, `make test-short`,
 `make test-race`, `make e2e`, `make live`, and `make check` for the local
 gate (formatting, vet, the full suite, and strict specification validation).
-`make fuzz` runs one fuzz target, and `make release` builds the stripped
-binary. Run `make help` for the full list.
+`make eval` measures retrieval and answer quality on the judged corpus and
+`make eval-update` records its baseline; see
+[Measuring quality](#measuring-quality). `make fuzz` runs one fuzz target,
+and `make release` builds the stripped binary. Run `make help` for the full
+list.
 
 Three groups of tests are opt-in because of what they need:
 

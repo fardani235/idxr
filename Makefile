@@ -7,6 +7,8 @@
 #   live-mail needs a Gmail address and app password in IDXR_MAIL_ADDRESS
 #          and IDXR_MAIL_PASSWORD; it reads the account and changes nothing
 #   spec-* need the openspec command
+#   eval   needs nothing; with IDXR_EVAL_LIVE=1 it also needs a running
+#          Ollama with the chat and embedding models
 #
 #   make                 show the targets
 
@@ -21,6 +23,13 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 BUILD_LDFLAGS   := -X main.version=$(VERSION)
 RELEASE_LDFLAGS := $(BUILD_LDFLAGS) -s -w
 
+# The evaluation run. The timeout covers the live mode (IDXR_EVAL_LIVE=1),
+# where a local model answers every judged and probe question; the
+# deterministic run takes under a minute. The per-question limit is five
+# minutes, and the two live runs ask twenty questions each, so the worst case
+# is a little over three hours.
+EVAL_TIMEOUT ?= 240m
+
 # Fuzzing defaults; override on the command line.
 PKG      ?= ./internal/chunk
 FUZZ     ?= FuzzMarkdownLocators
@@ -28,7 +37,7 @@ FUZZTIME ?= 30s
 
 .DEFAULT_GOAL := help
 .PHONY: help build release install test test-short test-race e2e live live-mail fuzz \
-	fmt fmt-check vet spec-validate check version clean
+	eval eval-update fmt fmt-check vet spec-validate check version clean
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -60,6 +69,12 @@ live: ## Run the tests that talk to a running Ollama
 
 live-mail: ## Sync a real Gmail account read-only (needs IDXR_MAIL_ADDRESS and IDXR_MAIL_PASSWORD)
 	IDXR_LIVE_IMAP=1 $(GO) test ./internal/mail -run Live -v
+
+eval: ## Measure retrieval and answers on the judged corpus; writes dist/eval.json
+	$(GO) test -tags eval ./internal/eval -count=1 -timeout $(EVAL_TIMEOUT)
+
+eval-update: ## Record the measured metrics as the baseline (IDXR_EVAL_LIVE=1: the live baseline)
+	$(GO) test -tags eval ./internal/eval -count=1 -timeout $(EVAL_TIMEOUT) -update
 
 fuzz: ## Fuzz one target: make fuzz PKG=./internal/search FUZZ=FuzzBuildMatchIsAlwaysValid
 	$(GO) test $(PKG) -run '^$$' -fuzz $(FUZZ) -fuzztime $(FUZZTIME)

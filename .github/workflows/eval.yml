@@ -1,0 +1,54 @@
+# The deterministic evaluation: keyword retrieval and a scripted answer over
+# the judged corpus in testdata/eval, compared with the committed baseline.
+# It needs no model and no pdftotext: the corpus is Markdown and nothing is
+# contacted. The live mode (IDXR_EVAL_LIVE=1) is not run here.
+name: eval
+
+on:
+  push:
+  pull_request:
+
+# The job reads the repository and uploads one file. It needs no token that
+# can write, and no secret.
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Actions are pinned to a commit, so a moved tag cannot change what runs.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go at the module's version
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # A metric that dropped beyond its tolerance fails this step, and so the
+      # job. The result is written either way.
+      - name: Run the evaluation
+        run: make eval
+
+      # The result has to exist whether the run passed or failed; a run that
+      # wrote none fails here, before the upload.
+      - name: Check that the result was written
+        id: result
+        if: ${{ !cancelled() }}
+        run: test -s dist/eval.json
+
+      - name: Upload the result
+        if: ${{ !cancelled() && steps.result.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval
+          path: dist/eval.json
+          if-no-files-found: error

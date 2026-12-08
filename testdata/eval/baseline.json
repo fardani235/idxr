@@ -1,0 +1,38 @@
+{
+  "deterministic": {
+    "metrics": {
+      "citation_precision": 0.30635,
+      "mrr": 0.890556,
+      "recall_at_20": 1,
+      "recall_at_6": 0.95,
+      "refusal_correctness": 1
+    },
+    "tolerance": {
+      "citation_precision": 0.06,
+      "mrr": 0.06,
+      "recall_at_20": 0.06,
+      "recall_at_6": 0.06,
+      "refusal_correctness": 0
+    }
+  },
+  "live": {
+    "metrics": {
+      "citation_precision": 0.95,
+      "mrr": 0.975,
+      "recall_at_20": 1,
+      "recall_at_6": 1,
+      "refusal_correctness": 1
+    },
+    "tolerance": {
+      "citation_precision": 0.12,
+      "mrr": 0.12,
+      "recall_at_20": 0.12,
+      "recall_at_6": 0.12,
+      "refusal_correctness": 0.17
+    },
+    "models": {
+      "chat": "qwen2.5-coder:3b",
+      "embedding": "nomic-embed-text:latest"
+    }
+  }
+}
