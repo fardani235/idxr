@@ -257,7 +257,7 @@ interrupted, or whose backend failed, still carries what it set out to embed.
 ```
 
 ```json
-{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","warnings":[],"error":""}
+{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","filters":{"folder":[],"kind":[],"heading":[],"after":"","before":""},"warnings":[],"error":""}
 ```
 
 `error` is empty exactly when the status is 0. `outcome` is one of `answered`,
@@ -297,6 +297,13 @@ of three codes: `timeout`, `failed`, or `unreadable`. The answer is then
 written from the passages in the order the search gave them, the status is
 whatever the answer earns, and `warnings` holds one sentence about it. Both
 keys are in every `ask` document.
+
+`filters` holds the [filters](#narrowing-a-question) the question applied,
+as applied: `folder`, `kind`, and `heading` are lists, with `kind:md` written
+as `markdown`, and `after` and `before` are `YYYY-MM-DD` dates. A list is
+`[]` and a date `""` when the question set none, and every one is empty for a
+question without filters or one that was refused. `question` is the question
+as typed, filters included.
 
 A citation is the passage, also when the model was shown the whole section
 around it: `locator`, `first_line`, `last_line`, `page`, `heading`, and
@@ -767,6 +774,81 @@ found, with its own lines and text. The source view opens the file at the
 section and marks the passage in it, so what the model read and what you
 check are on one screen.
 
+## Narrowing a question
+
+A question searches the whole folder. To keep it inside a part of the
+folder, write filters in the question, in the chat or with `ask`:
+
+| Filter | Value | Keeps the passages |
+| --- | --- | --- |
+| `folder:` | a path prefix, such as `folder:projects/alpha` | whose file is that path or below it |
+| `kind:` | `markdown`, `md`, or `pdf` | of files of that kind |
+| `heading:` | a part of a heading, such as `heading:pricing` | whose heading path contains it |
+| `after:` | a date, `YYYY-MM-DD` | of files changed on or after that date |
+| `before:` | a date, `YYYY-MM-DD` | of files changed before that date |
+
+```text
+folder:projects/alpha kind:md what did we decide about pricing
+heading:"Release plan" after:2026-01-01 before:2026-02-01 who signed off
+```
+
+- **Where a filter is.** A field name, in any case, followed by a colon, at
+  the start of the question or after a space. Anywhere else it is text:
+  `https://host/kind:pdf` is a word, and so is a filter inside a quoted
+  phrase, such as `"folder:notes"`.
+- **Values.** A value ends at a space, or at one of `, . ; : ! ? ) ] } "`
+  where the word ends, as in `folder:notes, what was decided`. A value that
+  holds a space or one of those characters is quoted: `folder:"My Notes"`,
+  `folder:"notes/v1.2"`, `folder:".obsidian"`. Written bare, such a value is
+  refused rather than cut short. The quotes are not part of the
+  value, and there is no escape inside them. In a shell, quote the whole
+  question with single quotes so the double quotes reach idxr:
+  `./idxr ask 'folder:"My Notes" what is due'`.
+- **Repeating.** Two `folder`, `kind`, or `heading` values are alternatives:
+  `kind:md kind:pdf` keeps both kinds. Different fields all apply. Of two
+  `after` dates the later counts, and of two `before` dates the earlier. A
+  question takes at most 16 values of one field.
+- **Folders** are compared with the path as the index stores it, relative to
+  the indexed folder, with `/` between the parts, and with case:
+  `folder:notes` keeps `notes/a.md` and `notes/2026/b.md`, and not
+  `notes-old/c.md` or `Notes/d.md`. A trailing `/` is ignored.
+- **Headings** are compared without case for the letters A to Z only; other
+  scripts are compared as written.
+- **Dates** are the file's modification time, which the index already
+  records: when the file last changed in the folder, not a date written in
+  the document. A mail file therefore carries the time `idxr mail sync`
+  wrote it, not the date of the message. A date is a calendar date in your
+  local time zone, and it starts at the first moment of that day; where a
+  daylight-saving change skips midnight, at the first moment after the gap,
+  and where the zone skipped the whole date, at the start of the next one.
+  `after:2026-01-01 before:2026-02-01` is January. An `after` date later
+  than the `before` date is refused.
+- **What the model sees.** The filters are taken out of the question. The
+  search uses the words that are left; the model, the re-ranking call, and
+  the conversation history get the question without them. The chat keeps
+  the question as you typed it and shows the active filters in a line below
+  the conversation. `ask` writes a line such as
+  `idxr: Filters: folder:projects/alpha kind:markdown.` on standard error,
+  even with `--quiet`, and `ask --json` carries them in `filters`.
+- **Refused.** An unknown kind, a date that is not `YYYY-MM-DD` or not a
+  date, an empty value, a bare value with punctuation inside it, a quoted
+  value with no closing quote, and a question
+  of filters with no other word are refused with a message that names the
+  filter, before anything is searched or sent. `ask` exits with status 2.
+- **Follow-up questions** do not keep the filters of the question before:
+  repeat them in each question that needs them.
+
+Both searches apply the filter before they rank, so the best passages of
+the part you asked about are found, and not only the ones that would have
+been near the top of the whole folder. Keyword search adds the filter to its
+query. Meaning-based search cannot use the approximate index for a filtered
+question, so it reads and scores the embedding of every matching passage
+exactly, whatever the size of the folder, reading them from the index file
+a page at a time. A narrow filter is fast; a broad one, such as `kind:md`
+over a large folder of notes, reads nearly every embedding on each question
+and can be slower than an unfiltered question that the approximate index
+answers. The result is exact in both cases.
+
 ## The token budget
 
 A chat model reads a fixed number of tokens at once: its context window. The
@@ -1217,6 +1299,10 @@ chosen for you; there is no setting.
 | up to 50,000 | `memory` | Every embedding is loaded into memory once and scanned. Exact. About 39 MB at 50,000 passages of 768 dimensions. |
 | up to 100,000 | `exact` | Every embedding is read from the index file in pages of 1,024 and scanned. Exact: the same passages, scores, and order as the scan in memory. The memory is a few pages, whatever the folder holds. |
 | more | `ivf` | An approximate index. Only the passages most likely to be near the question are read. Falls back to `exact` whenever the approximate index is missing or out of date. |
+
+A question with [filters](#narrowing-a-question) is the exception: whatever
+the folder holds, the embeddings of the passages it matches are read from the
+index file and scored exactly, and none of the three is used.
 
 **The approximate index** is an inverted file. An indexing run that leaves
 more than 100,000 embedded passages groups them into lists around k-means

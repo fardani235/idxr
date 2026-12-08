@@ -234,12 +234,33 @@ func queryIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int
 // The read stops at the cap, so a section of thousands of passages costs no
 // more than a short one.
 func (s *Store) SectionText(ctx context.Context, id int64, maxRunes int) (text string, complete bool, err error) {
+	return s.sectionText(ctx, id, maxRunes, "", "", false)
+}
+
+// SectionTextOf is SectionText for the section of a passage that was found
+// at path under the section heading: a section that no longer belongs to
+// that file, or no longer has that heading, has no text. A section id can be
+// reused by an indexing run between a search and the read, and the text of
+// another file must not stand in for a passage, least of all under a filter
+// that the other file does not meet.
+func (s *Store) SectionTextOf(ctx context.Context, id int64, path, heading string, maxRunes int) (text string, complete bool, err error) {
+	return s.sectionText(ctx, id, maxRunes, path, heading, true)
+}
+
+func (s *Store) sectionText(ctx context.Context, id int64, maxRunes int, path, heading string, owned bool) (text string, complete bool, err error) {
 	if id <= 0 || maxRunes <= 0 {
 		return "", false, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT sec.char_start, sec.char_end, c.char_start, c.char_end, c.text
+	query := `SELECT sec.char_start, sec.char_end, c.char_start, c.char_end, c.text
 		FROM chunks c JOIN chunk_sections sec ON sec.id = c.section_id
-		WHERE c.section_id = ? ORDER BY c.ordinal, c.id`, id)
+		WHERE c.section_id = ?`
+	args := []any{id}
+	if owned {
+		query += ` AND sec.file_id = c.file_id AND sec.heading_path = ?
+			AND sec.file_id = (SELECT f.id FROM files f WHERE f.path = ?)`
+		args = append(args, heading, path)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY c.ordinal, c.id`, args...)
 	if err != nil {
 		return "", false, err
 	}

@@ -144,6 +144,9 @@ type App struct {
 	stream    chan streamEvent
 	current   *exchange
 	pending   []note // shown as a notice when the chat screen next opens
+	// filters is the filter the current or last question applied, copied
+	// from its search result. It is cleared when a question starts.
+	filters index.Filter
 	// egressConfirmed is set when the user has just confirmed the setup
 	// screen; the confirmation is then recorded next to the index.
 	egressConfirmed bool

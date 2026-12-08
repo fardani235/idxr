@@ -24,6 +24,7 @@ const (
 	bodyPassages                 // ranked passages, no model
 	bodyNothing                  // nothing reached the relevance floor
 	bodyNoRoom                   // passages were found and none fits the model's window
+	bodyRefused                  // the question's filters were refused; nothing was searched
 )
 
 type noteLevel int
@@ -90,6 +91,8 @@ func (ex *exchange) source() string {
 		return "no result"
 	case ex.body == bodyNoRoom:
 		return "no answer"
+	case ex.body == bodyRefused:
+		return "not asked"
 	default:
 		return "search results, no model"
 	}
@@ -168,6 +171,8 @@ func (ex *exchange) render(w int, selected, focused bool, th theme, md *markdown
 		out = append(out, ex.passages(inner, th)...)
 	case ex.body == bodyNoRoom:
 		out = append(out, "  No answer was written.")
+	case ex.body == bodyRefused:
+		out = append(out, "  The question was not asked.")
 	default:
 		out = append(out, "  Nothing relevant to that question was found in this folder.")
 	}

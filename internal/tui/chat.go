@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"idxr/internal/ask"
+	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
@@ -29,12 +31,28 @@ func (a *App) openChat() tea.Cmd {
 }
 
 // transcriptHeight is the number of lines left for the transcript: the rule,
-// the input, the hints, and the status line take four.
+// the input, the hints, and the status line take four, and the filter line
+// one more while a question carries filters.
 func (a *App) transcriptHeight() int {
-	if h := a.h - 4; h > 1 {
+	if h := a.h - 4 - a.filterRows(); h > 1 {
 		return h
 	}
 	return 1
+}
+
+// filterRows is the height of the filter line: one row while the question
+// carries filters, and none otherwise.
+func (a *App) filterRows() int {
+	if a.filters.Empty() {
+		return 0
+	}
+	return 1
+}
+
+// filterLine names the filters the question applied. The values were typed by
+// the user and are escaped before they are shown.
+func (a *App) filterLine() string {
+	return a.th.dim.Render(fit(" filters: "+safetext.Line(search.FilterText(a.filters)), a.w))
 }
 
 // frame is the transcript's drawing area and styling.
@@ -216,6 +234,9 @@ func (a *App) ask(question string) tea.Cmd {
 		}
 	}
 
+	// The filter line belongs to one question: it is cleared here and set
+	// again from the search result, so a refused question shows none.
+	a.filters = index.Filter{}
 	ex := &exchange{question: question, state: stRetrieving}
 	a.tr.items = append(a.tr.items, ex)
 	a.tr.follow = true
@@ -297,6 +318,7 @@ func (a *App) onRetrieved(ex *exchange, ev ask.Event) {
 	res := ev.Result
 	ex.touch()
 	a.mode = res.Mode
+	a.filters = res.Filters
 	if res.Notice != "" {
 		ex.notes = append(ex.notes, note{noteWarn, res.Notice})
 	}
@@ -334,6 +356,16 @@ func (a *App) conclude(ex *exchange, out ask.Outcome) {
 		ex.body = bodyNoRoom
 		ex.notes = append(ex.notes, note{noteWarn, noRoomNote(ex.cost)})
 	case ask.SearchFailed:
+		// A refused filter is the user's to fix, not a failed search or an
+		// empty one: nothing was searched, its message names the filter, and
+		// the value in it is escaped. It is not part of the conversation the
+		// model is given.
+		var ferr *search.FilterError
+		if errors.As(out.Err, &ferr) {
+			ex.body = bodyRefused
+			ex.notes = append(ex.notes, note{noteWarn, safetext.Line(ferr.Error())})
+			break
+		}
 		ex.body = bodyNothing
 		ex.notes = append(ex.notes, note{noteWarn, "The search failed: " + safetext.Line(cause(out.Err))})
 	case ask.NoPassages:
@@ -572,6 +604,9 @@ func (a *App) chatView() string {
 	if !a.tr.follow {
 		label := " ↓ more "
 		rule = strings.Repeat("─", a.w-width(label)-2) + label + "──"
+	}
+	if a.filterRows() > 0 {
+		lines = append(lines, a.filterLine())
 	}
 	out := append(lines,
 		a.th.dim.Render(rule),

@@ -66,6 +66,17 @@ type Result struct {
 	Mode Mode
 	// Notice explains a degraded search. It is set at most once per cause.
 	Notice string
+	// Filters is the filter the search applied. It is empty for a question
+	// without one.
+	Filters index.Filter
+}
+
+// Query is a question to search for, with the filters taken out of it: Text
+// is what is searched for, and Filter narrows the passages both rankings
+// draw from. Parse makes one from a question.
+type Query struct {
+	Text   string
+	Filter index.Filter
 }
 
 // Engine searches one index. It is safe for use by one question at a time.
@@ -127,20 +138,40 @@ func VectorState(store *index.Store, e index.Embedder) (usable bool, why string,
 	return true, "", nil
 }
 
-// Search retrieves the chunks for a question.
+// Search retrieves the chunks for a question. The filters in the question
+// are taken out and applied; an invalid filter is a *FilterError and nothing
+// is searched.
 func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
+	text, f, err := Parse(question)
+	if err != nil {
+		return Result{Mode: ModeKeyword}, err
+	}
+	return e.SearchQuery(ctx, Query{Text: text, Filter: f})
+}
+
+// SearchQuery retrieves the chunks for a query. A filter applies before
+// ranking: keyword search adds it to its query, and meaning-based search
+// scores only the matching passages, exactly, because the approximate index
+// cannot apply it. Fusion and the diversity order then see only what matched.
+// A filtered query with no word to search for is a *FilterError.
+func (e *Engine) SearchQuery(ctx context.Context, q Query) (Result, error) {
 	opts := e.Options
 	if opts.TopK <= 0 {
 		opts = DefaultOptions()
 	}
 	res := Result{Mode: ModeKeyword}
+	filtered := !q.Filter.Empty()
+	if filtered && len(words(q.Text)) == 0 {
+		return res, &FilterError{}
+	}
+	question := q.Text
 
 	// The expression is built for the tokenizer the index records, read at
 	// query time and in the same read as the search. The configuration is
 	// the input of the next indexing run; the index is the authority for the
 	// table that exists, so a question asked after the setting changed and
 	// before a run still uses the rules the table was built with.
-	keyword, err := e.Store.SearchKeywordFor(ctx, opts.Candidates, func(t tokenizer.Type) (string, bool) {
+	keyword, err := e.Store.SearchKeywordForFiltered(ctx, opts.Candidates, q.Filter, func(t tokenizer.Type) (string, bool) {
 		return BuildMatch(question, t)
 	})
 	if err != nil {
@@ -154,7 +185,7 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 			ran    bool
 			err    error
 		)
-		scored, notice, ran, err = e.vectorSearch(ctx, question, opts)
+		scored, notice, ran, err = e.vectorSearch(ctx, question, q.Filter, opts)
 		if err != nil {
 			return res, err
 		}
@@ -170,7 +201,7 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 	for i, s := range scored {
 		ids[i] = s.ID
 	}
-	vector, err := e.Store.HitsByID(ctx, ids)
+	vector, err := e.Store.HitsByIDFiltered(ctx, ids, q.Filter)
 	if err != nil {
 		return res, err
 	}
@@ -178,6 +209,7 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 	if err != nil {
 		return Result{Mode: res.Mode}, err
 	}
+	res.Filters = q.Filter
 	return res, nil
 }
 
@@ -206,7 +238,13 @@ func (e *Engine) once(notice string) string {
 // search off for the rest of the run, so the failure is reported once and
 // later questions do not wait on a dead backend. A vector index that cannot
 // be opened or read does the same: keyword search still answers.
-func (e *Engine) vectorSearch(ctx context.Context, question string, opts Options) (scored []vec.Scored, notice string, ran bool, err error) {
+//
+// A filtered question does not use the vector index: it scores the vectors
+// of the matching passages with an exact scan, whatever the corpus size.
+func (e *Engine) vectorSearch(ctx context.Context, question string, f index.Filter, opts Options) (scored []vec.Scored, notice string, ran bool, err error) {
+	if !f.Empty() {
+		return e.filteredVectorSearch(ctx, question, f, opts)
+	}
 	usable, why, err := VectorState(e.Store, e.Embedder)
 	if err != nil {
 		return nil, "", false, err
@@ -214,17 +252,7 @@ func (e *Engine) vectorSearch(ctx context.Context, question string, opts Options
 	if !usable {
 		return nil, why, false, nil
 	}
-	// disable turns meaning-based search off for the run and says why, once.
-	disable := func(what string, err error) ([]vec.Scored, string, bool, error) {
-		if ctx.Err() != nil {
-			return nil, "", false, ctx.Err()
-		}
-		e.mu.Lock()
-		e.disabled = true
-		e.mu.Unlock()
-		return nil, fmt.Sprintf("%s failed (%s). Using keyword search for the rest of this run.",
-			what, safetext.Truncate(safetext.Line(err.Error()), 160)), false, nil
-	}
+	disable := func(what string, err error) ([]vec.Scored, string, bool, error) { return e.disable(ctx, what, err) }
 	idx, err := e.openIndex()
 	if err != nil {
 		return disable("The vector index", err)
@@ -241,6 +269,50 @@ func (e *Engine) vectorSearch(ctx context.Context, question string, opts Options
 		return disable("The vector index", err)
 	}
 	return scored, why, true, nil
+}
+
+// filteredVectorSearch is vectorSearch for a filtered question: the query is
+// embedded and checked against the recorded size, and the matching vectors
+// are scanned exactly. A failure turns meaning-based search off for the run,
+// as it does on the unfiltered path.
+func (e *Engine) filteredVectorSearch(ctx context.Context, question string, f index.Filter, opts Options) (scored []vec.Scored, notice string, ran bool, err error) {
+	usable, why, err := VectorState(e.Store, e.Embedder)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if !usable {
+		return nil, why, false, nil
+	}
+	disable := func(what string, err error) ([]vec.Scored, string, bool, error) { return e.disable(ctx, what, err) }
+	st, err := e.Store.Embedding()
+	if err != nil {
+		return disable("The vector scan", err)
+	}
+	vectors, err := e.Embedder.Embed(ctx, []string{question})
+	if err == nil && (len(vectors) != 1 || vec.Validate(vectors[0], st.Dims) != nil) {
+		err = fmt.Errorf("the backend returned an unusable embedding")
+	}
+	if err != nil {
+		return disable("Embedding backend "+safetext.Line(e.Embedder.Address()), err)
+	}
+	scored, err = e.Store.ScoreFilteredVectors(ctx, f, vectors[0], opts.Candidates, opts.MinCosine)
+	if err != nil {
+		return disable("The vector scan", err)
+	}
+	return scored, why, true, nil
+}
+
+// disable turns meaning-based search off for the run and says why. An ended
+// ctx is not a failure of the backend and is returned as it is.
+func (e *Engine) disable(ctx context.Context, what string, err error) ([]vec.Scored, string, bool, error) {
+	if ctx.Err() != nil {
+		return nil, "", false, ctx.Err()
+	}
+	e.mu.Lock()
+	e.disabled = true
+	e.mu.Unlock()
+	return nil, fmt.Sprintf("%s failed (%s). Using keyword search for the rest of this run.",
+		what, safetext.Truncate(safetext.Line(err.Error()), 160)), false, nil
 }
 
 // openIndex returns the vector index, opening it on the first call.

@@ -1,0 +1,24 @@
+  2 files could not be fully indexed:
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+      not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+
+▌ folder:"" pricing
+
+  The question was not asked.
+  ! The filter folder:"" cannot be used: the value is empty
+
+▌ kind:md what did we decide about pricing
+
+  The notes cover this [1]. More detail is in [2].
+  · Prompt: about 552 of 8,192 tokens; answer reserve 2,048; sources 3 of 3.
+
+  Sources
+    [1] pricing.md  lines 5–10
+    [2] pricing.md  lines 1–4
+
+ filters: kind:markdown
+────────────────────────────────────────────────────────────────────────────────
+> Ask about your notes
+ tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ ~/notes · 4 files · 12 passages · keyword             qwen2.5-coder:3b (local)

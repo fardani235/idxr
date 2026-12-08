@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -862,10 +863,17 @@ func TestAskJSON(t *testing.T) {
 	r := d.run("ask", "--json", "pricing floor")
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
-	wantKeys := []string{"answer", "answer_tokens", "citations", "command", "context_tokens", "error", "mode", "model", "outcome",
+	wantKeys := []string{"answer", "answer_tokens", "citations", "command", "context_tokens", "error", "filters", "mode", "model", "outcome",
 		"prompt_tokens", "question", "rerank_notice", "reranked", "sources_dropped", "sources_used", "version", "warnings"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
+	}
+	// query-filters 5.1: with no filter, every list is [] and every date "".
+	if got := fmt.Sprint(doc["filters"]); got != "map[after: before: folder:[] heading:[] kind:[]]" {
+		t.Errorf("filters = %s", got)
+	}
+	if !strings.Contains(r.stdout, `"filters":{"folder":[],"kind":[],"heading":[],"after":"","before":""}`) {
+		t.Errorf("the filters object is not written with empty lists: %s", r.stdout)
 	}
 	for k, want := range map[string]any{
 		"version": 1.0, "command": "ask", "question": "pricing floor", "outcome": "answered", "mode": "keyword",

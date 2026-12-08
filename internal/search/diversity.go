@@ -171,7 +171,9 @@ func (e *Engine) Section(ctx context.Context, h Hit) (text, locator, heading str
 	if !h.HasSection() {
 		return "", "", "", false, nil
 	}
-	text, complete, err = e.Store.SectionText(ctx, h.SectionID, SectionRunes)
+	// The section must still be the one the passage was found in: same
+	// file, same heading. Otherwise the passage itself is used.
+	text, complete, err = e.Store.SectionTextOf(ctx, h.SectionID, h.Path, h.SectionHeading, SectionRunes)
 	if err != nil || !complete {
 		return "", "", "", false, err
 	}

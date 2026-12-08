@@ -735,7 +735,7 @@ func scanHit(rows *sql.Rows) (Hit, error) {
 // BM25. The expression must come from search.BuildMatch, which quotes every
 // term; it is bound as a parameter either way.
 func (s *Store) SearchKeyword(ctx context.Context, match string, limit int) ([]Hit, error) {
-	return searchKeyword(ctx, s.db, match, limit)
+	return searchKeyword(ctx, s.db, match, limit, Filter{})
 }
 
 // SearchKeywordFor searches with an expression built for the tokenizer the
@@ -747,34 +747,28 @@ func (s *Store) SearchKeyword(ctx context.Context, match string, limit int) ([]H
 // that commits meanwhile is seen whole or not at all. A recorded value that
 // is not a tokenizer returns a *TokenizerError and nothing is searched.
 func (s *Store) SearchKeywordFor(ctx context.Context, limit int, build func(tokenizer.Type) (match string, ok bool)) ([]Hit, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	// Nothing is written; the rollback only ends the read.
-	defer tx.Rollback()
-	t, err := keywordTokenizer(tx, s.path)
-	if err != nil {
-		return nil, err
-	}
-	match, ok := build(t)
-	if !ok {
-		return nil, nil
-	}
-	return searchKeyword(ctx, tx, match, limit)
+	return s.SearchKeywordForFiltered(ctx, limit, Filter{}, build)
 }
 
+// searchKeyword runs the expression match over the passages f matches. The
+// full-text match and the filter are combined with AND, and every value is a
+// bound parameter.
 func searchKeyword(ctx context.Context, q interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}, match string, limit int) ([]Hit, error) {
+}, match string, limit int, f Filter) ([]Hit, error) {
+	pred, fargs := f.and()
+	args := make([]any, 0, len(fargs)+2)
+	args = append(args, match)
+	args = append(args, fargs...)
+	args = append(args, limit)
 	rows, err := q.QueryContext(ctx, `
 		SELECT `+hitColumns+`
 		FROM chunks_fts
 		JOIN chunks c ON c.id = chunks_fts.rowid
 		`+hitJoins+`
-		WHERE chunks_fts MATCH ?
+		WHERE chunks_fts MATCH ?`+pred+`
 		ORDER BY bm25(chunks_fts, 1.0, 0.3), c.id
-		LIMIT ?`, match, limit)
+		LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -792,17 +786,23 @@ func searchKeyword(ctx context.Context, q interface {
 
 // HitsByID loads chunks by id, in the order given. Unknown ids are skipped.
 func (s *Store) HitsByID(ctx context.Context, ids []int64) ([]Hit, error) {
+	return s.hitsByID(ctx, ids, Filter{})
+}
+
+func (s *Store) hitsByID(ctx context.Context, ids []int64, f Filter) ([]Hit, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+	pred, fargs := f.and()
+	args := make([]any, 0, len(ids)+len(fargs))
+	for _, id := range ids {
+		args = append(args, id)
 	}
+	args = append(args, fargs...)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+hitColumns+`
 		FROM chunks c `+hitJoins+`
-		WHERE c.id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+		WHERE c.id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`+pred, args...)
 	if err != nil {
 		return nil, err
 	}

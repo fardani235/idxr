@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/search"
 )
@@ -86,13 +87,16 @@ func SetRerankLimitForTest(d time.Duration) (restore func()) {
 	return func() { rerankLimit = old }
 }
 
-// Searcher retrieves the passages for a query. *search.Engine is one.
+// Searcher retrieves the passages for a query: its text, narrowed by its
+// filter. *search.Engine is one.
 type Searcher interface {
-	Search(ctx context.Context, question string) (search.Result, error)
+	SearchQuery(ctx context.Context, q search.Query) (search.Result, error)
 }
 
 // Request is one question and the conversation it belongs to.
 type Request struct {
+	// Question is the question as typed. Its filters are taken out and
+	// applied; no model sees them.
 	Question string
 	// Previous is the question asked just before this one, whatever it ended
 	// as. It is joined to the retrieval query so a follow-up that leaves out
@@ -194,6 +198,11 @@ type Outcome struct {
 	// question ended before the call.
 	Reranked     bool
 	RerankNotice string
+	// Filters is the filter the question applied. It is set for every
+	// outcome after the question parsed, and empty for a question without
+	// one. A question whose filter does not parse ends as SearchFailed with
+	// a *search.FilterError, before any search or model call.
+	Filters index.Filter
 }
 
 // Service answers questions with one searcher and one chat model.
@@ -234,24 +243,42 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	if s.searcher == nil {
 		return Outcome{Kind: SearchFailed, Err: errNoSearcher}
 	}
-	res, err := s.searcher.Search(ctx, llm.RetrievalQuery(req.Question, req.Previous))
+	// The filters come out of the question before anything else happens: an
+	// invalid one stops here, and no search, model, or prompt sees one. The
+	// earlier question and the history are cleaned the same way, best
+	// effort: one that does not parse is used as typed, and only the current
+	// question's filter applies.
+	question, filter, err := search.Parse(req.Question)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return Interrupted("", 0)
-		}
 		return Outcome{Kind: SearchFailed, Err: err}
 	}
-	if err := ctx.Err(); err != nil {
-		return ended(err, SearchFailed, 0)
+	previous := search.CleanQuestion(req.Previous)
+	history := cleanHistory(req.History)
+	// filtered adds the filter to an outcome, whatever it ends as.
+	filtered := func(out Outcome) Outcome {
+		out.Filters = filter
+		return out
 	}
+
+	res, err := s.searcher.SearchQuery(ctx, search.Query{Text: llm.RetrievalQuery(question, previous), Filter: filter})
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return filtered(Interrupted("", 0))
+		}
+		return filtered(Outcome{Kind: SearchFailed, Err: err})
+	}
+	if err := ctx.Err(); err != nil {
+		return filtered(ended(err, SearchFailed, 0))
+	}
+	res.Filters = filter
 	switch {
 	case len(res.Hits) == 0:
 		emit(Event{Kind: Retrieved, Result: res})
-		return Outcome{Kind: NoPassages}
+		return filtered(Outcome{Kind: NoPassages})
 	case s.chat == nil:
 		// No prompt is built, so nothing is dropped: every passage is shown.
 		emit(Event{Kind: Retrieved, Result: res})
-		return Outcome{Kind: NoModel}
+		return filtered(Outcome{Kind: NoModel})
 	}
 
 	// The prompt is fitted to the model's window. The passages that fit are
@@ -260,7 +287,7 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	// to the local service, so the context is checked again after it.
 	budget := llm.BudgetFor(ctx, s.chat)
 	if err := ctx.Err(); err != nil {
-		return ended(err, ModelFailed, 0)
+		return filtered(ended(err, ModelFailed, 0))
 	}
 
 	// The optional order from the model, over what the search returned. It
@@ -268,22 +295,22 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	var reranked bool
 	var notice string
 	if s.opts.Rerank {
-		res.Hits, reranked, notice = s.rerank(ctx, req.Question, res.Hits, budget)
+		res.Hits, reranked, notice = s.rerank(ctx, question, res.Hits, budget)
 		if err := ctx.Err(); err != nil {
-			return ended(err, ModelFailed, 0)
+			return filtered(ended(err, ModelFailed, 0))
 		}
 	}
 	// Every outcome from here on says what the re-ranking call did.
 	done := func(out Outcome) Outcome {
 		out.Reranked, out.RerankNotice = reranked, notice
-		return out
+		return filtered(out)
 	}
 
 	offered, err := s.sources(ctx, res.Hits)
 	if err != nil {
 		return done(ended(err, ModelFailed, 0))
 	}
-	prompt := llm.BuildPrompt(req.History, offered, req.Question, budget)
+	prompt := llm.BuildPrompt(history, offered, question, budget)
 	n := len(prompt.Sources)
 	dropped := res.Hits[n:]
 	res.Hits = res.Hits[:n:n]
@@ -322,6 +349,20 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	out := conclude(text.String(), n, err)
 	out.Cost = prompt.Cost
 	return done(out)
+}
+
+// cleanHistory is history with the filters taken out of each question, so a
+// filter typed in an earlier turn never reaches the model. A question that
+// does not parse is kept as typed. The caller's slice is not changed.
+func cleanHistory(history []llm.Exchange) []llm.Exchange {
+	if len(history) == 0 {
+		return history
+	}
+	out := make([]llm.Exchange, len(history))
+	for i, ex := range history {
+		out[i] = llm.Exchange{Question: search.CleanQuestion(ex.Question), Answer: ex.Answer}
+	}
+	return out
 }
 
 // rerank asks the chat model, once, to order hits against the question, and

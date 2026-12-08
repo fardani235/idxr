@@ -258,3 +258,70 @@ column, so there is no migration and no rebuild.
   the ASCII case note.
 - Verification: `gofmt`, `go vet`, build, `go test ./...`, end-to-end, race,
   and the OpenSpec validation.
+
+## Decisions made during implementation
+
+These were open in the design or came up while building and testing. Each
+was decided without asking and is recorded here.
+
+- **Punctuation inside a bare value is refused.** The design ends a bare
+  value at `,.;:!?)]}`; the review found that `folder:projects/v1.2` then
+  silently filtered on `projects/v1` and searched for `.2`. Punctuation still
+  ends a value where the word ends (`folder:notes, what` or a final `.`), and
+  a quote still begins a phrase; anywhere else the value is a `FilterError`
+  asking for quotes.
+- **A date the zone skipped starts the next date.** Samoa had no
+  2011-12-30; `after:2011-12-30` starts at the first instant of 2011-12-31,
+  the first instant whose local date is not earlier.
+- **Section expansion checks ownership.** `Engine.Section` reads the section
+  through `Store.SectionTextOf`, which returns nothing unless the section
+  still belongs to the passage's file and heading, so a section id reused by
+  an index run between the search and the read cannot put another file's
+  text, possibly outside the filter, into the prompt.
+- **Every trailing slash of a folder is dropped.** The task says one; a
+  stored path never ends in `/`, so `folder:projects//` could match nothing
+  and would not read back the same from the `filters` line. All are trimmed.
+- **A filter takes the whitespace after it.** `the folder:notes floor`
+  leaves `the floor`, and the text is trimmed; every other character stays as
+  written.
+- **Equal bounds are not an inverted range.** The spec refuses an `after`
+  that is *later* than the `before`; `after:X before:X` is accepted and
+  matches nothing.
+- **At most 16 values of one field.** Repeated values are de-duplicated; a
+  17th distinct one is a `FilterError`. This bounds the number of bound
+  parameters a question can produce. Field names and `kind` values are
+  case-insensitive.
+- **Midnight is found, not trusted to `time.Date`.** Go returns 23:00 of the
+  previous day for a midnight that a daylight-saving change skips (checked
+  for `America/Sao_Paulo` on 2018-11-04), so the bound is found by a search
+  over the seconds within three hours of it for the first one of the date.
+  A repeated midnight gives the first instant of the date as well.
+- **A date outside the nanosecond range is clamped.** `UnixNano` is
+  undefined outside 1678–2262 and a filter takes any `YYYY` year; the bound is
+  clamped to the int64 range, which compares the same against every stored
+  modification time.
+- **Vector hits are loaded with the filter.** `HitsByIDFiltered` applies the
+  predicate when the filtered scan's ids are turned into passages, so an id
+  that an index run reused between the scan and the load is not returned
+  under a filter it does not meet.
+- **The filtered scan reads the recorded dimensions and never opens the
+  vector index.** It pages by chunk id with one reader, as the design says;
+  the query is validated against the recorded size, and a failure turns
+  meaning-based search off for the run, as on the unfiltered path.
+- **A filtered query with no word is refused by the engine too.**
+  `SearchQuery` returns the filters-only `FilterError`, so a caller that
+  builds a `Query` directly cannot run an unranked filtered search.
+- **`ask` sets the filter on the result itself.** `Answer` copies the parsed
+  filter into the event's `Result.Filters` and into a new `Outcome.Filters`,
+  so any `Searcher` reports it.
+- **The `Filters:` line is written when the search applied the filter.** It
+  comes with the `Retrieved` event, which every outcome after a search has
+  (`answered`, `no_passages`, `no_model`, `no_room`, and the model failures).
+  A search failure or an interruption before retrieval writes none.
+- **The TUI filter row exists only while a filter is active.** The
+  transcript gives up its row only then, so the recorded screens without
+  filters are unchanged; `filters_80.golden` records the row.
+- **A refused question is not a search result in the TUI.** It shows "The
+  question was not asked." and the `FilterError` message without "The search
+  failed:", and it is left out of the history given to the model, where an
+  empty search would otherwise be sent as "The notes do not cover that."

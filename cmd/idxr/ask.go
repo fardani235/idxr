@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"idxr/internal/ask"
+	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
@@ -35,6 +36,16 @@ At most 2 passages of one section and 3 of one file are sources of an answer.
 With search.rerank on (IDXR_RERANK=on for one run, or idxr config set
 --rerank on) the chat model orders the passages before it answers; when that
 call fails, the order of the search is used and a warning says so.
+
+A question can be narrowed with filters, written anywhere in it:
+folder:projects/alpha (a path prefix), kind:md or kind:pdf, heading:pricing
+(part of the heading path), and after:2026-01-01 or before:2026-02-01 (the
+file's modification date). Quote a value that holds a space, and quote the
+whole question for the shell:
+  idxr ask 'folder:"My Notes" kind:md what did we decide about pricing'
+The filters are applied to both searches and removed from the question the
+model sees; a line on standard error names them. An invalid filter, or
+filters with no question, is a usage error.
 
 Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found or no
 room for one in the model's context window, 130 or 143 interrupted.
@@ -89,10 +100,34 @@ type askDocument struct {
 	// Both are present whether re-ranking is on or off.
 	Reranked     bool   `json:"reranked"`
 	RerankNotice string `json:"rerank_notice"`
+	// Filters are the filters the question applied, as applied: kind:md is
+	// "markdown". The lists are [] and the dates "" when not set.
+	Filters filtersDocument `json:"filters"`
 
 	Warnings []string `json:"warnings"`
 	Error    string   `json:"error"`
 }
+
+// filtersDocument is the filters of a question in the ask document. The
+// dates are YYYY-MM-DD, local calendar dates.
+type filtersDocument struct {
+	Folder  []string `json:"folder"`
+	Kind    []string `json:"kind"`
+	Heading []string `json:"heading"`
+	After   string   `json:"after"`
+	Before  string   `json:"before"`
+}
+
+// newFiltersDocument describes f. Every list is non-nil, so an empty one is
+// written as [] and not as null.
+func newFiltersDocument(f index.Filter) filtersDocument {
+	list := func(v []string) []string { return append([]string{}, v...) }
+	return filtersDocument{Folder: list(f.Folders), Kind: list(f.Kinds), Heading: list(f.Headings),
+		After: search.FilterDate(f.After), Before: search.FilterDate(f.Before)}
+}
+
+// filtersLine names the filters a question applied, for standard error.
+func filtersLine(f index.Filter) string { return "Filters: " + search.FilterText(f) + "." }
 
 type citationDocument struct {
 	Number    int    `json:"number"`
@@ -205,7 +240,7 @@ func runAsk(e *cmdEnv, args []string) int {
 	c := newFlags("ask")
 	noIndex := c.flags.Bool("no-index", false, "use the index as it is; fail when the folder was never indexed")
 	doc := askDocument{Version: documentVersion, Command: "ask", Outcome: outcomeError,
-		Citations: []citationDocument{}, Warnings: []string{}}
+		Citations: []citationDocument{}, Warnings: []string{}, Filters: newFiltersDocument(index.Filter{})}
 	// warn reports something a person should know that is not a failure.
 	warn := func(text string) {
 		e.say(text)
@@ -259,6 +294,14 @@ func runAsk(e *cmdEnv, args []string) int {
 		return end(exitUsage, c.usage(err.Error()))
 	}
 	doc.Question = question
+	// The filters are read before the index is opened: an invalid one, or
+	// filters with no question, stops here, before an indexing run that can
+	// embed and before any search or model call.
+	_, filter, err := search.Parse(question)
+	if err != nil {
+		return end(exitUsage, c.usage(err.Error()))
+	}
+	doc.Filters = newFiltersDocument(filter)
 
 	sess, err := e.open(c.folder, *noIndex)
 	if err != nil {
@@ -320,6 +363,12 @@ func runAsk(e *cmdEnv, args []string) int {
 		}
 		hits = ev.Result.Hits
 		doc.Mode = string(ev.Result.Mode)
+		// The filters are part of the request, so the line is written
+		// whatever the question ends as, and --quiet does not hide it.
+		if f := ev.Result.Filters; !f.Empty() {
+			doc.Filters = newFiltersDocument(f)
+			e.say(filtersLine(f))
+		}
 		if ev.Result.Notice != "" {
 			warn(ev.Result.Notice)
 		}

@@ -20,12 +20,15 @@ type fakeSearcher struct {
 	res     search.Result
 	err     error
 	queries []string
+	// filters are the filters of the queries, in the same order.
+	filters []index.Filter
 	// during runs inside Search, before it returns.
 	during func()
 }
 
-func (f *fakeSearcher) Search(_ context.Context, q string) (search.Result, error) {
-	f.queries = append(f.queries, q)
+func (f *fakeSearcher) SearchQuery(_ context.Context, q search.Query) (search.Result, error) {
+	f.queries = append(f.queries, q.Text)
+	f.filters = append(f.filters, q.Filter)
 	if f.during != nil {
 		f.during()
 	}
