@@ -107,6 +107,11 @@ A saved answer is:
 - The sources are the cited passages the answer was shown. When the model
   cites none, the interface already shows every retrieved passage and warns
   about it; the export lists those same passages.
+- A finished answer is read back before it is returned. If its Markdown would
+  break the source list, it is written as a quote; if that fails, as an
+  indented code block; if even that fails, it is left out with a note. A line
+  that is only a list marker is escaped inside the quote, because an empty
+  item followed by a blank line ends the list item in a viewer.
 - The file is UTF-8 and ends with one newline. The question keeps the text the
   user typed, including any filter.
 
@@ -119,9 +124,16 @@ check; it then writes a temporary file in the directory with mode 0600, closes,
 and renames it over the reserved name. With `force`, one `os.Rename` replaces
 the old file. There is no remove-first path.
 
+`WriteOutside` adds the indexed folder, and `WriteNew` names a new file by the
+clock for the terminal. `WriteOutside` holds the folder rule against the
+directory it opens, not against the path text, so a link or a directory
+swapped on the way cannot lead inside; `Write` is the same writer with no
+folder. A destination that is a directory, a device, a pipe, or a path ending
+in a separator is refused.
+
 The terminal and the command use this one writer, so "refuse an existing file"
-and the mode are the same in both. `Write` cannot know the indexed root, so the
-folder rule is the caller's check, and the caller must make it symlink-safe.
+and the mode are the same in both. `Write` alone has no folder; the caller
+passes it through `WriteOutside`.
 
 ### The source view opens the editor
 
@@ -139,8 +151,10 @@ From the source view, `e` acts on the selected hit:
 
 The command runs through `tea.ExecProcess`, which suspends the interface and
 resumes it when the editor exits. A failure is a flash message; the source view
-stays open. The source view draws the flash in its own footer, because it has
-no status line; the chat screen draws it in the hint row.
+stays open. The editor key does nothing while an answer is still arriving, and
+a successful editor run reads the cited file again before the view returns, so
+an edit is visible at once. The source view draws the flash in its own footer,
+because it has no status line; the chat screen draws it in the hint row.
 
 The app gets an unexported `execEditor` field, defaulting to `tea.ExecProcess`,
 so a test can record the command without launching an editor.
@@ -250,12 +264,12 @@ they arrive, after the key that cleared it.
   `index.ResolveExisting`, so a symlink cannot lead inside. A path inside the
   indexed folder is refused with exit 2 and a message naming the folder; an
   existing file without `--force` is refused with exit 1 and says the file
-  exists. This check is not repeated by `export.Write`, which only enforces the
-  existing-file rule.
+  exists. The command makes this check early; `WriteOutside` holds the same
+  folder rule against the opened directory, so the two cannot disagree.
 - When the outcome is answered, build the same `export.Answer` from the
   question, the answer, and the cited hits, and call
-  `export.Write(path, data, force)`. The file is written before the answer is
-  printed; a failed write does not suppress the answer.
+  `export.WriteOutside(path, data, force, sess.RootPath)`. The file is written
+  before the answer is printed; a failed write does not suppress the answer.
 - Standard output is unchanged: the answer in text mode, the JSON document
   with `--json`. The file is an addition.
 - A write failure is reported, the answer is still printed, the JSON document
@@ -330,3 +344,135 @@ they arrive, after the key that cleared it.
   `cmd/idxr/ask_test.go` or `headless_test.go`.
 - Verification: `gofmt`, `go vet`, build, `go test ./...`, end-to-end, race,
   and the OpenSpec validation.
+
+## Decisions made during implementation
+
+These were open when the work started, or turned up in it. Each was decided
+without asking and is recorded here.
+
+- **The state directory can be overridden.** `tui.Env`, `session.Options`,
+  `doctor.Options`, and the command environment carry a `StateDir`; empty
+  means `config.StateDir()`. The cache directory already works this way, and
+  it keeps every test out of a real directory. One test of each kind still
+  goes through `XDG_STATE_HOME` and `HOME`.
+- **A machine with no state directory is not refused.** With no home
+  directory `config.StateDir()` is an error. The folder check then has no
+  directory to compare and passes, and `y` and `w` say that there is no state
+  directory instead of writing somewhere relative.
+- **The files go to `citations/` and `exports/` under `StateDir()`**, which
+  already ends in `idxr`: `~/.local/state/idxr/exports/answer-….md`.
+- **The folder rule goes by where a path really is.** `index.Contains` resolves
+  symbolic links in the existing part of the path and also compares every
+  existing directory above it with the folder as a file, so another name for
+  the folder (letter case, a second mount) is still the folder. The terminal
+  asks it each time it writes, because a link can appear under the state
+  directory after the folder was opened; `ask --out` asks it before the run
+  and again just before the write.
+- **`--out` never writes through a link at the destination.** The design
+  resolved the whole path. With `--force` that would replace the target of a
+  link planted at the destination in a shared directory. Only the directory
+  is resolved; the last name is not. A link there is an existing file without
+  `--force` and is replaced, as a link, with it. A link that points into the
+  folder is still refused as inside the folder, and a link to a directory is
+  a directory.
+- **`--out` naming a directory is a usage error (status 2)**, with or without
+  `--force`.
+- **An answer cut off at the size limit is not written by `--out`.** It is
+  printed with its warning and status 0 as before, and a second warning says
+  the file was not written. The terminal refuses to export a partial answer,
+  and the two now agree; the spec's "after it is complete" is read the same
+  way.
+- **`--no-index` with no index fails on the missing index first.** The
+  destination checks run after the session opens, as designed, so they cannot
+  come before that failure.
+- **`ask --out` says `wrote <path>` on standard error**, unless `--quiet`.
+- **`export.Write` syncs the temporary file before the rename**, removes its
+  own empty reservation when the write fails, and refuses a directory.
+  `export.ErrExists` matches `fs.ErrExist`. `export.WriteNew` holds the
+  clock-named, never-overwriting file name for both the clipboard fallback
+  and `w`, so the clipboard package writes through the same writer.
+- **A heading in the reference line is plain text**, as in the examples, and
+  is put in a code span only when it holds a backtick. A code span whose
+  value starts or ends with a backtick is padded with a space, as Markdown
+  requires.
+- **A quoted passage loses blank lines at its ends and trailing spaces on its
+  lines.** Its inner line breaks, tabs, and fences are kept.
+- **A saved answer with no source has no `Sources cited` section.**
+- **The source is read again after the editor exits.** A file the editor
+  changed is then shown as changed, with the stale notice, instead of as the
+  indexed text.
+- **An editor that is not installed is reported before the interface is
+  suspended**, as `the editor could not be started: <name>`.
+- **The editor is given a path that was looked up through the folder root.**
+  The path comes from the index. A path that is not local, leaves the folder
+  through a link, or is not a regular file is reported as gone. The editor
+  gets the absolute path, which cannot be read as an option.
+- **A copy that is cancelled reports an error** and does not fall back to the
+  file.
+- **The flash texts**: `copied`, `clipboard unavailable; wrote <path>`,
+  `exported <path>`, `there is no answer to export`, and one line for each
+  editor refusal. A path under the home directory is shown with `~`.
+- **The stale source footers read `j/k scroll`**, not `↑/↓ scroll`, so that
+  `e edit · y copy` fits at 80 columns.
+- **The folder refusal names `XDG_STATE_HOME`** beside the other two
+  variables.
+- **Test files.** The terminal cases are in `internal/tui/actions_test.go` and
+  the command cases in `cmd/idxr/out_test.go`. A fifth terminal run,
+  `TestEndToEndEditorCopyExport`, drives the three keys in a real terminal
+  with a fake editor that reads from it; its screens are asserted and not
+  recorded, because the file names carry the time.
+
+### After the security review
+
+An independent review of the finished change confirmed two faults and
+several smaller ones. All were fixed, and each has a test.
+
+- **The write holds the folder rule against an open directory.** The review
+  showed that a parent directory swapped for a link into the folder, between
+  the check and the write, put the `--out` file inside the folder.
+  `export.WriteOutside(path, data, force, folder)` now opens the deepest
+  existing directory of the path once, checks that handle by walking its
+  `..` entries up to the root of the file system and comparing each with the
+  folder, creates each missing directory inside a directory that is already
+  open and checked, and creates, writes, and renames the file through the
+  open directory (`os.Root`). `export.Write` is the same writer with no
+  folder. `ask --out`, `w`, and the clipboard fallback
+  (`clipboard.CopyOutside`) pass the folder. On a system that is not Unix
+  the handle cannot be asked for its parents, and the check goes by the
+  resolved name. A test swaps the parent in a loop and requires both
+  outcomes to occur and the folder to stay empty.
+- **A destination that is not a file is refused**: a pipe, a device, or a
+  socket, with or without `--force`, as a usage error. So is an `--out` that
+  ends with a path separator.
+- **An export is checked as a viewer reads it.** The review showed that an
+  answer ending in an open fence or an HTML comment hid the source list, and
+  that a note's heading could put a link or an image in the reference line.
+  The answer and every passage now pass through `neutral`, which writes tags,
+  comments, and images outside code as character references, and, when the
+  text defines a link reference, the bracket that starts a line as well.
+  What is code is decided by the Markdown parser the terminal already uses
+  (goldmark, no new dependency), and the text is parsed again until nothing
+  changes, because making one character literal can change what is code
+  after it. An answer that ends inside its own code block gets a closing
+  fence. The finished file is read back: it must end with the rule, the
+  heading, and one list item per source that starts with its label as text
+  and holds only the reference and the quote, and it must hold no tag, no
+  image, and no reference definition. A file that does not is written again
+  with the answer as a quote and the labels escaped (`\[1\]`).
+- **Single-line values are text.** The question, the locator, and a heading
+  without a backtick are written with Markdown's special characters
+  escaped; `Pricing / Floor` is unchanged. An empty path is written as
+  `(no file)`.
+- **Parsing is bounded.** A text nested more than 64 levels deep, longer
+  than 2 MiB, or holding enough link openings or definitions to make the
+  parser's work quadratic is not parsed: everything active in it is made
+  literal, code included, and the answer is written as a quote. The largest
+  answer the pipeline keeps, made of the worst text found, is exported in
+  under two seconds, and the terminal builds the file in its command, not
+  in `Update`.
+- **`e` waits for a running answer.** The editor takes the terminal and the
+  event loop; while an answer is being written the key says so and opens
+  nothing.
+- **Not changed:** a file written into a directory that another user owns can
+  be removed or replaced by that user. The README says to name a directory
+  of your own.

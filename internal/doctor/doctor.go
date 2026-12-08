@@ -2,9 +2,10 @@
 // check per part, each with a status, a detail, and a hint when there is
 // something to do.
 //
-// It reads and never writes. It does not use internal/session, which creates
-// the index and records confirmations; it reads the configuration and the
-// folder directly and opens the index only when the file exists, read-only.
+// It reads and never writes. It uses internal/session only for the shared
+// state-directory rule, and creates nothing there; it reads the configuration
+// and the folder directly and opens the index only when the file exists,
+// read-only.
 // Nothing from the folder is sent anywhere: the only requests are a model
 // list from the local service and, when the configuration was confirmed in
 // the setup screen, a model list from the remote endpoint.
@@ -132,6 +133,9 @@ type Options struct {
 	// CacheBase is the directory indexes are kept in; empty means the user
 	// cache directory.
 	CacheBase string
+	// StateDir is the directory the terminal writes copied citations and
+	// exported answers under; empty means the user state directory.
+	StateDir string
 	// Folder is examined instead of the configured folder.
 	Folder string
 	// Getenv reads the environment; nil means no environment.
@@ -371,13 +375,14 @@ func (d *run) folder() Check {
 		return fail(CheckFolder, reason(err), hint)
 	}
 	// The tool never writes inside the indexed folder, so a folder that
-	// holds its cache or its configuration is refused by every command.
+	// holds its cache, its configuration, or its state directory is refused
+	// by every command.
 	configDir := ""
 	if d.opts.ConfigPath != "" {
 		configDir = filepath.Dir(d.opts.ConfigPath)
 	}
 	cacheBase, _ := index.CacheBase(d.opts.CacheBase)
-	if err := index.CheckOutside(root, cacheBase, configDir); err != nil {
+	if err := index.CheckOutside(root, cacheBase, configDir, session.StateDir(d.opts.StateDir)); err != nil {
 		return fail(CheckFolder, reason(err), "")
 	}
 	dir, err := os.OpenRoot(root)

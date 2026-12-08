@@ -130,6 +130,16 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 			}
 		case "enter", "tab":
 			return a.openSource()
+		case "y":
+			// With no citation selected there is nothing to copy, and
+			// nothing is said.
+			if ex != nil && len(ex.cited) > 0 && ex.selCit < len(ex.cited) {
+				if n := ex.cited[ex.selCit]; n >= 1 && n <= len(ex.hits) {
+					return a.copyCitation(n, ex.hits[n-1])
+				}
+			}
+		case "w":
+			return a.exportAnswer()
 		}
 		return nil
 	}
@@ -380,6 +390,7 @@ func (a *App) conclude(ex *exchange, out ask.Outcome) {
 	case ask.Answered:
 		c := out.Citations
 		ex.body, ex.text, ex.cited = bodyProse, c.Text, c.Cited
+		ex.partial = out.Stopped || out.TooLong || out.Err != nil
 		switch {
 		case out.Stopped:
 			ex.notes = append(ex.notes, note{noteWarn, "Stopped. The text above is partial."})
@@ -536,6 +547,10 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 			a.src.current = !a.src.current
 			a.src.toMark(a.w, a.h)
 		}
+	case "e":
+		return a.editSource()
+	case "y":
+		return a.copyCitation(a.src.number, a.src.hit)
 	case "r":
 		if a.src.data.stale && !a.asking {
 			a.stopSourceLoad()
@@ -590,11 +605,20 @@ func (a *App) hints() string {
 	case a.asking:
 		return " esc stop"
 	case a.focus == focusTranscript:
-		return " j/k source · [/] answer · enter open · esc back to input"
+		return " j/k source · [/] answer · y copy · w export · enter open · esc back"
 	case a.tr.selectedExchange() != nil:
 		return " tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
 	}
 	return " enter ask · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
+}
+
+// hintRow is the row under the input: the keys, or the flash while there is
+// one.
+func (a *App) hintRow() string {
+	if a.flash != "" {
+		return a.th.accent.Render(flashLine(a.flash, a.w))
+	}
+	return a.th.dim.Render(fit(a.hints(), a.w))
 }
 
 func (a *App) chatView() string {
@@ -611,7 +635,7 @@ func (a *App) chatView() string {
 	out := append(lines,
 		a.th.dim.Render(rule),
 		a.input.View(),
-		a.th.dim.Render(fit(a.hints(), a.w)),
+		a.hintRow(),
 		a.statusLine(),
 	)
 	return strings.Join(out, "\n")

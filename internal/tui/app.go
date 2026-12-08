@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ type Env struct {
 	ConfigPath string
 	// CacheBase overrides the directory indexes are kept in.
 	CacheBase string
+	// StateDir overrides the directory copied citations and exported answers
+	// are written under; empty means the user state directory.
+	StateDir string
 	// SecretsFor overrides the operating system keyring. It returns the store
 	// for one keyring account.
 	SecretsFor func(account string) llm.SecretStore
@@ -154,11 +158,21 @@ type App struct {
 	src       sourceView
 	srcSeq    int
 	srcCancel context.CancelFunc
+
+	// flash is one line about the last copy, export, or editor run. It
+	// takes the place of the key hints until the next key is pressed.
+	flash string
+	// execEditor runs the editor with the interface suspended; a test
+	// replaces it to record the command.
+	execEditor func(*exec.Cmd, tea.ExecCallback) tea.Cmd
+	// now is the clock that names an exported file.
+	now func() time.Time
 }
 
 // New returns the program model.
 func New(env Env) *App {
-	a := &App{env: env, th: newTheme(true), md: &markdown{dark: true}, w: 80, h: 24, tr: newTranscript()}
+	a := &App{env: env, th: newTheme(true), md: &markdown{dark: true}, w: 80, h: 24, tr: newTranscript(),
+		execEditor: tea.ExecProcess, now: systemClock}
 	a.input = textinput.New()
 	a.input.Prompt = "> "
 	a.input.Placeholder = "Ask about your notes"
@@ -230,10 +244,10 @@ func (a *App) closeIndex() {
 }
 
 // checkFolder validates a folder choice: it must exist, and it must not
-// contain idxr's own cache or configuration directory, because the tool
-// never writes inside the indexed folder.
+// contain idxr's own cache, configuration, or state directory, because the
+// tool never writes inside the indexed folder.
 func (a *App) checkFolder(folder string) (string, error) {
-	return session.CheckFolder(folder, a.env.CacheBase, a.env.ConfigPath)
+	return session.CheckFolder(folder, a.env.CacheBase, a.env.ConfigPath, a.env.StateDir)
 }
 
 // openIndex opens a session for the configured folder: the index, the model
@@ -245,6 +259,7 @@ func (a *App) openIndex() error {
 	sess, err := session.Open(session.Options{
 		ConfigPath: a.env.ConfigPath,
 		CacheBase:  a.env.CacheBase,
+		StateDir:   a.env.StateDir,
 		Getenv:     a.env.Getenv,
 		SecretsFor: a.env.SecretsFor,
 		PDF:        a.env.PDF,
@@ -641,6 +656,12 @@ func (a *App) indexingView() string {
 // Update handles one message. It never blocks: indexing, searching, model
 // calls, and file reads all run in commands.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// The flash lasts until the next key. A copy or an export that is still
+	// running reports after this, so its result is not cleared by the key
+	// that started it.
+	if _, ok := msg.(tea.KeyPressMsg); ok {
+		a.flash = ""
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.w, a.h = msg.Width, msg.Height
@@ -675,6 +696,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.src.setData(msg.data, a.w, a.h)
 		}
 		return a, nil
+	case copyDoneMsg:
+		a.copied(msg)
+		return a, nil
+	case exportDoneMsg:
+		a.exported(msg)
+		return a, nil
+	case editorDoneMsg:
+		return a, a.editorDone(msg)
 	}
 
 	switch a.screen {
@@ -772,7 +801,7 @@ func (a *App) View() tea.View {
 	case a.screen == scrIndexing:
 		content = a.indexingView()
 	case a.screen == scrSource:
-		content = a.src.view(a.w, a.h, a.th)
+		content = a.src.view(a.w, a.h, a.th, a.flash)
 	default:
 		content = a.chatView()
 	}

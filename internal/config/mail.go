@@ -167,3 +167,34 @@ func (c Config) MailFolder(dataBase string) (folder string, isDefault bool, err 
 	folder, err = DefaultMailFolder(c.Mail.Address, dataBase)
 	return folder, true, err
 }
+
+// StateDir is the directory idxr keeps the files a person asked the terminal
+// for: a citation that could not go to a clipboard, and an exported answer.
+// It is $XDG_STATE_HOME/idxr when that variable is set and absolute; a
+// relative value is ignored. Otherwise it is ~/Library/Application
+// Support/idxr on macOS, the user configuration directory under idxr on
+// Windows, and ~/.local/state/idxr everywhere else.
+func StateDir() (string, error) {
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" && filepath.IsAbs(dir) {
+		return filepath.Join(dir, "idxr"), nil
+	}
+	switch runtime.GOOS {
+	case "windows":
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return "", fmt.Errorf("no user state directory: %w", err)
+		}
+		return filepath.Join(dir, "idxr"), nil
+	case "darwin", "ios":
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("no user state directory: %v", err)
+		}
+		return filepath.Join(home, "Library", "Application Support", "idxr"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", fmt.Errorf("no user state directory: %v", err)
+	}
+	return filepath.Join(home, ".local", "state", "idxr"), nil
+}

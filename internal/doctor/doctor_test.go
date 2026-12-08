@@ -131,6 +131,7 @@ func (b *bench) options() Options {
 		Version:    "1.2.3",
 		ConfigPath: b.cfgPath,
 		CacheBase:  b.cache,
+		StateDir:   filepath.Join(b.base, "state", "idxr"),
 		Folder:     b.folder,
 		Getenv:     func(k string) string { return b.environ[k] },
 		SecretsFor: func(string) llm.SecretStore { return b.secrets },
@@ -504,6 +505,13 @@ func TestFolderCheck(t *testing.T) {
 	b.folder = b.base
 	want(t, b.run(), CheckFolder, Fail, "contains idxr's own directory", "")
 	b.folder = filepath.Dir(b.cfgPath)
+	want(t, b.run(), CheckFolder, Fail, "contains idxr's own directory", "")
+	// And one that holds the state directory, where the terminal writes a
+	// copied citation and an exported answer.
+	if err := os.MkdirAll(filepath.Join(b.base, "state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.folder = filepath.Join(b.base, "state")
 	want(t, b.run(), CheckFolder, Fail, "contains idxr's own directory", "")
 
 	// No supported file: a warning, and the status is still fine.

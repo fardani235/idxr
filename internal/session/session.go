@@ -30,6 +30,9 @@ type Options struct {
 	// CacheBase is the directory indexes are kept in; empty means the user
 	// cache directory.
 	CacheBase string
+	// StateDir is the directory the terminal writes copied citations and
+	// exported answers under; empty means config.StateDir.
+	StateDir string
 	// Folder overrides the configured folder for this run. It is not saved.
 	Folder string
 	// Getenv reads the environment; nil means no environment. It supplies the
@@ -137,10 +140,25 @@ func Secrets(cfg config.Config, secretsFor func(account string) llm.SecretStore)
 	return llm.NewOSKeyring(cfg.Credential.KeyringService, account)
 }
 
+// StateDir is the directory the terminal writes copied citations and exported
+// answers under: override when it is set, else config.StateDir. It is empty
+// when the machine has none, and then nothing is written there.
+func StateDir(override string) string {
+	if override != "" {
+		return override
+	}
+	dir, err := config.StateDir()
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
 // CheckFolder validates a folder choice and returns its resolved path: it
-// must exist, and it must not contain idxr's own cache or configuration
-// directory, because the tool never writes inside the indexed folder.
-func CheckFolder(folder, cacheBase, configPath string) (string, error) {
+// must exist, and it must not contain idxr's own cache, configuration, or
+// state directory, because the tool never writes inside the indexed folder.
+// An empty stateDir means the user state directory.
+func CheckFolder(folder, cacheBase, configPath, stateDir string) (string, error) {
 	root, err := index.ResolveRoot(folder)
 	if err != nil {
 		return "", err
@@ -153,7 +171,7 @@ func CheckFolder(folder, cacheBase, configPath string) (string, error) {
 	if configPath != "" {
 		configDir = filepath.Dir(configPath)
 	}
-	if err := index.CheckOutside(root, cacheBase, configDir); err != nil {
+	if err := index.CheckOutside(root, cacheBase, configDir, StateDir(stateDir)); err != nil {
 		return "", err
 	}
 	return root, nil
@@ -198,7 +216,7 @@ func Open(opts Options) (*Session, error) {
 	if opts.Folder != "" {
 		folder = opts.Folder
 	}
-	root, err := CheckFolder(folder, opts.CacheBase, opts.ConfigPath)
+	root, err := CheckFolder(folder, opts.CacheBase, opts.ConfigPath, opts.StateDir)
 	if err != nil {
 		return nil, err
 	}

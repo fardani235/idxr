@@ -84,6 +84,7 @@ func newWorld(t *testing.T) *world {
 	w.env = Env{
 		ConfigPath: w.cfgPath,
 		CacheBase:  w.cache,
+		StateDir:   filepath.Join(base, "state", "idxr"),
 		Getenv:     func(k string) string { return w.environ[k] },
 		SecretsFor: func(account string) llm.SecretStore {
 			w.mu.Lock()

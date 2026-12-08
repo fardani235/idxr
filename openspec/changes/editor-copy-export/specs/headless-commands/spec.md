@@ -37,9 +37,10 @@ intact, carry the error in the document, and exit 1.
 
 The destination of `--out` SHALL be refused when it lies inside the indexed
 folder, and when it exists unless `--force` is given. Both checks SHALL run
-after the folder is resolved and before any indexing run or model call.
-`--force` without `--out`, an empty `--out`, and `--out -` SHALL be usage
-errors.
+after the folder is resolved and before any indexing run or model call. A
+destination that is a directory, a device, a pipe, or a path ending in a
+separator SHALL be a usage error. `--force` without `--out`, an empty `--out`,
+and `--out -` SHALL be usage errors.
 
 #### Scenario: The destination is inside the folder
 
@@ -62,6 +63,12 @@ errors.
 
 - **WHEN** `--force` is given without `--out`, or `--out` is empty
 - **THEN** the status is 2
+
+#### Scenario: A destination that is not a file
+
+- **WHEN** `--out` names a directory, a device, a pipe, or a path ending in a
+  separator
+- **THEN** the status is 2 and nothing is written
 
 #### Scenario: Standard output as a path
 

@@ -311,7 +311,7 @@ func TestChosenFolderKeepsTheSetupChecks(t *testing.T) {
 	s := newSetup(config.Default(), true, "")
 	s.det = Detection{Done: true}
 	s.check = func(folder string) error {
-		_, err := session.CheckFolder(folder, w.cache, w.cfgPath)
+		_, err := session.CheckFolder(folder, w.cache, w.cfgPath, w.env.StateDir)
 		return err
 	}
 	for _, c := range []struct{ name, folder, want string }{

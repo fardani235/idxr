@@ -35,6 +35,9 @@ server, no daemon, no database service, and no upload.
 - Numbers every citation, then opens it in a full-screen source view, at the
   section the passage sits in: line numbers for Markdown, page numbers for
   PDF.
+- Takes a citation or an answer out of the chat: opens the cited note in your
+  editor at its line, copies a citation as Markdown, and saves an answer with
+  its sources to a file, from the chat or with `idxr ask --out`.
 - Highlights fenced code blocks inside answers.
 - Asks once, on first run, for the folder, the chat backend, and the search
   mode, and keeps each choice reversible.
@@ -198,8 +201,48 @@ when the folder was never indexed:
 ./idxr ask --no-index "what did we decide about pricing"
 ```
 
+To keep an answer with its sources, add `--out`. The answer is still written
+to standard output; the file is an addition:
+
+```sh
+./idxr ask --out answer.md "what did we decide about pricing"
+```
+
+The file is Markdown: the question as a heading, the answer, and each cited
+source under its own number, with the passage quoted. It is the form the chat
+copies and exports; see [Copying and exporting](#copying-and-exporting). The
+rules of `--out`:
+
+- The file must be outside the indexed folder, because idxr writes nothing
+  there. A path that leads into the folder, through `..` or a symbolic link,
+  is refused with status 2, and the message names the folder.
+- A file that exists is refused with status 1. Give `--force` to replace it;
+  the old file is replaced in one step, after the answer is complete. A
+  symbolic link at that name is never written through: it counts as a file
+  that exists, and `--force` replaces the link, not what it points at.
+- Both are checked before the index is updated and before the model is
+  asked, so a run that cannot keep its answer reads and sends nothing.
+- A leading `~` is your home directory. `--out -` is a usage error: the flag
+  names a file and does not write to standard output. So are an empty
+  `--out`, a path that ends with `/` or names a directory, a pipe, or a
+  device, and `--force` without `--out`.
+- With `--json` the JSON document goes to standard output as always, with
+  the same keys, and the Markdown goes to the file.
+- Only a whole answer is written. A question that ends without one writes no
+  file and keeps its status, and an answer that was cut off at the size limit
+  is printed and not saved.
+- When the file cannot be written, the answer is still printed, the message
+  (and the `error` of the document) says why, and the status is 1.
+- The file has mode `0600`, and a directory that has to be created has mode
+  `0700`.
+
+```sh
+./idxr ask --out answer.md --force "what did we decide about pricing"
+```
+
 Flags go before the folder or the question. Both commands take `--folder`,
-`--json`, and `--quiet`; see `./idxr index --help` and `./idxr ask --help`.
+`--json`, and `--quiet`, and `ask` takes `--out` and `--force`; see
+`./idxr index --help` and `./idxr ask --help`.
 `index`, `ask`, and `doctor` are commands only as the first argument, so a
 folder with one of those names is opened in the chat as `./idxr ./index`.
 
@@ -346,8 +389,8 @@ another that starts meanwhile waits for it and then finds the work done.
 Questions asked with `--no-index` are not held up.
 
 The safety rules of the chat apply. The commands write nothing inside the
-folder, refuse a folder that contains idxr's own cache or configuration
-directory, and refuse a configuration that sends data off the machine unless
+folder, refuse a folder that contains idxr's own cache, configuration, or
+state directory, and refuse a configuration that sends data off the machine unless
 it was confirmed in the setup screen on this machine for that folder; the
 message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
@@ -582,9 +625,9 @@ flag needs a value. The file is replaced in one step and has mode `0600`.
 Nothing is written, and the status is 1, when:
 
 - a value is not valid;
-- the folder does not exist, is not a folder, or contains idxr's own cache or
-  configuration directory, because idxr never writes inside the folder it
-  indexes;
+- the folder does not exist, is not a folder, or contains idxr's own cache,
+  configuration, or state directory, because idxr never writes inside the
+  folder it indexes;
 - the file is not valid, or was written by a newer idxr.
 
 The folder is written as an absolute path with symbolic links resolved, as
@@ -1039,7 +1082,7 @@ line below it. The last line counts the statuses.
 |---|---|---|
 | runtime | | |
 | configuration | missing, or not valid | |
-| folder | missing, not a folder, unreadable, or it contains idxr's own cache or configuration directory | no Markdown or PDF file |
+| folder | missing, not a folder, unreadable, or it contains idxr's own cache, configuration, or state directory | no Markdown or PDF file |
 | pdftotext | | not installed, or it reports no version |
 | index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is; or it records a keyword tokenizer this build does not know, which the next `idxr index` repairs | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
 | disk | less than 1 MiB free for the cache | less than 256 MiB free |
@@ -1191,7 +1234,20 @@ With the transcript focused:
 | `j` / `k` | next / previous citation |
 | `[` / `]` | previous / next answer |
 | `enter` | open the selected citation in the source view |
+| `y` | copy the selected citation |
+| `w` | export the selected answer to a file |
 | `esc` | back to the input |
+
+In the source view:
+
+| Key | Action |
+| --- | --- |
+| `e` | open the file in your editor at the cited line |
+| `y` | copy the citation |
+| `j` / `k`, `up` / `down`, `pgup` / `pgdn` | scroll |
+| `g` / `G` | back to the cited passage / to the end of the file |
+| `c`, `r` | for a file that changed: show its current text, re-index |
+| `esc` | back to the same citation |
 
 The source view shows the whole file, opened at the section the cited
 passage sits in. The title names the file, the section's heading, and the
@@ -1205,6 +1261,85 @@ changed after it was indexed, the view says so and shows the passage as it was
 indexed, without its section; `c` shows the current file text and `r`
 re-indexes.
 
+## Copying and exporting
+
+Three keys take a citation or an answer out of the chat. Each says what it
+did in one line where the key hints are, and the line stays until the next
+key. In the input they are ordinary letters.
+
+**`e` opens the cited file in your editor**, from the source view. The
+editor is `$EDITOR`, or `$VISUAL` when that is empty, and it is started as
+`editor +LINE FILE` with the first cited line. The chat steps aside while the
+editor has the terminal and comes back when it exits; the file is then read
+again, so a file you changed is shown as changed. Three things to know:
+
+- The value is split at spaces, so `vim -u NONE` keeps its arguments. It is
+  not given to a shell, so quotes are not understood: an editor whose path
+  holds a space needs a wrapper script or a link.
+- `+LINE` is what vi, vim, nano, emacs, and several others read. An editor
+  that wants another form opens the file at its top.
+- A PDF page is not opened: it has no lines for a line editor, and the view
+  says so. It also says so when neither variable is set, when the editor
+  cannot be started or fails, and when the file is gone.
+
+**`y` copies the selected citation**, from the transcript or the source
+view, as a reference line and the quoted passage:
+
+```text
+`pricing.md`, lines 5-10, Pricing / Decision
+> ## Decision
+>
+> We decided on usage tiers with a floor. Every account pays a minimum of
+> twenty dollars a month, and usage above the included volume is billed per
+> thousand requests.
+```
+
+idxr gives the text to the first clipboard command it finds that accepts it:
+`wl-copy`, `xclip`, `xsel`, `pbcopy`, or `clip.exe`. Each gets two seconds.
+When none is installed or none works, the citation is written to a new file
+`citation-YYYYMMDD-HHMMSS.md` in `citations/` under the state directory, and
+the line shows `clipboard unavailable; wrote` and the path. `copied` is shown
+only when a clipboard command took the text. The terminal's own clipboard
+sequence (OSC 52) is not used: a terminal that ignores it cannot say so, and
+the chat would report a copy that did not happen. `clip.exe` reads text in
+the console code page, so characters outside ASCII can arrive garbled there.
+
+**`w` exports the selected answer**, from the transcript, to a new file
+`answer-YYYYMMDD-HHMMSS.md` in `exports/` under the state directory, and
+shows the path. The file is the one `idxr ask --out` writes: the question,
+the answer, and the sources the answer lists, under their own numbers:
+
+```text
+# what did we decide about pricing
+
+We decided on usage tiers with a floor of twenty dollars a month [1].
+
+---
+
+## Sources cited
+
+- [1] `pricing.md`, lines 5-10, Pricing / Decision
+  > ## Decision
+  >
+  > We decided on usage tiers with a floor. Every account pays a minimum of
+  > twenty dollars a month, and usage above the included volume is billed per
+  > thousand requests.
+```
+
+An answer that cites nothing lists the passages the model was given, as the
+chat does. Only a whole answer written by a model is exported: ranked
+passages, a question with no result, and an answer that was stopped, cut
+off, or broken part way are not, and the line says there is no answer to
+export.
+
+Both kinds of file have mode `0600`, and their directories are created with
+mode `0700` when they are missing. A file is never replaced: a second one in
+the same second gets `-2` before `.md`. A passage in a citation is cut at
+1000 runes, with `…` marking the cut. Control characters in a note, a
+file name, or an answer are removed or shown as a symbol before the text is
+copied or written. In an export, a tag, a comment, or an image outside code
+is written as text; see [Security notes](#security-notes).
+
 ## Where things are stored
 
 | What | Where |
@@ -1214,12 +1349,16 @@ re-indexes.
 | API key | the operating system keyring |
 | Mail app password | the operating system keyring, account `mail:<address>` |
 | Mail | the mail folder, `idxr/mail/<address>` under the user data directory by default, mode `0700`, files `0600` |
+| Copied citations and exported answers | `citations/` and `exports/` in `idxr/` under the user state directory: `$XDG_STATE_HOME` when it is set and absolute, else `~/.local/state` on Linux, `~/Library/Application Support` on macOS, and the user configuration directory on Windows; mode `0700`, files `0600` |
+| An answer saved with `ask --out` | the file you name, outside the indexed folder, mode `0600` |
 
 Nothing is written anywhere else. The index holds a copy of the text of your
 notes, the mail folder a copy of your mail, which is why it is private to your user. To start over, delete the cache
-directory and the configuration file. A folder that contains idxr's own cache
-or configuration directory (your whole home directory, for example) is refused,
-because idxr never writes inside the folder it indexes.
+directory and the configuration file. A folder that contains idxr's own cache,
+configuration, or state directory (your whole home directory, for example) is
+refused, because idxr never writes inside the folder it indexes; move the
+directory with `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, or `XDG_STATE_HOME` to
+index such a folder.
 
 ## The index over time
 
@@ -1382,6 +1521,25 @@ are added, and nothing is read or embedded again.
   The sizes, the number of lists read, and the recall floor are fixed: there
   is no setting for the kind of vector index, and no HNSW index or external
   vector database.
+- **The editor is started in one form.** `e` runs `$EDITOR +LINE FILE`. An
+  editor that reads the line another way opens the file at its top, a value
+  with quotes is split at its spaces and not unquoted, and a PDF page is not
+  opened at all.
+- **Copying needs a clipboard command.** Without `wl-copy`, `xclip`, `xsel`,
+  `pbcopy`, or `clip.exe` the citation goes to a file, not to the clipboard,
+  and OSC 52 is not used; over SSH that is the usual case. `clip.exe` can
+  garble characters outside ASCII.
+- **An export is Markdown and nothing else,** and a quoted passage is cut at
+  1000 runes. Outside code, a tag, a comment, and an image in an answer
+  or a passage are written as literal text (`&lt;b>`, `&#33;[x](y)`), and so
+  is the bracket that starts a line when the text defines a link reference,
+  so a reference-style link in a note shows as its text. Ordinary links are
+  kept and lead where the note or the model pointed them. An answer that
+  holds headings or a rule of its own is written as it is, so a file can
+  hold a second `Sources cited` heading that the model wrote; the real list
+  is always the last thing in the file. An answer that cannot be written
+  that way with the list whole, or that is too long or too deeply nested to
+  check, is written as a quote.
 - **PDF tables** become plain text and may lose their structure. Check a figure
   taken from a table against the page.
 - **No optical character recognition (OCR).** A scanned PDF, or a page that is
@@ -1586,6 +1744,46 @@ are added, and nothing is read or embedded again.
   that is not one of the three is quoted back shortened and escaped. A
   question is passed to the full-text search as quoted words and as a bound
   value for every tokenizer; nothing typed is query syntax.
+- The editor is started without a shell, from `$EDITOR` or `$VISUAL` split at
+  spaces, so nothing in the variable, a file name, or a note is expanded or
+  run. The file it is given comes from the index, which is a file too: it is
+  looked up through the indexed folder first, and a path that leaves the
+  folder, by `..` or by a symbolic link, is not opened. The file is passed as
+  an absolute path, so a name that starts with a dash is not read as an
+  option.
+- A copied citation and a saved answer hold text from notes, file names, and
+  the model. Control characters are removed or made visible before the text
+  goes to a clipboard command or a file, so pasting it into a shell or
+  printing the file cannot drive a terminal, and every line of a passage is
+  inside its quote, so a note cannot add a heading or a source of its own to
+  an export. The clipboard command gets the text on standard input and never
+  as an argument.
+- An export is also read in a viewer, so neither the model nor a note can
+  change what it shows of the rest. Outside code, tags and comments are
+  written as text, so nothing can hide or restyle the source list or run in
+  a viewer; images are written as text, so opening the file fetches nothing
+  and cannot carry note text away in an address; a link reference
+  definition is written as text, so it cannot turn the citation labels into
+  links; and a note's heading, path, and locator are text or code, never
+  Markdown. An answer that ends inside a code block of its own gets the
+  closing fence. The finished file is then read back with a Markdown parser:
+  it must end with the rule, the heading, and one item per source, each
+  under its own number, or the answer is written as a quote, which no text
+  gets out of.
+- An export never lands in the indexed folder. A folder that contains the
+  state directory is refused; the chat asks again where its directory really
+  is each time it writes, and `ask --out` asks before the run and again
+  before the write, with symbolic links resolved. The write itself holds the
+  rule against the directory it has opened and not against a name: the
+  directory is opened once, checked by walking up from it to the root of the
+  file system, and the file is created and renamed inside that open
+  directory, so a name that is swapped for a link into the folder while idxr
+  runs leads nowhere. A file is created only under a new name or, with
+  `--force`, by replacing the old one in one step: an existing file or link
+  is never written through, a pipe or a device is never replaced, and two
+  runs cannot both take the same name. What idxr cannot decide is whose
+  directory you name: a file written into a directory another user owns can
+  be removed or replaced by that user, so name one of your own.
 - `idxr doctor` is read-only and holds to the rules above: it opens the index
   without writing it, never sends the API key to an endpoint that was not
   confirmed in the setup screen, and prints what it quotes with control

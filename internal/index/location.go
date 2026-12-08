@@ -66,7 +66,8 @@ func Location(cacheBase, root string) (dir, file string) {
 
 // CheckOutside returns an error when any of paths lies inside root. The tool
 // must never create a file in the indexed folder, so a folder that contains
-// its own cache or configuration directory is refused instead of indexed.
+// its own cache, configuration, or state directory is refused instead of
+// indexed.
 func CheckOutside(root string, paths ...string) error {
 	for _, p := range paths {
 		if p == "" {
@@ -75,7 +76,7 @@ func CheckOutside(root string, paths ...string) error {
 		real := resolveExisting(p)
 		if Inside(root, real) {
 			return fmt.Errorf("the folder %s contains idxr's own directory %s; "+
-				"choose a narrower folder, or move that directory with XDG_CACHE_HOME or XDG_CONFIG_HOME", root, p)
+				"choose a narrower folder, or move that directory with XDG_CACHE_HOME, XDG_CONFIG_HOME, or XDG_STATE_HOME", root, p)
 		}
 	}
 	return nil
@@ -118,4 +119,32 @@ func resolveExisting(p string) string {
 // created.
 func ResolveExisting(p string) string {
 	return resolveExisting(p)
+}
+
+// Contains reports whether path is root or lies below it, by where path
+// really is: symbolic links are resolved in its longest existing prefix, and
+// every directory above it that exists is compared with root as a file, so a
+// second name for the folder (another letter case on a file system that
+// ignores case, or another mount of it) is still the folder. root must be
+// absolute, clean, and resolved. It is the check to make before a file is
+// created at path: idxr writes nothing inside the indexed folder.
+func Contains(root, path string) bool {
+	real := resolveExisting(path)
+	if Inside(root, real) {
+		return true
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for cur := real; ; {
+		if info, err := os.Stat(cur); err == nil && os.SameFile(rootInfo, info) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
 }

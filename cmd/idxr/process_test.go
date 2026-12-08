@@ -470,6 +470,25 @@ func TestReadmeHeadlessSection(t *testing.T) {
 		t.Errorf("the redirect example wrote %q: %v", answer, err)
 	}
 
+	// The --out example wrote the export form beside the answer, readable
+	// by the user alone, and the --force example replaced it.
+	saved, err := os.ReadFile(filepath.Join(m.base, "answer.md"))
+	if err != nil || !strings.HasPrefix(string(saved), "# what did we decide about pricing\n\n") ||
+		!strings.Contains(string(saved), "\n---\n\n## Sources cited\n\n- [1] `pricing.md`, lines ") {
+		t.Errorf("the --out example wrote %q: %v", saved, err)
+	}
+	if info, err := os.Stat(filepath.Join(m.base, "answer.md")); err == nil && info.Mode().Perm() != 0o600 {
+		t.Errorf("the --out example wrote a file of mode %o", info.Mode().Perm())
+	}
+	if out := outputs[`./idxr ask --out answer.md "what did we decide about pricing"`]; !strings.Contains(out, "[1] pricing.md") {
+		t.Errorf("the --out example printed %q", out)
+	}
+	for _, want := range []string{"--out answer.md --force", "`--out -` is a usage error", "outside the indexed folder", "A leading `~`"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the section lacks %q", want)
+		}
+	}
+
 	// Each JSON example is the output of the command shown just before it.
 	examples := blocks("json")
 	if len(examples) != 2 {

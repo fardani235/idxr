@@ -58,7 +58,7 @@ func buildBinary(t *testing.T, args ...string) string {
 // writes nothing of the user's. The environment is reduced to what the
 // program needs, which also means no API key reaches it. ollamaHost is the
 // local model service address the program should look at.
-func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(dir string)) *session {
+func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(dir string), extraEnv ...string) *session {
 	t.Helper()
 	if os.Getenv("IDXR_E2E") != "1" {
 		t.Skip("set IDXR_E2E=1 to drive the built binary in a tmux session")
@@ -85,6 +85,8 @@ func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(
 		"LANG=C.UTF-8",
 		"OLLAMA_HOST=" + ollamaHost,
 	}
+	// A later value of a variable replaces an earlier one.
+	tm.env = append(tm.env, extraEnv...)
 	t.Cleanup(func() { exec.Command("tmux", "-L", tm.socket, "kill-server").Run() })
 	// The folder is given as ~/notes, which idxr expands itself, so the
 	// recorded screens hold no temporary path.
@@ -479,5 +481,133 @@ func TestReleaseBinaryWithNothingInstalled(t *testing.T) {
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("exit status %s", code)
+	}
+}
+
+// The editor, the copy, and the export in a real terminal: the editor gets
+// the terminal and the chat comes back when it exits, a citation with no
+// clipboard goes to a private file, and an answer is exported.
+func TestEndToEndEditorCopyExport(t *testing.T) {
+	bin := buildBinary(t)
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen2.5-coder:3b", 10))
+	defer srv.Close()
+	srv.Answer = func([]llmtest.ChatMessage) []string {
+		return []string{"Accounts pay a floor ", "of twenty dollars [1].\n"}
+	}
+
+	// A PATH that holds the shell, pdftotext, and nothing else: whatever
+	// clipboard command this machine has, the program finds none.
+	tools := filepath.Join(t.TempDir(), "tools")
+	if err := os.Mkdir(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sh", "pdftotext", "cat"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("%s is not installed", name)
+		}
+		if err := os.Symlink(path, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The editor says what it was given, takes a line from the terminal to
+	// show that it has it, and exits.
+	edited := filepath.Join(t.TempDir(), "edited")
+	editor := filepath.Join(tools, "fake-editor")
+	script := "#!/bin/sh\nprintf 'FAKE EDITOR HAS THE TERMINAL\\n'\nread line\n" +
+		"{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; printf 'typed %s\\n' \"$line\"; } > " + shellQuote(edited) + "\n"
+	if err := os.WriteFile(editor, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tm := startTerm(t, bin, strings.TrimPrefix(srv.URL, "http://"), 100, 40, copyFixtures(t),
+		"PATH="+tools, "EDITOR="+editor+" --flag")
+	tm.wait("available · qwen2.5-coder:3b answers")
+	// Chat backend: local. Search mode: keyword. Confirm.
+	tm.keys("Down", "Right", "Down", "Down", "Enter")
+	tm.wait("Indexed ~/notes")
+	tm.typeText("what did we decide about pricing")
+	tm.keys("Enter")
+	tm.wait("Sources")
+	tm.keys("Tab")
+	s := tm.wait("y copy · w export")
+
+	// Copy: no clipboard command, so a file, and the screen says where.
+	tm.keys("y")
+	s = tm.wait("clipboard unavailable; wrote ~/.local/state/idxr/citations/citation-")
+	if strings.Contains(s, "copied") {
+		t.Errorf("a copy was reported:\n%s", s)
+	}
+	state := filepath.Join(tm.base, "home", ".local", "state", "idxr")
+	citations, _ := filepath.Glob(filepath.Join(state, "citations", "citation-*.md"))
+	if len(citations) != 1 {
+		t.Fatalf("citation files: %v", citations)
+	}
+	if data, _ := os.ReadFile(citations[0]); !strings.HasPrefix(string(data), "`pricing.md`, lines 5-10, Pricing / Decision\n> ## Decision\n") {
+		t.Errorf("the citation file holds:\n%s", data)
+	}
+	if info, _ := os.Stat(citations[0]); info.Mode().Perm() != 0o600 {
+		t.Errorf("citation file mode %o", info.Mode().Perm())
+	}
+
+	// Export: the answer with its question and its source.
+	tm.keys("w")
+	tm.wait("exported ~/.local/state/idxr/exports/answer-")
+	exports, _ := filepath.Glob(filepath.Join(state, "exports", "answer-*.md"))
+	if len(exports) != 1 {
+		t.Fatalf("export files: %v", exports)
+	}
+	data, _ := os.ReadFile(exports[0])
+	if !strings.HasPrefix(string(data), "# what did we decide about pricing\n\nAccounts pay a floor of twenty dollars [1].\n\n---\n\n## Sources cited\n\n- [1] `pricing.md`, lines 5-10, Pricing / Decision\n  > ## Decision\n") {
+		t.Errorf("the export holds:\n%s", data)
+	}
+	if info, _ := os.Stat(exports[0]); info.Mode().Perm() != 0o600 {
+		t.Errorf("export file mode %o", info.Mode().Perm())
+	}
+	for _, dir := range []string{state, filepath.Join(state, "exports"), filepath.Join(state, "citations")} {
+		if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
+			t.Errorf("%s has mode %o", dir, info.Mode().Perm())
+		}
+	}
+
+	// The editor: it has the terminal while it runs, and the source view
+	// is back when it exits.
+	tm.keys("Enter")
+	tm.wait("e edit · y copy")
+	tm.keys("e")
+	s = tm.wait("FAKE EDITOR HAS THE TERMINAL")
+	if strings.Contains(s, "citation [1]") {
+		t.Errorf("the chat is still drawn while the editor runs:\n%s", s)
+	}
+	tm.typeText("hello")
+	tm.keys("Enter")
+	s = tm.wait("pricing.md · Pricing / Decision · lines 5–10 · citation [1]")
+	if !strings.Contains(s, "▌  5 │ ## Decision") || !strings.Contains(s, "e edit · y copy") {
+		t.Errorf("the source view after the editor:\n%s", s)
+	}
+	notes, err := filepath.EvalSymlinks(tm.notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(edited)
+	if want := "--flag\n+5\n" + filepath.Join(notes, "pricing.md") + "\ntyped hello\n"; string(got) != want {
+		t.Errorf("the editor was given %q, want %q", got, want)
+	}
+
+	// The keys still work after the editor: back, and quit.
+	tm.keys("Escape")
+	tm.wait("▸ [1] pricing.md")
+	tm.keys("Escape", "C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("exit status %s", code)
+	}
+	// Nothing was written inside the folder.
+	entries, _ := os.ReadDir(tm.notes)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
+		t.Fatalf("the notes folder changed: %s", got)
 	}
 }

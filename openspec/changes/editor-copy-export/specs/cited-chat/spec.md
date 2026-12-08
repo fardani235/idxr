@@ -8,7 +8,9 @@ From the source view, a key SHALL open the cited Markdown file at its cited
 line in `$EDITOR` or `$VISUAL`, suspend the interface, and resume after the
 editor exits. A PDF citation SHALL say that it cannot be opened in a line
 editor. An editor that is unset or fails, or a file that is gone, SHALL leave
-the view open and say why in the view.
+the view open and say why in the view. The editor SHALL not open while an
+answer is being written, and the cited file SHALL be read again after the
+editor exits.
 
 #### Scenario: A Markdown citation opens at its line
 
@@ -25,6 +27,16 @@ the view open and say why in the view.
 
 - **WHEN** both `$EDITOR` and `$VISUAL` are empty
 - **THEN** the view stays open and says which variable to set
+
+#### Scenario: An answer is being written
+
+- **WHEN** the edit key is pressed while an answer is still arriving
+- **THEN** no editor opens
+
+#### Scenario: The editor exits
+
+- **WHEN** the editor exits without an error
+- **THEN** the cited file is read again and the view shows the current text
 
 ### Requirement: A citation can be copied
 

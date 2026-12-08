@@ -325,7 +325,7 @@ func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path
 	}
 	if strings.TrimSpace(cfg.Folder) == "" {
 		add("folder: none is set; give one with --folder or IDXR_FOLDER")
-	} else if root, err := idxsession.CheckFolder(cfg.Folder, e.cacheBase, path); err != nil {
+	} else if root, err := idxsession.CheckFolder(cfg.Folder, e.cacheBase, path, e.stateDir); err != nil {
 		add("folder: " + err.Error())
 	} else {
 		// The file holds the folder the index is keyed by: absolute, with

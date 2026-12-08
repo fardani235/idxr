@@ -124,7 +124,7 @@ idxr · first-run setup
 
 
 ────────────────────────────────────────────────────────────────────────────────
- ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back
+ e edit · y copy · j/k scroll · g cited passage · G end · esc back
 
 === back in the transcript ===
   Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
@@ -155,5 +155,5 @@ idxr · first-run setup
 
 ────────────────────────────────────────────────────────────────────────────────
 > Ask about your notes
- j/k source · [/] answer · enter open · esc back to input
+ j/k source · [/] answer · y copy · w export · enter open · esc back
  ~/notes · 4 files · 12 passages · keyword             search results, no model

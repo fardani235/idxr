@@ -59,6 +59,7 @@ type cmdEnv struct {
 	getenv     func(string) string
 	configPath string // empty means the user configuration directory
 	cacheBase  string // empty means the user cache directory
+	stateDir   string // empty means the user state directory
 	secretsFor func(account string) llm.SecretStore
 	pdf        extract.PDFExtractor
 	// probes replace what the doctor command looks at outside the process;
@@ -285,6 +286,7 @@ func (e *cmdEnv) open(folder string, mustExist bool) (*idxsession.Session, error
 	return idxsession.Open(idxsession.Options{
 		ConfigPath: e.configPath,
 		CacheBase:  e.cacheBase,
+		StateDir:   e.stateDir,
 		Folder:     folder,
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,

@@ -91,6 +91,7 @@ func runDoctor(e *cmdEnv, args []string) int {
 		Version:    version,
 		ConfigPath: e.configPath,
 		CacheBase:  e.cacheBase,
+		StateDir:   e.stateDir,
 		Folder:     c.folder,
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,

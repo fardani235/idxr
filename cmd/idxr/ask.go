@@ -2,12 +2,18 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"idxr/internal/ask"
+	"idxr/internal/config"
+	"idxr/internal/export"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
@@ -46,6 +52,17 @@ whole question for the shell:
 The filters are applied to both searches and removed from the question the
 model sees; a line on standard error names them. An invalid filter, or
 filters with no question, is a usage error.
+
+With --out FILE the answer is also written to FILE as Markdown: the question
+as a heading, the answer, and the cited sources with their passages quoted.
+Standard output is unchanged: the answer, or the JSON document with --json.
+FILE must be outside the indexed folder, because idxr writes nothing there,
+and a file that exists is refused unless --force is given; both are checked
+before the index is updated or the model is asked. The file is written only
+for a whole answer, is readable by you alone, and is replaced in one step. A
+leading ~ is your home directory. --out - is refused: the flag does not write
+to standard output. When the file cannot be written the answer is still
+printed and the status is 1.
 
 Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found or no
 room for one in the model's context window, 130 or 143 interrupted.
@@ -236,9 +253,107 @@ func cleanQuestion(raw string) (string, error) {
 	return q, nil
 }
 
+// outGiven reports whether --out was given, whatever its value: an empty
+// value is a mistake to report, not a run without the flag.
+func (c *common) outGiven() bool {
+	given := false
+	c.flags.Visit(func(f *flag.Flag) { given = given || f.Name == "out" })
+	return given
+}
+
+// outProblem is what is wrong with the --out and --force flags as given,
+// before anything is opened, or "" when they can be used.
+func outProblem(given bool, out string, force bool) string {
+	switch {
+	case force && !given:
+		return "--force is only used with --out"
+	case !given:
+		return ""
+	case strings.TrimSpace(out) == "":
+		return "The file given with --out is empty"
+	case out == "-":
+		return "--out - is not supported: --out names a file and does not write to standard output"
+	case strings.HasSuffix(out, "/") || strings.HasSuffix(out, string(filepath.Separator)):
+		return "The path given with --out ends with a separator, which names a directory. Name a file"
+	}
+	return ""
+}
+
+// outRefusal is why the answer cannot be written to a destination.
+type outRefusal struct {
+	status int
+	text   string
+}
+
+// resolveOut turns the --out value into the path the answer is written to:
+// absolute, with symbolic links resolved in the directory, so the path that
+// is checked is the path that is written. The last name is not resolved: a
+// symbolic link there is never written through. Without force it is a file
+// that exists, and with force the link itself is replaced, so a link planted
+// in a shared directory cannot aim the write at another file.
+//
+// It refuses a destination inside the indexed folder root (a link that
+// points into the folder counts as inside), a directory, and a file that
+// exists when force is not given. Nothing is created.
+func resolveOut(out, root string, force bool) (string, *outRefusal) {
+	expanded, err := config.ExpandHome(out)
+	if err != nil {
+		return "", &outRefusal{exitFailure, sentence(err.Error()) + "."}
+	}
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", &outRefusal{exitFailure, "The file given with --out cannot be used: " + err.Error() + "."}
+	}
+	dest := abs
+	if parent := filepath.Dir(abs); parent != abs {
+		dest = filepath.Join(index.ResolveExisting(parent), filepath.Base(abs))
+	}
+	if index.Contains(root, dest) {
+		return "", &outRefusal{exitUsage, "The file given with --out, " + dest + ", is inside the folder " + root +
+			". idxr writes nothing inside the indexed folder; choose a path outside it."}
+	}
+	switch info, err := os.Lstat(dest); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return "", &outRefusal{exitFailure, "The file given with --out cannot be used: " + err.Error() + "."}
+	case info.IsDir() || isDir(dest):
+		return "", &outRefusal{exitUsage, "The path given with --out, " + dest + ", is a directory. Name a file."}
+	case !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0:
+		// A device, a pipe, or a socket: --force would replace it with a file.
+		return "", &outRefusal{exitUsage, "The path given with --out, " + dest + ", is not a regular file. Name a file."}
+	case !force:
+		return "", &outRefusal{exitFailure, "The file " + dest + " exists. Give --force to replace it, or choose another path."}
+	}
+	return dest, nil
+}
+
+// isDir reports whether path is a directory, or a link to one.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// writeOut writes the answer in the export form to dest. The folder rule is
+// asked again here: the index run and the model call took time, and the
+// destination must still be outside the folder when the file is created.
+func writeOut(dest, root string, force bool, answer export.Answer) error {
+	if index.Contains(root, dest) {
+		return errors.New("it is now inside the folder " + root)
+	}
+	// The writer holds the rule against the directory it opens, so a name
+	// that changes between this check and the write leads nowhere.
+	err := export.WriteOutside(dest, []byte(export.Markdown(answer)), force, root)
+	if errors.Is(err, export.ErrInsideFolder) {
+		return errors.New("it is now inside the folder " + root)
+	}
+	return err
+}
+
 func runAsk(e *cmdEnv, args []string) int {
 	c := newFlags("ask")
 	noIndex := c.flags.Bool("no-index", false, "use the index as it is; fail when the folder was never indexed")
+	outFile := c.flags.String("out", "", "also write the answer as Markdown, with its sources, to this `file` outside the folder")
+	force := c.flags.Bool("force", false, "with --out, replace the file when it exists")
 	doc := askDocument{Version: documentVersion, Command: "ask", Outcome: outcomeError,
 		Citations: []citationDocument{}, Warnings: []string{}, Filters: newFiltersDocument(index.Filter{})}
 	// warn reports something a person should know that is not a failure.
@@ -267,6 +382,9 @@ func runAsk(e *cmdEnv, args []string) int {
 		return exitOK
 	case err != nil:
 		return end(exitUsage, c.usage(sentence(err.Error())))
+	}
+	if problem := outProblem(c.outGiven(), *outFile, *force); problem != "" {
+		return end(exitUsage, c.usage(problem))
 	}
 	var raw string
 	switch {
@@ -314,6 +432,20 @@ func runAsk(e *cmdEnv, args []string) int {
 	defer sess.Close()
 	for _, n := range sess.Notes {
 		warn(noteText(n))
+	}
+
+	// The destination is checked now that the folder is known, and before
+	// the indexing run or the model: a run that cannot keep its answer where
+	// it was asked to reads, embeds, and sends nothing.
+	dest := ""
+	if c.outGiven() {
+		var refusal *outRefusal
+		if dest, refusal = resolveOut(*outFile, sess.RootPath, *force); refusal != nil {
+			if refusal.status == exitUsage {
+				return end(exitUsage, c.usage(strings.TrimSuffix(refusal.text, ".")))
+			}
+			return end(refusal.status, refusal.text)
+		}
 	}
 
 	if !*noIndex {
@@ -476,6 +608,28 @@ func runAsk(e *cmdEnv, args []string) int {
 		doc.Outcome = outcomeAnswered
 	}
 
+	// The file is written before the answer is printed, and only for a whole
+	// answer. A failure does not take the answer away: it is still printed,
+	// and reported after it.
+	writeFailure := ""
+	switch {
+	case dest == "":
+	case doc.Outcome != outcomeAnswered:
+		warn("The answer is not whole, so it was not written to " + dest + ".")
+	default:
+		answer := export.Answer{Question: question, Answer: doc.Answer}
+		for _, n := range cited {
+			if n >= 1 && n <= len(hits) {
+				answer.Sources = append(answer.Sources, export.FromHit(n, hits[n-1]))
+			}
+		}
+		if err := writeOut(dest, sess.RootPath, *force, answer); err != nil {
+			writeFailure = "The answer could not be written to " + dest + ": " + sentence(err.Error()) + "."
+		} else if !c.quiet {
+			e.say("wrote " + dest)
+		}
+	}
+
 	if !c.json {
 		var b strings.Builder
 		b.WriteString(safetext.Display(doc.Answer))
@@ -491,6 +645,9 @@ func runAsk(e *cmdEnv, args []string) int {
 			e.say("The answer could not be written: " + err.Error())
 			return exitFailure
 		}
+	}
+	if writeFailure != "" {
+		return end(exitFailure, writeFailure)
 	}
 	return end(exitOK, "")
 }

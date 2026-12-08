@@ -146,6 +146,7 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		getenv:          func(k string) string { return d.environ[k] },
 		configPath:      d.cfgPath,
 		cacheBase:       d.cache,
+		stateDir:        filepath.Join(d.base, "state", "idxr"),
 		secretsFor:      func(string) llm.SecretStore { return d.secrets },
 		probes:          d.probes,
 		dataBase:        filepath.Join(d.base, "data"),
@@ -1042,7 +1043,10 @@ func TestCommandsRefuseAFolderThatHoldsTheCacheOrConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := tree(t, d.base)
-	for _, folder := range []string{d.base, filepath.Join(d.base, "cache"), filepath.Dir(d.cfgPath)} {
+	if err := os.MkdirAll(filepath.Join(d.base, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{d.base, filepath.Join(d.base, "cache"), filepath.Dir(d.cfgPath), filepath.Join(d.base, "state")} {
 		for _, args := range [][]string{
 			{"index", folder}, {"index", "--folder", folder}, {"index", "--json", folder},
 			{"ask", "--folder", folder, "pricing floor"}, {"ask", "--json", "--folder", folder, "pricing floor"},

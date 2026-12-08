@@ -198,8 +198,9 @@ func (v *sourceView) header(w int) string {
 	return path + " · " + rest
 }
 
-// view renders the source view at w by h.
-func (v *sourceView) view(w, h int, th theme) string {
+// view renders the source view at w by h. A flash takes the place of the
+// keys in the footer, so the text keeps its height.
+func (v *sourceView) view(w, h int, th theme, flash string) string {
 	var out []string
 	out = append(out, th.title.Render(fit(" "+elideMiddle(v.header(w-2), w-2), w)))
 	doc := v.doc()
@@ -214,12 +215,12 @@ func (v *sourceView) view(w, h int, th theme) string {
 	}
 	out = append(out, th.dim.Render(strings.Repeat("─", w)))
 
-	footer := " ↑/↓ scroll · pgup/pgdn page · g cited passage · esc back"
+	footer := " e edit · y copy · j/k scroll · g cited passage · G end · esc back"
 	if v.data.stale {
 		if v.current {
-			footer = " c indexed passage · r re-index · ↑/↓ scroll · esc back"
+			footer = " c indexed passage · r re-index · e edit · y copy · j/k scroll · esc back"
 		} else {
-			footer = " c current file text · r re-index · ↑/↓ scroll · esc back"
+			footer = " c current file text · r re-index · e edit · y copy · j/k scroll · esc back"
 		}
 	}
 	body := v.bodyHeight(w, h)
@@ -260,7 +261,11 @@ func (v *sourceView) view(w, h int, th theme) string {
 	}
 	out = append(out, lines...)
 	out = append(out, th.dim.Render(strings.Repeat("─", w)))
-	out = append(out, th.dim.Render(fit(footer, w)))
+	if flash != "" {
+		out = append(out, th.accent.Render(flashLine(flash, w)))
+	} else {
+		out = append(out, th.dim.Render(fit(footer, w)))
+	}
 	return strings.Join(out, "\n")
 }
 

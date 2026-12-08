@@ -898,3 +898,57 @@ func TestRebuildWaitsForAWriter(t *testing.T) {
 		t.Fatal("the rebuild never ran")
 	}
 }
+
+// Contains is the check before a file is created: it goes by where the path
+// really is.
+func TestContains(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "notes")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "out")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside := []string{
+		root,
+		filepath.Join(root, "a.md"),
+		filepath.Join(root, "sub", "deep", "new", "a.md"),
+		filepath.Join(outside, "..", "notes", "a.md"),
+	}
+	out := []string{
+		filepath.Join(outside, "a.md"),
+		filepath.Join(base, "notes-2", "a.md"),
+		filepath.Join(base, "notesa.md"),
+		base,
+	}
+	if err := os.Symlink(root, filepath.Join(outside, "link")); err == nil {
+		inside = append(inside, filepath.Join(outside, "link"), filepath.Join(outside, "link", "a.md"),
+			filepath.Join(outside, "link", "sub", "new", "a.md"))
+		// A link inside the folder that points out of it leads out of it.
+		if err := os.Symlink(outside, filepath.Join(root, "away")); err == nil {
+			out = append(out, filepath.Join(root, "away", "a.md"))
+		}
+		// A dangling link is the link itself, wherever it points.
+		os.Symlink(filepath.Join(root, "missing.md"), filepath.Join(outside, "dangling.md"))
+		out = append(out, filepath.Join(outside, "dangling.md"))
+	}
+	for _, p := range inside {
+		if !Contains(root, p) {
+			t.Errorf("%s is not seen as inside %s", p, root)
+		}
+	}
+	for _, p := range out {
+		if Contains(root, p) {
+			t.Errorf("%s is seen as inside %s", p, root)
+		}
+	}
+	// A root that is gone contains nothing that exists elsewhere.
+	if Contains(filepath.Join(base, "gone"), filepath.Join(outside, "a.md")) {
+		t.Error("a missing root contains a path")
+	}
+}

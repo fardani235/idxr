@@ -120,3 +120,36 @@ func TestTheMailSettingsAreSavedAndRead(t *testing.T) {
 		t.Fatalf("%s", data)
 	}
 }
+
+func TestStateDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", "/xdg/state")
+	if d, err := StateDir(); err != nil || d != filepath.Join("/xdg/state", "idxr") {
+		t.Fatalf("%q %v", d, err)
+	}
+	// A relative value is ignored, and so is an empty one.
+	want := filepath.Join(home, ".local", "state", "idxr")
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		want = filepath.Join(home, "Library", "Application Support", "idxr")
+	case "windows":
+		t.Skip("the user configuration directory is not under HOME")
+	}
+	for _, value := range []string{"relative/state", "./state", ""} {
+		t.Setenv("XDG_STATE_HOME", value)
+		if d, err := StateDir(); err != nil || d != want {
+			t.Fatalf("XDG_STATE_HOME=%q: %q %v", value, d, err)
+		}
+	}
+	// Nothing is created by asking.
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("the home directory holds %v", entries)
+	}
+	// With no home directory there is none, and that is an error, not a
+	// path relative to wherever the program was started.
+	t.Setenv("HOME", "")
+	if d, err := StateDir(); err == nil {
+		t.Fatalf("got %q with no home directory", d)
+	}
+}

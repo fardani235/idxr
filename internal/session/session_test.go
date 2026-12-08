@@ -75,6 +75,7 @@ func (w *world) options() Options {
 	return Options{
 		ConfigPath: w.cfgPath,
 		CacheBase:  w.cache,
+		StateDir:   filepath.Join(w.base, "state", "idxr"),
 		Getenv:     func(string) string { return "" },
 		SecretsFor: func(string) llm.SecretStore { return w.secrets },
 	}
@@ -189,11 +190,15 @@ func TestOpenRefusesAFolderThatHoldsTheCacheOrConfiguration(t *testing.T) {
 	if err := os.MkdirAll(w.cache, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(w.base, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	before := tree(t, w.base)
 	for name, opts := range map[string]Options{
 		"configured folder": w.options(),
 		"folder override":   func() Options { o := w.options(); o.Folder = filepath.Dir(w.cfgPath); return o }(),
 		"cache only":        func() Options { o := w.options(); o.Folder = filepath.Join(w.base, "cache"); return o }(),
+		"state only":        func() Options { o := w.options(); o.Folder = filepath.Join(w.base, "state"); return o }(),
 	} {
 		_, err := Open(opts)
 		if err == nil || !strings.Contains(err.Error(), "contains idxr's own directory") {
@@ -692,5 +697,55 @@ func TestIndexerCarriesThePriceAndTheRemoteRule(t *testing.T) {
 	if s3, err := Open(opts); err == nil || !strings.Contains(err.Error(), "search.embedding_price_per_million") || !strings.Contains(err.Error(), "IDXR_EMBED_PRICE") {
 		s3.Close()
 		t.Fatalf("a negative price was accepted: %v", err)
+	}
+}
+
+// The state directory is where the terminal writes a copied citation and an
+// exported answer. A folder that contains it is refused, by its real place.
+func TestCheckFolderRefusesAFolderThatHoldsTheStateDirectory(t *testing.T) {
+	w := newWorld(t)
+	state := filepath.Join(w.notes, "sub", "state", "idxr")
+	if _, err := CheckFolder(w.notes, w.cache, w.cfgPath, state); err == nil || !strings.Contains(err.Error(), "contains idxr's own directory "+state) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(w.notes, "sub")); err == nil {
+		t.Fatal("the check created the directory")
+	}
+	// Outside the folder it is accepted.
+	if root, err := CheckFolder(w.notes, w.cache, w.cfgPath, filepath.Join(w.base, "state", "idxr")); err != nil || root != w.notes {
+		t.Fatalf("got %q, %v", root, err)
+	}
+	// Reached through a link that points into the folder.
+	link := filepath.Join(w.base, "state-link")
+	if err := os.Symlink(w.notes, link); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	if _, err := CheckFolder(w.notes, w.cache, w.cfgPath, filepath.Join(link, "idxr")); err == nil {
+		t.Fatal("a linked state directory inside the folder was accepted")
+	}
+
+	// With no override the directory comes from the environment.
+	t.Setenv("XDG_STATE_HOME", filepath.Join(w.notes, "xdg"))
+	if _, err := CheckFolder(w.notes, w.cache, w.cfgPath, ""); err == nil || !strings.Contains(err.Error(), "XDG_STATE_HOME") {
+		t.Fatalf("got %v", err)
+	}
+	if got := StateDir(""); got != filepath.Join(w.notes, "xdg", "idxr") {
+		t.Fatalf("StateDir = %q", got)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(w.base, "xdg"))
+	if _, err := CheckFolder(w.notes, w.cache, w.cfgPath, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Open refuses it the same way, before anything is created.
+	t.Setenv("XDG_STATE_HOME", filepath.Join(w.notes, "xdg"))
+	w.configure(nil)
+	opts := w.options()
+	opts.StateDir = ""
+	before := tree(t, w.base)
+	if _, err := Open(opts); err == nil || !strings.Contains(err.Error(), "contains idxr's own directory") {
+		t.Fatalf("got %v", err)
+	}
+	if after := tree(t, w.base); after != before {
+		t.Fatalf("a refused folder was written to:\n%s\n---\n%s", before, after)
 	}
 }

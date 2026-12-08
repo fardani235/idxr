@@ -48,6 +48,10 @@ type exchange struct {
 	body     bodyMode
 	raw      string // text streamed so far
 	text     string // finished answer with its citation markers checked
+	// partial says the answer is not whole: it was stopped, cut off at the
+	// size limit, or ended by a stream error. A partial answer is shown and
+	// never exported.
+	partial bool
 	// hits are the chunks retrieved for the question, in prompt order:
 	// citation n is hits[n-1].
 	hits []search.Hit
