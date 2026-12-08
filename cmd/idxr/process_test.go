@@ -102,7 +102,7 @@ func newMachine(t *testing.T, notes func(dir string), configure func(*config.Con
 	}
 	// The configuration is what the setup screen would have saved.
 	cfg := config.Default()
-	cfg.Folder = m.notes
+	setFolder(&cfg, m.notes)
 	if configure != nil {
 		configure(&cfg)
 	}
@@ -603,7 +603,7 @@ func TestHeadlessDoctor(t *testing.T) {
 	r = m.run("", "doctor", "--json")
 	wantStatus(t, r, exitFailure)
 	doc, keys := document(t, r.stdout)
-	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 9 {
+	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 10 {
 		t.Fatalf("%v", doc)
 	}
 	// Not even the configuration or cache directory was created.
@@ -777,10 +777,10 @@ func TestReadmeDoctorSection(t *testing.T) {
 			real = append(real, line)
 		}
 	}
-	if len(shown) != 10 || len(real) != 10 {
+	if len(shown) != 11 || len(real) != 11 {
 		t.Fatalf("README shows %d lines, the program writes %d:\n%s", len(shown), len(real), outputs["./idxr doctor"])
 	}
-	for i := range real[:9] {
+	for i := range real[:10] {
 		// Past the status, the name and its column are the same.
 		if name(shown[i])[6:] != name(real[i])[6:] {
 			t.Errorf("line %d: README %q, program %q", i+1, name(shown[i]), name(real[i]))
@@ -791,8 +791,8 @@ func TestReadmeDoctorSection(t *testing.T) {
 			t.Errorf("line %d: README shows the status %q", i+1, status)
 		}
 	}
-	if !strings.HasSuffix(real[9], " skip") || !strings.HasSuffix(shown[9], " skip") || !strings.Contains(shown[9], " ok, ") {
-		t.Errorf("summary: README %q, program %q", shown[9], real[9])
+	if !strings.HasSuffix(real[10], " skip") || !strings.HasSuffix(shown[10], " skip") || !strings.Contains(shown[10], " ok, ") {
+		t.Errorf("summary: README %q, program %q", shown[10], real[10])
 	}
 
 	// The JSON example has the keys the program writes, at both levels.
@@ -942,8 +942,13 @@ func TestReadmeConfigSection(t *testing.T) {
 	}
 	for i := range real {
 		label, _, _ := strings.Cut(real[i], " ")
-		if label == "configuration" || label == "folder" {
-			if !strings.HasPrefix(shown[i], real[i][:15]) {
+		if label == "configuration" || label == "folder" || label == "workspaces" {
+			// The paths are this machine's; the label and the name are not.
+			n := 15
+			if label == "workspaces" {
+				n = len("workspaces     default  ")
+			}
+			if !strings.HasPrefix(shown[i], real[i][:n]) {
 				t.Errorf("line %d: README %q, program %q", i+1, shown[i], real[i])
 			}
 			continue

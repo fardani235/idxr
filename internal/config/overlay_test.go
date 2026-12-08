@@ -13,8 +13,12 @@ func env(m map[string]string) func(string) string {
 
 func str(s string) *string { return &s }
 
+// base is a normalized configuration with two workspaces; "file" is active,
+// so the folder of a run is /file.
 func base() Config {
 	c := Default()
+	c.Workspaces = []Workspace{{Name: "file", Folder: "/file"}, {Name: "work", Folder: "/work"}}
+	c.Active = "file"
 	c.Folder = "/file"
 	return c
 }
@@ -22,7 +26,7 @@ func base() Config {
 // Task 2.1: each variable and each flag sets its own field.
 func TestApplyEveryVariableAndFlag(t *testing.T) {
 	values := map[string]string{
-		"IDXR_FOLDER": "/env", "IDXR_CHAT": "remote", "IDXR_LOCAL_MODEL": "llama3.2", "IDXR_REMOTE_MODEL": "gpt-x",
+		"IDXR_WORKSPACE": "work", "IDXR_FOLDER": "/env", "IDXR_CHAT": "remote", "IDXR_LOCAL_MODEL": "llama3.2", "IDXR_REMOTE_MODEL": "gpt-x",
 		"IDXR_LOCAL_URL": "http://127.0.0.1:9", "IDXR_REMOTE_URL": "https://api.example.com/v1",
 		"IDXR_SEARCH": "hybrid", "IDXR_EMBED_BACKEND": "remote", "IDXR_EMBED_MODEL": "embed-local",
 		"IDXR_REMOTE_EMBED_MODEL": "embed-remote", "IDXR_CONTEXT_TOKENS": "32768",
@@ -33,7 +37,8 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
 	}
 	want := base()
-	want.Folder = "/env"
+	want.Selected = "work"
+	want.Folder = "/env" // a folder for the run wins over the workspace
 	want.Chat = Chat{Backend: "remote", LocalModel: "llama3.2", RemoteModel: "gpt-x", ContextTokens: 32768}
 	want.Local.URL, want.Remote.URL = "http://127.0.0.1:9", "https://api.example.com/v1"
 	want.Search = Search{Mode: "hybrid", EmbeddingBackend: "remote", EmbeddingModel: "embed-local", RemoteEmbeddingModel: "embed-remote",
@@ -49,7 +54,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 	}
 
 	o := Overrides{
-		Folder: str("/env"), Chat: str("remote"), LocalModel: str("llama3.2"), RemoteModel: str("gpt-x"),
+		Workspace: str("work"), Folder: str("/env"), Chat: str("remote"), LocalModel: str("llama3.2"), RemoteModel: str("gpt-x"),
 		LocalURL: str("http://127.0.0.1:9"), RemoteURL: str("https://api.example.com/v1"),
 		Search: str("hybrid"), EmbeddingBackend: str("remote"), EmbeddingModel: str("embed-local"),
 		RemoteEmbeddingModel: str("embed-remote"), ContextTokens: str("32768"),
@@ -60,7 +65,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("from the flags: %v\n%+v\n%+v", err, got, want)
 	}
-	if s := Sources(nil, o); len(s) != len(EnvNames()) || s[0] != "--folder" {
+	if s := Sources(nil, o); len(s) != len(EnvNames()) || s[0] != "--workspace" {
 		t.Fatalf("sources %v", s)
 	}
 }

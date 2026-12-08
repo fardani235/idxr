@@ -119,11 +119,19 @@ func needPdftotext(t *testing.T) {
 	}
 }
 
+// setFolder makes folder the configuration's only workspace, active, as the
+// setup screen saves it.
+func setFolder(cfg *config.Config, folder string) {
+	cfg.Workspaces = []config.Workspace{{Name: config.DefaultWorkspace, Folder: folder}}
+	cfg.Active = config.DefaultWorkspace
+	cfg.Folder = folder
+}
+
 // configure writes a configuration for the notes folder, changed by fn.
 func (w *world) configure(fn func(*config.Config)) config.Config {
 	w.t.Helper()
 	cfg := config.Default()
-	cfg.Folder = w.notes
+	setFolder(&cfg, w.notes)
 	if fn != nil {
 		fn(&cfg)
 	}

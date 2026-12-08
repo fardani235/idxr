@@ -9,6 +9,10 @@ terminal, and a third reports what the machine is missing.
 The corpus stays on the machine unless you choose a remote backend. There is no
 server, no daemon, no database service, and no upload.
 
+Several folders can be kept as named workspaces, such as personal notes, a
+work folder, and a project, and switched between without editing anything;
+see [Workspaces](#workspaces).
+
 ## What it does
 
 - Indexes one folder of `.md`, `.markdown`, and `.pdf` files into a local SQLite
@@ -91,9 +95,10 @@ The result is one statically linked binary with no runtime to install.
 ```
 
 With no configuration, idxr opens a setup screen and indexes nothing until you
-confirm. The folder argument is optional; it fills in the folder field. The
-screen asks for three things and shows, for each option, whether it is
-available on this machine and what it provides:
+confirm. The folder argument is optional; it fills in the folder field, and
+saving makes it the first workspace, named `default`. The screen asks for
+three things and shows, for each option, whether it is available on this
+machine and what it provides:
 
 - **Folder to index.**
 - **Chat backend.** None (ranked passages, always available), a local Ollama
@@ -127,6 +132,11 @@ The folder is checked for changes at every start. To change a choice, press
 Changing the chat backend keeps the index. Changing the embedding model marks
 the index as needing a rebuild and says so; press `ctrl+r` to rebuild.
 
+Once there is a configuration, a folder given on the command line is opened
+for that run and is not saved: `./idxr ~/elsewhere` reads the index of that
+folder and leaves the workspaces as they are. To keep several folders and
+switch between them, press `ctrl+g` in the chat; see [Workspaces](#workspaces).
+
 If Ollama listens on another local port, set `OLLAMA_HOST` before the first
 run, for example `OLLAMA_HOST=127.0.0.1:11500`. Only addresses on this machine
 are accepted for the local backend.
@@ -153,8 +163,10 @@ Indexed /home/you/notes: 4 files with text, 12 passages (1 read, 5 unchanged, 0 
 ```
 
 Each file that could not be fully indexed is listed on standard error with
-its reason, and the status is still 0. A folder given as the argument, or
-with `--folder`, is used for that run only and is not saved:
+its reason, and the status is still 0. The commands use the active
+workspace; `--workspace NAME` or `IDXR_WORKSPACE` selects another for a run;
+see [Workspaces](#workspaces). A folder given as the argument, or with
+`--folder`, is used for that run only and is not saved:
 
 ```sh
 ./idxr index ~/notes
@@ -240,11 +252,13 @@ rules of `--out`:
 ./idxr ask --out answer.md --force "what did we decide about pricing"
 ```
 
-Flags go before the folder or the question. Both commands take `--folder`,
-`--json`, and `--quiet`, and `ask` takes `--out` and `--force`; see
-`./idxr index --help` and `./idxr ask --help`.
-`index`, `ask`, and `doctor` are commands only as the first argument, so a
-folder with one of those names is opened in the chat as `./idxr ./index`.
+Flags go before the folder or the question. Both commands take `--workspace`,
+`--folder`, `--json`, and `--quiet`, and `ask` takes `--out` and `--force`;
+see `./idxr index --help` and `./idxr ask --help`. `--workspace` and a
+folder together are a usage error, because each names the corpus.
+`index`, `ask`, `doctor`, `config`, `mail`, and `workspace` are commands only
+as the first argument, so a folder with one of those names is opened in the
+chat as `./idxr ./index` or `./idxr ./workspace`.
 
 ### Output for scripts
 
@@ -535,7 +549,8 @@ without a terminal: it shows the settings, checks them, and writes the file.
 ```
 
 ```text
-configuration  /home/you/.config/idxr/config.json, version 1
+configuration  /home/you/.config/idxr/config.json, version 2
+workspaces     default  /home/you/notes  (active)
 folder         /home/you/notes
 chat           none, context window automatic (0)
 search         keyword, tokenizer english, embedding price not set (0), re-ranking off
@@ -557,11 +572,18 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":1,"folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
-and `ask`; the version of the configuration is `config.version`. `problems`
+and `ask`; the version of the configuration is `config.version`.
+`config.workspaces` and `config.active` are the list and the active name as
+the file holds them; `config.folder` is the folder the settings use: the
+selected workspace's, or a folder given for the run. With more than one
+workspace the text form lists each on its own line, marks the file's active
+one, and marks the one `--workspace` or `IDXR_WORKSPACE` selected when it is
+another. `config` checks every workspace's folder, so a folder that went
+missing is a problem even when another workspace is selected. `problems`
 holds one sentence per problem, and `config` is `null` when the file cannot
 be read. The `credential` names say where the API key is looked for. The key
 itself is never a setting and is never printed. `mail` is the account
@@ -576,7 +598,8 @@ their flags. A variable that is empty is not set.
 
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
-| `IDXR_FOLDER` | `--folder` | `folder` | the folder to index |
+| `IDXR_WORKSPACE` | `--workspace` | selects one of `workspaces` | a workspace name; the file's `active` stays as it is |
+| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace |
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
@@ -593,8 +616,13 @@ their flags. A variable that is empty is not set.
 | `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
 
-`index`, `ask`, and `doctor` take only `--folder`, which overrides
-`IDXR_FOLDER` for that run. A value idxr does not understand stops the
+`index`, `ask`, and `doctor` take only `--workspace` and `--folder`, which
+override `IDXR_WORKSPACE` and `IDXR_FOLDER` for that run; they refuse the
+two flags together. A folder, from `IDXR_FOLDER` or `--folder`, wins over a
+workspace, from `IDXR_WORKSPACE` or `--workspace`: `IDXR_WORKSPACE=work idxr
+index --folder ~/notes` indexes `~/notes`. A workspace name the file does not
+hold stops the command with status 1 and names `idxr workspace list`. A
+value idxr does not understand stops the
 command, and the message names the variable or flag it came from. `doctor`
 names the variables that changed the configuration, and `config` lists them
 on an `overrides` line.
@@ -622,16 +650,28 @@ as `config` does, and writes it. Settings that are not given keep their
 value. An empty model flag (`--local-model ""`) clears that model; any other
 flag needs a value. The file is replaced in one step and has mode `0600`.
 
+The folder is written into a workspace: the one `--workspace` or
+`IDXR_WORKSPACE` names, or else the active one, and `active` does not change.
+When the file holds no workspace, one named `default` is created and made
+active. The environment is written too, as every other setting is:
+`IDXR_WORKSPACE=work IDXR_FOLDER=~/w idxr config set` changes the `work`
+workspace's folder to `~/w`. To add, rename, or remove a workspace, use
+`idxr workspace`.
+
 Nothing is written, and the status is 1, when:
 
 - a value is not valid;
 - the folder does not exist, is not a folder, or contains idxr's own cache,
   configuration, or state directory, because idxr never writes inside the
   folder it indexes;
+- the folder is another workspace's folder;
+- the workspace named does not exist;
 - the file is not valid, or was written by a newer idxr.
 
 The folder is written as an absolute path with symbolic links resolved, as
-the setup screen writes it.
+the setup screen writes it. The folders of the other workspaces need not
+exist for a write: a drive that is away does not stop a change to another
+setting.
 
 ### A configuration that sends data out
 
@@ -656,17 +696,103 @@ missing key.
 
 ### The version of the file
 
-The file records a `version`, now 1. A file from before the version is read
-as it is and migrated in memory; the next write, by the setup screen or by
-`config set`, records the version. Reading never writes, so
+The file records a `version`, now 2. A file of an older version is read as
+it is and migrated in memory; the next write, by the setup screen, `config
+set`, or `workspace`, records the version. Reading never writes, so
 `./idxr config set` with no flags is the way to migrate a file in place. The
 `configuration` line of `config` shows the version the file records, and says
-`version 0, read as 1` when an older file was migrated in memory.
+`version 1, read as 2` when an older file was migrated in memory.
+
+Version 2 holds a list of workspaces where version 1 held one `folder`. A
+version 1 file's folder becomes one workspace named `default`, which is
+active, and the `folder` key is removed at the next write; a `~` at its start
+is expanded once. A file with no folder, or an empty one, becomes an empty
+list. A `folder` that is neither text nor null stops the file from being
+read, and the message quotes it. A file that already holds a `workspaces`
+list keeps the list and drops the `folder`.
+
+The upgrade changes nothing in the cache: the index is kept for the folder,
+not for the workspace, so the same folder finds the same index before and
+after. An older idxr refuses a version 2 file, because it is newer than the
+version that idxr knows. To go back to an older idxr, restore a copy of the
+version 1 file (or write `{"version": 1, "folder": "/home/you/notes"}` with
+the other settings); its index still matches its folder.
 
 A file with a newer version than this idxr knows is refused, with both
 versions named, and is not written by anything: use the newer idxr. Keys
 that this idxr does not know are kept through every write, at every level,
 so an older idxr that reads the file ignores `version` and keeps it.
+
+## Workspaces
+
+A workspace is a name for a folder. The configuration keeps an ordered list
+of them and names the active one, which the chat and the commands open. The
+index is kept for the folder, as it always was, so a workspace is only a
+label: renaming one changes no file, removing one deletes nothing, and adding
+a folder again finds its index without reading the folder again.
+
+```sh
+./idxr workspace add work ~/work-notes
+./idxr workspace list
+```
+
+```text
+* default  /home/you/notes
+  work     /home/you/work-notes
+```
+
+| Command | What it does |
+| --- | --- |
+| `idxr workspace list` | prints each name and folder; `*` marks the active one; writes nothing |
+| `idxr workspace add NAME FOLDER` | adds a workspace; the first one added to an empty list is made active |
+| `idxr workspace rename OLD NEW` | renames it; the active name follows; the folder and the index stay |
+| `idxr workspace remove NAME` | takes it off the list; removing the active one makes the first remaining one active; nothing on disk is deleted |
+| `idxr workspace use NAME` | makes it the active one |
+
+A name is 1 to 64 ASCII letters, digits, `.`, `_`, or `-`, and starts with a
+letter or a digit. Names are compared ignoring case, so `Work` and `work` are
+one name, and the spelling stored is the one shown. Each workspace has its
+own folder: `add`, `config set`, and the setup screen refuse a folder another
+workspace names, compared as an absolute path with `.`, `..`, a trailing `/`,
+and symbolic links resolved. `add` checks the folder as setup does: it must
+exist, be a folder, and not hold idxr's own cache, configuration, or state
+directory. It may not be, hold, or lie inside the mail folder either. `use`
+refuses a workspace whose folder is missing, and the active workspace stays.
+
+Each command reads the configuration file, changes the list, and writes the
+file once, in one step, keeping keys this idxr does not know. With `--json`
+it writes one document to standard output, with the list as it is after the
+command:
+
+```json
+{"version":1,"command":"workspace","ok":true,"workspaces":[{"name":"default","folder":"/home/you/notes"},{"name":"work","folder":"/home/you/work-notes"}],"active":"default","error":""}
+```
+
+The status is 0 when it is done, 1 when the change cannot be made (the name
+or the folder is refused, the name does not exist, or the file cannot be read
+or written), and 2 for a usage error, including no subcommand.
+
+A run selects a workspace without changing the active one. `index`, `ask`,
+`doctor`, and `config` take `--workspace NAME`, and read `IDXR_WORKSPACE`; the
+flag wins over the variable. A folder for one run, from `--folder`, the
+argument of `index`, or `IDXR_FOLDER`, wins over both and is not saved; with
+`--workspace` on the same command line it is a usage error, so one choice
+cannot silently replace the other.
+
+In the chat, `ctrl+g` opens the workspace screen; the setup screen opens it
+with the same key. `enter` makes the highlighted workspace active and opens
+its folder: an answer being written is stopped, and the transcript, the
+filters, and the question being typed are cleared, because their citations
+belong to the other folder. When the choice cannot be written, the open
+folder stays and the screen says why. `a` adds a workspace (a name, then a
+folder; `ctrl+o` browses), `r` renames one, and `d` removes one after asking
+for `y`. `esc` goes back without writing anything. The setup screen changes
+the active workspace's folder and has no name field.
+
+Model, search, tokenizer, credential, and mail settings are global: one set
+for every workspace. A workspace whose folder is on a drive that is away
+still loads; `config` reports it, `doctor` marks it `skip` unless it is the
+one examined, and a run that selects it stops.
 
 ## The keyword tokenizer
 
@@ -1061,7 +1187,8 @@ what it lacks, instead of one error at a time:
 ```text
 ok    runtime          idxr 1.2.0, go1.26.11, linux/amd64
 ok    configuration    /home/you/.config/idxr/config.json
-ok    folder           /home/you/notes, 6 supported files
+ok    workspaces       2 workspaces, default is active
+ok    folder           workspace default: /home/you/notes, 6 supported files
 warn  pdftotext        not installed; PDF files will be reported as unreadable, and Markdown files are still indexed
       hint             install poppler (the package is often named poppler-utils)
 ok    index            /home/you/.cache/idxr/3f0c9a1d5b7e2468ace013579bdf2468/index.sqlite, 4 files, 12 passages, english tokenizer
@@ -1070,7 +1197,7 @@ ok    local service    http://localhost:11434, 2 models
 fail  chat model       llama3.2 is not offered by the local service
       hint             ollama pull llama3.2
 skip  embedding model  keyword search is configured
-6 ok, 1 warn, 1 fail, 1 skip
+7 ok, 1 warn, 1 fail, 1 skip
 ```
 
 Each check has one status. `ok` is fine, `warn` is something that still
@@ -1082,7 +1209,9 @@ line below it. The last line counts the statuses.
 |---|---|---|
 | runtime | | |
 | configuration | missing, or not valid | |
-| folder | missing, not a folder, unreadable, or it contains idxr's own cache, configuration, or state directory | no Markdown or PDF file |
+| workspaces | | |
+| workspace | | (status `skip`) one line for each workspace not examined whose folder is missing |
+| folder | missing, not a folder, unreadable, or it contains idxr's own cache, configuration, or state directory; the workspace named does not exist; or there is no workspace and no folder | no Markdown or PDF file |
 | pdftotext | | not installed, or it reports no version |
 | index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is; or it records a keyword tokenizer this build does not know, which the next `idxr index` repairs | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
 | disk | less than 1 MiB free for the cache | less than 256 MiB free |
@@ -1106,6 +1235,15 @@ means the window is not known and 8192 is used; see
 `IDXR_` variables of [Configuration](#configuration). When a variable is
 set, the configuration check names it.
 
+The `workspaces` line counts the workspaces and names the active one, and
+the one examined when that is another. The folder check names the workspace
+it examined. A missing folder of the examined workspace is a `fail` whose
+hint names `idxr workspace list`, `IDXR_WORKSPACE`, and `IDXR_FOLDER`; a
+missing folder of another workspace is a `workspace` line with the status
+`skip`, so a drive that is away does not fail the report. An empty list
+fails the folder check with the setup hint. `--workspace NAME`, or
+`IDXR_WORKSPACE`, examines another workspace.
+
 `doctor` runs before the first setup too. With no configuration, that is the
 failed check, the checks that need it are skipped, and the rest still run. A
 folder given with `--folder` is examined instead of the configured one:
@@ -1126,7 +1264,7 @@ other commands:
 ```
 
 `checks` holds every check in report order; the example shows two of the
-nine. `ok` is true and `error` is empty exactly when the status is 0.
+ten, or more with a `workspace` line. `ok` is true and `error` is empty exactly when the status is 0.
 
 | Status | Meaning |
 |---|---|
@@ -1224,8 +1362,11 @@ In the chat:
 | `tab` | move focus to the transcript (and from there into the source view) |
 | `pgup` / `pgdn`, `up` / `down` | scroll the transcript |
 | `ctrl+s` | settings |
+| `ctrl+g` | workspaces: choose, add, rename, or remove one; see [Workspaces](#workspaces) |
 | `ctrl+r` | re-index |
 | `ctrl+c` | quit |
+
+`ctrl+g` is used rather than `ctrl+w`, which deletes a word in the question.
 
 With the transcript focused:
 
@@ -1514,6 +1655,17 @@ are added, and nothing is read or embedded again.
 
 ## Limits
 
+- **Workspaces share one active choice and one file.** The active workspace
+  is one setting for every terminal and command on the machine: `use` in one
+  shell changes what the next start opens in all of them, and a run that
+  wants another workspace names it with `--workspace` or `IDXR_WORKSPACE`.
+  Two changes to the list made at the same moment can lose one, because each
+  reads the file, changes it, and writes it whole; the last write wins. There
+  is no lock. A workspace whose folder is on a drive that is away stays in
+  the list; `config` then exits with status 1 until the drive is back or the
+  workspace is removed. A folder that moves is a new folder: its index is
+  built again, as before workspaces. Model, search, and mail settings are
+  global, not per workspace.
 - **Approximate search can miss a passage.** Above 100,000 embedded passages
   meaning-based search reads 16 lists of the approximate index, not every
   passage; see

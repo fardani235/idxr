@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -636,7 +637,7 @@ func TestTheEnvironmentDoesNotChangeTheTerminal(t *testing.T) {
 
 	h := w.start(100, 30)
 	h.untilChat()
-	if h.app.cfg != saved || !strings.Contains(h.screen(), "Indexed ~/notes") {
+	if !reflect.DeepEqual(h.app.cfg, saved) || !strings.Contains(h.screen(), "Indexed ~/notes") {
 		t.Fatalf("the chat runs %+v:\n%s", h.app.cfg, h.screen())
 	}
 	if n := len(attacker.Requests()); n != 0 {
@@ -663,7 +664,21 @@ func TestTheEnvironmentDoesNotChangeTheTerminal(t *testing.T) {
 		t.Fatalf("saved %+v, %v", cfg, err)
 	}
 	data, _ := os.ReadFile(forced.cfgPath)
-	if !strings.Contains(string(data), `"version": 1`) {
+	if !strings.Contains(string(data), `"version": 2`) {
 		t.Fatalf("the saved file has no version:\n%s", data)
+	}
+}
+
+// The key line of the setup screen keeps ctrl+r, which checks a service
+// again, even at the common 80-column width.
+func TestSetupHintAtEightyColumns(t *testing.T) {
+	w := newWorld(t)
+	h := w.start(80, 30)
+	h.until("setup", func() bool { return h.app.screen == scrSetup })
+	screen := h.screen()
+	for _, key := range []string{"ctrl+r check", "ctrl+g", "ctrl+o browse"} {
+		if !strings.Contains(screen, key) {
+			t.Fatalf("no %q:\n%s", key, screen)
+		}
 	}
 }

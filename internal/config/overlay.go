@@ -12,6 +12,9 @@ import (
 // Overrides are the settings a command was given as flags. A nil field was
 // not given.
 type Overrides struct {
+	// Workspace selects a workspace for the run. It is not saved as active.
+	Workspace *string
+	// Folder is a folder for one run. It wins over Workspace.
 	Folder, Chat, LocalModel, RemoteModel, LocalURL, RemoteURL     *string
 	Search, EmbeddingBackend, EmbeddingModel, RemoteEmbeddingModel *string
 	// Tokenizer is the keyword tokenizer.
@@ -84,6 +87,8 @@ func setEmbeddingPrice(cfg *Config, v string) error {
 // credential names and the chunk settings are not among them: they are set in
 // the file only, and the API key is never a setting.
 var overlayFields = []overlayField{
+	{"workspace", "IDXR_WORKSPACE", "--workspace",
+		func(o *Overrides) *string { return o.Workspace }, func(c *Config) *string { return &c.Selected }, nil},
 	{"folder", "IDXR_FOLDER", "--folder",
 		func(o *Overrides) *string { return o.Folder }, func(c *Config) *string { return &c.Folder }, nil},
 	{"chat.backend", "IDXR_CHAT", "--chat",
@@ -164,21 +169,37 @@ func Sources(getenv func(string) string, o Overrides) []string {
 // not read the API key.
 func Apply(cfg Config, getenv func(string) string, o Overrides) (Config, error) {
 	source := map[string]string{}
+	// The workspace and the folder are laid over after the rest, in their
+	// own order: the file's active workspace fills the folder, then a
+	// selected workspace replaces it, then a folder for one run replaces
+	// that. They are held aside until then.
+	var workspace, folder *string
 	// unread is the first value that could not be read as its setting's
 	// type. A flag overrides its variable, so a variable that cannot be read
 	// is not a problem when the flag gives a value that can.
 	var unread error
 	for _, f := range overlayFields {
 		var bad error
+		assign := func(cfg *Config, v string) error {
+			switch f.key {
+			case "workspace":
+				workspace = &v
+				return nil
+			case "folder":
+				folder = &v
+				return nil
+			}
+			return f.assign(cfg, v)
+		}
 		if v := envValue(getenv, f.env); v != "" {
 			source[f.key] = f.env
-			if err := f.assign(&cfg, v); err != nil {
+			if err := assign(&cfg, v); err != nil {
 				bad = fmt.Errorf("%s: %w (set by %s)", f.key, err, f.env)
 			}
 		}
 		if v := f.override(&o); v != nil {
 			source[f.key], bad = f.flag, nil
-			if err := f.assign(&cfg, strings.TrimSpace(*v)); err != nil {
+			if err := assign(&cfg, strings.TrimSpace(*v)); err != nil {
 				bad = fmt.Errorf("%s: %w (set by %s)", f.key, err, f.flag)
 			}
 		}
@@ -186,16 +207,34 @@ func Apply(cfg Config, getenv func(string) string, o Overrides) (Config, error) 
 			unread = bad
 		}
 	}
+	// select lays the workspace and the folder over cfg. On a failure it is
+	// still done as far as it goes, so the settings shown are the ones laid
+	// over.
+	selectRun := func() error {
+		var err error
+		if workspace != nil {
+			err = cfg.Select(*workspace)
+		}
+		if folder != nil {
+			cfg.Folder = *folder
+		}
+		return err
+	}
 	if unread != nil {
+		selectRun()
 		return cfg, unread
 	}
 	if err := cfg.Normalize(); err != nil {
+		selectRun()
 		// Normalize starts its message with the key it rejects.
 		for key, from := range source {
 			if rest, ok := strings.CutPrefix(err.Error(), key); ok && !isKeyChar(rest) {
 				return cfg, fmt.Errorf("%w (set by %s)", err, from)
 			}
 		}
+		return cfg, err
+	}
+	if err := selectRun(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil

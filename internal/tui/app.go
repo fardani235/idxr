@@ -39,7 +39,9 @@ type Env struct {
 	Getenv func(string) string
 	// Detect overrides machine detection for the setup screen.
 	Detect Detector
-	// FolderArg is a folder given on the command line.
+	// FolderArg is a folder given on the command line. With a configuration
+	// it is opened for this run and not saved; on a first run it pre-fills
+	// the setup screen.
 	FolderArg string
 	// ForceSetup opens the setup screen even when a configuration exists.
 	ForceSetup bool
@@ -93,6 +95,7 @@ const (
 	scrChat
 	scrSource
 	scrFatal
+	scrWorkspaces
 )
 
 type focus int
@@ -116,6 +119,8 @@ type App struct {
 	cfg        config.Config
 	configured bool
 	setup      setupModel
+	// ws is the workspace screen.
+	ws workspaceModel
 
 	// The open index. sess owns it; the fields below are what the screens
 	// read.
@@ -192,21 +197,21 @@ func (a *App) Init() tea.Cmd {
 			"\n\nFix the file, or delete it to run setup again.")
 		return tea.Batch(cmds...)
 	}
-	folderChanged := false
-	if a.env.FolderArg != "" {
-		if root, rerr := index.ResolveRoot(a.env.FolderArg); rerr != nil || root != cfg.Folder {
-			folderChanged = true
-		}
-	}
 	if !exists {
 		cfg.Local.URL = localURLFromEnv(a.env.Getenv, cfg.Local.URL)
 	}
-	// A file without a folder is a first run as well: idxr mail setup and
-	// idxr config set can write one before the setup screen has run.
-	first := !exists || strings.TrimSpace(cfg.Folder) == ""
-	if first || a.env.ForceSetup || folderChanged {
+	// A file without a workspace is a first run as well: idxr mail setup and
+	// idxr config set can write one before the setup screen has run, and the
+	// last workspace can be removed. A folder given on the command line
+	// pre-fills setup then; otherwise it is opened for this run only.
+	first := !exists || len(cfg.Workspaces) == 0
+	if first || a.env.ForceSetup {
 		a.cfg, a.configured = cfg, !first
-		cmds = append(cmds, a.openSetup(first, a.env.FolderArg))
+		folderArg := ""
+		if first {
+			folderArg = a.env.FolderArg
+		}
+		cmds = append(cmds, a.openSetup(first, folderArg))
 		return tea.Batch(cmds...)
 	}
 	a.cfg, a.configured = cfg, true
@@ -264,6 +269,7 @@ func (a *App) openIndex() error {
 		SecretsFor: a.env.SecretsFor,
 		PDF:        a.env.PDF,
 		Config:     &cfg,
+		Folder:     a.env.FolderArg,
 		Confirmed:  a.egressConfirmed,
 	})
 	var refused *session.EgressError
@@ -347,6 +353,8 @@ type setupSavedMsg struct {
 // keyring and only there: the configuration type has no field for it.
 func (a *App) save() tea.Cmd {
 	cfg := a.setup.result()
+	// The configuration kept in memory is the one the file will hold.
+	normErr := cfg.Normalize()
 	typed := strings.TrimSpace(a.setup.key.Value())
 	uses := a.setup.usesRemote()
 	a.setup.key.SetValue("")
@@ -354,6 +362,16 @@ func (a *App) save() tea.Cmd {
 	env := a.env
 	return func() tea.Msg {
 		msg := setupSavedMsg{cfg: cfg}
+		if normErr != nil {
+			msg.err = normErr
+			return msg
+		}
+		// Another workspace reached through a symbolic link is the same
+		// folder, and would share the index.
+		if other := session.WorkspaceAt(cfg, cfg.Folder, cfg.Active); cfg.Folder != "" && other != "" {
+			msg.err = fmt.Errorf("the folder %s is the folder of the workspace %s already; a folder may be used once", cfg.Folder, other)
+			return msg
+		}
 		store := env.secrets(cfg)
 		envKey := env.Getenv != nil && strings.TrimSpace(env.Getenv(cfg.Credential.Env)) != ""
 		switch {
@@ -395,8 +413,14 @@ func (a *App) setupSaved(msg setupSavedMsg) tea.Cmd {
 	if msg.note != "" {
 		a.pending = append(a.pending, note{noteWarn, msg.note})
 	}
-	if !was || old.Folder != a.cfg.Folder || a.store == nil {
-		if was && old.Folder != a.cfg.Folder {
+	// The screen showed, and the person confirmed, the active workspace's
+	// folder. A folder given for this run was not on it, so the run's folder
+	// is dropped and the confirmed one is opened: a confirmation never
+	// reaches a folder the screen did not show.
+	runFolder := a.env.FolderArg != ""
+	a.env.FolderArg = ""
+	if !was || runFolder || old.Folder != a.cfg.Folder || a.store == nil {
+		if runFolder || (was && old.Folder != a.cfg.Folder) {
 			a.tr = newTranscript() // citations of the old folder do not apply
 		}
 		return a.startIndexing()
@@ -451,6 +475,14 @@ func (a *App) startIndexing() tea.Cmd {
 	err := a.openIndex()
 	var refused *session.EgressError
 	switch {
+	case errors.As(err, &refused) && a.env.FolderArg != "":
+		// The setup screen shows the active workspace's folder, not the one
+		// given for this run, so a confirmation there would be given for a
+		// folder the screen did not show. That folder is not opened.
+		a.env.FolderArg = ""
+		return a.backToSetup(session.EgressUnconfirmed + " It was not confirmed for " +
+			safetext.Line(displayPath(refused.Folder)) + ", the folder given for this run, so that folder was not opened. " +
+			"To send from it, add it as a workspace with ctrl+g and confirm it here. Nothing has been sent.")
 	case errors.As(err, &refused):
 		return a.backToSetup(egressRefused)
 	case err != nil:
@@ -678,6 +710,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case setupSavedMsg:
 		return a, a.setupSaved(msg)
+	case workspaceSavedMsg:
+		return a, a.workspaceSaved(msg)
 	case indexProgressMsg:
 		if msg.run != a.idxRun {
 			return a, nil
@@ -728,6 +762,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.updateChat(msg)
 	case scrSource:
 		return a, a.updateSource(msg)
+	case scrWorkspaces:
+		return a, a.updateWorkspaces(msg)
 	}
 	return a, nil
 }
@@ -766,6 +802,8 @@ func (a *App) updateSetup(msg tea.Msg) tea.Cmd {
 			return tea.Quit
 		case "ctrl+r":
 			return a.detect()
+		case workspaceKey:
+			return a.openWorkspaces()
 		case "esc":
 			if a.configured && a.store != nil {
 				return a.openChat()
@@ -802,6 +840,11 @@ func (a *App) View() tea.View {
 		content = a.indexingView()
 	case a.screen == scrSource:
 		content = a.src.view(a.w, a.h, a.th, a.flash)
+	case a.screen == scrWorkspaces:
+		content = a.workspacesView()
+		if a.ws.browse != nil {
+			content = a.ws.browse.overlay(content, a.w, a.h, a.th)
+		}
 	default:
 		content = a.chatView()
 	}

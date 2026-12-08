@@ -13,11 +13,13 @@ hint below a check that needs an action.
 Usage:
   idxr doctor [flags]
 
-It checks the runtime, the configuration, the folder, pdftotext, the index,
-free disk space, the local model service, the chat model, and the embedding
-model. It runs without a configuration: that is then the failed check, and
-the checks that need one are skipped. --folder examines another folder than
-the configured one.
+It checks the runtime, the configuration, the workspaces, the folder,
+pdftotext, the index, free disk space, the local model service, the chat
+model, and the embedding model. It runs without a configuration: that is then
+the failed check, and the checks that need one are skipped. It examines the
+active workspace; --workspace NAME, or IDXR_WORKSPACE, examines another, and
+--folder examines a folder that is in no workspace. Another workspace whose
+folder is missing is reported as skip.
 
 doctor changes nothing: it does not create or update the index, write the
 configuration, or touch the folder. It sends no note text, question, or file
@@ -85,6 +87,8 @@ func runDoctor(e *cmdEnv, args []string) int {
 		return end(exitUsage, c.usage("doctor takes no argument; give a folder with --folder"), true)
 	case c.folderGiven() && strings.TrimSpace(c.folder) == "":
 		return end(exitUsage, c.usage("The folder given with --folder is empty"), true)
+	case c.workspaceProblem(c.folder) != "":
+		return end(exitUsage, c.usage(c.workspaceProblem(c.folder)), true)
 	}
 
 	report := doctor.Run(e.ctx, doctor.Options{
@@ -92,6 +96,7 @@ func runDoctor(e *cmdEnv, args []string) int {
 		ConfigPath: e.configPath,
 		CacheBase:  e.cacheBase,
 		StateDir:   e.stateDir,
+		Workspace:  strings.TrimSpace(c.workspace),
 		Folder:     c.folder,
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,

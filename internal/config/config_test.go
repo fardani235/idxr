@@ -39,7 +39,8 @@ func TestSaveModeAndUnknownKeys(t *testing.T) {
 		t.Fatalf("loaded %+v", cfg)
 	}
 	cfg.Chat.Backend = ChatNone
-	cfg.Folder = "/other"
+	cfg.Workspaces[0].Folder = "/other"
+	cfg.Folder = "/ignored-run-folder"
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +75,14 @@ func TestSaveModeAndUnknownKeys(t *testing.T) {
 	if search["rerank"] != "off" {
 		t.Fatalf("search.rerank was written as %v", search["rerank"])
 	}
-	if raw["folder"] != "/other" {
-		t.Fatalf("folder %v", raw["folder"])
+	// The folder of a run is never written; the workspace holds it.
+	if _, ok := raw["folder"]; ok {
+		t.Fatalf("folder written: %s", data)
+	}
+	ws := raw["workspaces"].([]any)
+	if len(ws) != 1 || ws[0].(map[string]any)["folder"] != "/other" || ws[0].(map[string]any)["name"] != "default" ||
+		raw["active"] != "default" {
+		t.Fatalf("workspaces %s", data)
 	}
 	// No temporary file is left behind.
 	entries, _ := os.ReadDir(filepath.Dir(path))

@@ -45,15 +45,27 @@ const (
 // CurrentVersion is the version of the configuration file this build writes.
 // It moves when a key is renamed, removed, or changes meaning; a new key with
 // a default does not need it. Each step up has a migration in migrations.
-const CurrentVersion = 1
+const CurrentVersion = 2
 
 // Config is everything the setup screen decides.
 type Config struct {
 	// Version is the version of the file's layout. A file without one is
 	// version 0 and is migrated when it is read.
 	Version int `json:"version"`
-	// Folder is the absolute path of the indexed folder.
-	Folder     string     `json:"folder"`
+	// Workspaces are the named corpora, in the order they are shown.
+	Workspaces []Workspace `json:"workspaces"`
+	// Active names the workspace a run uses when none is selected. It is the
+	// first workspace when it names none in the list.
+	Active string `json:"active"`
+	// Folder is the folder this run uses: the selected workspace's, or a
+	// folder given for one run. It is filled from the workspace when it is
+	// empty. It is shown in the config command's document, and is never
+	// written to the file.
+	Folder string `json:"folder"`
+	// Selected is the workspace a run named with --workspace or
+	// IDXR_WORKSPACE. It is not Active: a run does not change which
+	// workspace the next start opens. It is never written.
+	Selected   string     `json:"-"`
 	Chat       Chat       `json:"chat"`
 	Search     Search     `json:"search"`
 	Local      Local      `json:"local"`
@@ -135,8 +147,9 @@ type Chunking struct {
 // and no chat model, which work on any machine.
 func Default() Config {
 	return Config{
-		Version: CurrentVersion,
-		Chat:    Chat{Backend: ChatNone},
+		Version:    CurrentVersion,
+		Workspaces: []Workspace{},
+		Chat:       Chat{Backend: ChatNone},
 		Search: Search{Mode: SearchKeyword, EmbeddingBackend: EmbedLocal, EmbeddingModel: settings.DefaultEmbeddingModel,
 			Tokenizer: tokenizer.Default.String(), Rerank: RerankOff},
 		Local:  Local{URL: llm.DefaultLocalURL},
@@ -195,6 +208,9 @@ func (c *Config) Normalize() error {
 	}
 	if c.Credential.Env == "" {
 		c.Credential.Env = d.Credential.Env
+	}
+	if err := c.normalizeWorkspaces(); err != nil {
+		return err
 	}
 	if err := c.Mail.normalize(); err != nil {
 		return err
@@ -431,6 +447,10 @@ func Load(path string) (cfg Config, exists bool, err error) {
 	if err := migrate(path, raw); err != nil {
 		return Config{}, true, err
 	}
+	// The file holds workspaces, not a folder. A folder key left in a
+	// version 2 file by hand is not read: it would be a corpus the list
+	// does not show.
+	delete(raw, "folder")
 	data, _ := json.Marshal(raw)
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, true, fmt.Errorf("configuration file %s: %w", path, err)
@@ -504,10 +524,14 @@ func Save(path string, cfg Config) error {
 			return &NewerConfigError{Path: path, Found: v, Supported: CurrentVersion}
 		}
 		merged = merge(existing, known)
+		merged["workspaces"] = mergeWorkspaces(existing["workspaces"], known["workspaces"])
 		if cfg.Chunking == nil {
 			delete(merged, "chunking")
 		}
 	}
+	// The folder of a run is never saved; the workspaces hold the folders.
+	// This also drops the folder key of a version 1 file being replaced.
+	delete(merged, "folder")
 	data, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
@@ -557,6 +581,45 @@ func toMap(cfg Config) (map[string]any, error) {
 	return m, nil
 }
 
+// mergeWorkspaces keeps the keys this build does not know inside each
+// workspace entry. The list is replaced by the new one, in its order; an
+// entry is matched to an existing one by name, ignoring case, and then by
+// folder, so a rename or a new folder keeps the entry's other keys.
+func mergeWorkspaces(existing, known any) any {
+	newList, ok := known.([]any)
+	oldList, ok2 := existing.([]any)
+	if !ok || !ok2 {
+		return known
+	}
+	field := func(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+	used := make([]bool, len(oldList))
+	find := func(match func(map[string]any) bool) map[string]any {
+		for i, o := range oldList {
+			if om, ok := o.(map[string]any); ok && !used[i] && match(om) {
+				used[i] = true
+				return om
+			}
+		}
+		return nil
+	}
+	out := make([]any, len(newList))
+	for i, n := range newList {
+		out[i] = n
+		nm, ok := n.(map[string]any)
+		if !ok {
+			continue
+		}
+		old := find(func(om map[string]any) bool { return strings.EqualFold(field(om, "name"), field(nm, "name")) })
+		if old == nil {
+			old = find(func(om map[string]any) bool { return field(om, "folder") == field(nm, "folder") })
+		}
+		if old != nil {
+			out[i] = merge(old, nm)
+		}
+	}
+	return out
+}
+
 // merge lays known over existing. Objects are merged key by key; any other
 // value from known replaces the existing one.
 func merge(existing, known map[string]any) map[string]any {
@@ -598,7 +661,7 @@ type migration func(raw map[string]any) error
 
 // migrations[i] moves a document from version i to i+1, so there are exactly
 // CurrentVersion of them.
-var migrations = []migration{migrate0to1}
+var migrations = []migration{migrate0to1, migrate1to2}
 
 // migrate0to1 has nothing to move: a file that predates the version field
 // holds the same keys, and Normalize fills the ones it lacks. The step exists

@@ -189,7 +189,8 @@ func TestConfigShowsTheSettings(t *testing.T) {
 	r := d.run("config")
 	wantStatus(t, r, exitOK)
 	want := strings.Join([]string{
-		"configuration  " + d.cfgPath + ", version 1",
+		"configuration  " + d.cfgPath + ", version 2",
+		"workspaces     default  " + d.notes + "  (active)",
 		"folder         " + d.notes,
 		"chat           none, context window automatic (0)",
 		"search         keyword, tokenizer english, embedding price not set (0), re-ranking off",
@@ -214,7 +215,8 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		doc["path"] != d.cfgPath || len(doc["problems"].([]any)) != 0 || r.stderr != "" {
 		t.Fatalf("%v", doc)
 	}
-	if cfg["version"] != 1.0 || cfg["folder"] != d.notes || cfg["chat"].(map[string]any)["backend"] != "none" ||
+	if cfg["version"] != 2.0 || cfg["folder"] != d.notes || cfg["active"] != "default" ||
+		!reflect.DeepEqual(cfg["workspaces"], []any{map[string]any{"name": "default", "folder": d.notes}}) || cfg["chat"].(map[string]any)["backend"] != "none" ||
 		cfg["search"].(map[string]any)["mode"] != "keyword" || cfg["search"].(map[string]any)["tokenizer"] != "english" {
 		t.Fatalf("%v", cfg)
 	}
@@ -244,7 +246,8 @@ func TestConfigWithoutAFile(t *testing.T) {
 		!strings.HasSuffix(r.stdout, "\nnot usable\n") {
 		t.Fatalf("%s", r.stdout)
 	}
-	if r.stderr != "idxr: folder: none is set; give one with --folder or IDXR_FOLDER.\n" {
+	if r.stderr != "idxr: workspaces: there is none; run idxr --setup in a terminal to add the first one, or give a folder with --folder or IDXR_FOLDER.\n" ||
+		!strings.Contains(r.stdout, "workspaces     (none)\n") {
 		t.Fatalf("%q", r.stderr)
 	}
 	r = d.run("config", "--json")
@@ -364,6 +367,27 @@ func TestConfigProblems(t *testing.T) {
 	}
 }
 
+// A folder given for the run that is also a workspace's folder is one
+// problem, not two.
+func TestConfigReportsOneMissingFolderOnce(t *testing.T) {
+	d := newDesk(t)
+	gone := filepath.Join(d.base, "gone")
+	d.configure(func(c *config.Config) {
+		c.Workspaces = append(c.Workspaces, config.Workspace{Name: "away", Folder: gone})
+		c.Active = "away"
+	})
+	r := d.run("config", "--folder", gone)
+	wantStatus(t, r, exitFailure)
+	if n := strings.Count(r.stderr, "folder does not exist"); n != 1 {
+		t.Fatalf("%d times in standard error:\n%s", n, r.stderr)
+	}
+	r = d.run("config", "--json", "--folder", gone)
+	doc, _ := document(t, r.stdout)
+	if got := len(doc["problems"].([]any)); got != 1 {
+		t.Fatalf("%d problems: %v", got, doc["problems"])
+	}
+}
+
 func TestConfigWithAFileThatCannotBeRead(t *testing.T) {
 	for name, c := range map[string]struct{ content, want string }{
 		"newer":       {`{"version": 7, "folder": "/notes", "later": {"a": 1}}`, "has version 7"},
@@ -405,7 +429,7 @@ func TestConfigSetWritesTheFile(t *testing.T) {
 	// No file, no directory: a container's first command.
 	r := d.run("config", "set", "--folder", d.notes, "--chat", "local", "--local-model", "llama3.2")
 	wantStatus(t, r, exitOK)
-	if !strings.HasSuffix(r.stdout, "\nwritten\n") || !strings.Contains(r.stdout, d.cfgPath+", version 1\n") || r.stderr != "" {
+	if !strings.HasSuffix(r.stdout, "\nwritten\n") || !strings.Contains(r.stdout, d.cfgPath+", version 2\n") || r.stderr != "" {
 		t.Fatalf("%q %q", r.stdout, r.stderr)
 	}
 	info, err := os.Stat(d.cfgPath)
@@ -416,7 +440,8 @@ func TestConfigSetWritesTheFile(t *testing.T) {
 		t.Fatalf("directory mode %v", info.Mode().Perm())
 	}
 	raw := d.rawConfig()
-	if raw["version"] != 1.0 || raw["folder"] != d.notes || raw["chat"].(map[string]any)["local_model"] != "llama3.2" {
+	if raw["version"] != 2.0 || raw["active"] != "default" || raw["chat"].(map[string]any)["local_model"] != "llama3.2" ||
+		!reflect.DeepEqual(raw["workspaces"], []any{map[string]any{"name": "default", "folder": d.notes}}) {
 		t.Fatalf("%v", raw)
 	}
 	if entries, _ := os.ReadDir(filepath.Dir(d.cfgPath)); len(entries) != 1 {
@@ -469,7 +494,7 @@ func TestConfigSetMigratesAndKeepsUnknownKeys(t *testing.T) {
 	wantStatus(t, r, exitOK)
 	// The file records no version, so the header says what was read; the
 	// migration is in memory only.
-	if !strings.Contains(r.stdout, ", version 0, read as 1\n") {
+	if !strings.Contains(r.stdout, ", version 0, read as 2\n") {
 		t.Fatalf("the version line:\n%s", r.stdout)
 	}
 	if _, has := d.rawConfig()["version"]; has {
@@ -477,12 +502,15 @@ func TestConfigSetMigratesAndKeepsUnknownKeys(t *testing.T) {
 	}
 
 	wantStatus(t, d.run("config", "set"), exitOK)
-	if r := d.run("config"); !strings.Contains(r.stdout, ", version 1\n") {
+	if r := d.run("config"); !strings.Contains(r.stdout, ", version 2\n") {
 		t.Fatalf("the version line after the write:\n%s", r.stdout)
 	}
 	raw := d.rawConfig()
 	chat, chunking := raw["chat"].(map[string]any), raw["chunking"].(map[string]any)
-	if raw["version"] != 1.0 || raw["theme"] != "dark" || len(chat["later"].([]any)) != 2 || chunking["splitter"] != "x" ||
+	if _, has := raw["folder"]; has {
+		t.Fatalf("the folder key was kept: %v", raw)
+	}
+	if raw["version"] != 2.0 || raw["active"] != "default" || raw["theme"] != "dark" || len(chat["later"].([]any)) != 2 || chunking["splitter"] != "x" ||
 		chunking["max_chars"] != 900.0 {
 		t.Fatalf("%v", raw)
 	}
@@ -827,7 +855,7 @@ func TestConfigOutputIsSafeForATerminal(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n") {
 				label, _, _ := strings.Cut(line, " ")
 				switch label {
-				case "", "configuration", "folder", "chat", "search", "local", "remote", "credential", "mail", "overrides",
+				case "", "configuration", "workspaces", "folder", "chat", "search", "local", "remote", "credential", "mail", "overrides",
 					"ok", "written", "not":
 				default:
 					t.Errorf("%v %q: a line of standard output is not idxr's own: %q", environ, args, line)

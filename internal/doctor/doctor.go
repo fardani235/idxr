@@ -49,13 +49,17 @@ const (
 const (
 	CheckRuntime       = "runtime"
 	CheckConfiguration = "configuration"
-	CheckFolder        = "folder"
-	CheckPdftotext     = "pdftotext"
-	CheckIndex         = "index"
-	CheckDisk          = "disk"
-	CheckLocalService  = "local service"
-	CheckChatModel     = "chat model"
-	CheckEmbedding     = "embedding model"
+	CheckWorkspaces    = "workspaces"
+	// CheckWorkspace is a workspace that was not examined and whose folder
+	// is missing; there is one such check for each.
+	CheckWorkspace    = "workspace"
+	CheckFolder       = "folder"
+	CheckPdftotext    = "pdftotext"
+	CheckIndex        = "index"
+	CheckDisk         = "disk"
+	CheckLocalService = "local service"
+	CheckChatModel    = "chat model"
+	CheckEmbedding    = "embedding model"
 )
 
 // Check is one line of the report.
@@ -123,6 +127,12 @@ const noConfiguration = "no configuration"
 // envFolder is the variable that names the folder over the configuration.
 const envFolder = "IDXR_FOLDER"
 
+// envWorkspace is the variable that selects a workspace over the active one.
+const envWorkspace = "IDXR_WORKSPACE"
+
+// hintWorkspaces is the hint for a workspace whose folder cannot be used.
+const hintWorkspaces = "idxr workspace list; " + envWorkspace + " or " + envFolder + " chooses another for a run"
+
 // Options say what to examine.
 type Options struct {
 	// Version is the version the binary reports.
@@ -136,6 +146,8 @@ type Options struct {
 	// StateDir is the directory the terminal writes copied citations and
 	// exported answers under; empty means the user state directory.
 	StateDir string
+	// Workspace selects the workspace to examine, over IDXR_WORKSPACE.
+	Workspace string
 	// Folder is examined instead of the configured folder.
 	Folder string
 	// Getenv reads the environment; nil means no environment.
@@ -218,13 +230,14 @@ func Run(ctx context.Context, opts Options) Report {
 
 	var report Report
 	for _, check := range []func() Check{
-		d.runtime, d.configuration, d.folder, d.pdftotext, d.index,
+		d.runtime, d.configuration, d.workspaces, d.folder, d.pdftotext, d.index,
 		d.disk, d.localService, d.chatModel, d.embeddingModel,
 	} {
 		if ctx.Err() != nil {
 			report.Interrupted = true
 			break
 		}
+		d.extra = nil
 		c := check()
 		if ctx.Err() != nil {
 			// The probe was cut short, so what it found is not a finding.
@@ -232,6 +245,7 @@ func Run(ctx context.Context, opts Options) Report {
 			break
 		}
 		report.Checks = append(report.Checks, c)
+		report.Checks = append(report.Checks, d.extra...)
 	}
 	return report
 }
@@ -244,6 +258,12 @@ type run struct {
 
 	// cfg is nil when there is no usable configuration.
 	cfg *config.Config
+	// workspaceErr is the selection of a workspace that the configuration
+	// does not hold.
+	workspaceErr error
+	// extra are checks a check adds after itself, such as one per workspace
+	// that was not examined.
+	extra []Check
 	// root is the resolved folder, or "" with rootWhy saying why not.
 	root    string
 	rootWhy string
@@ -324,7 +344,33 @@ func (d *run) configuration() Check {
 	}
 	// The commands lay the environment over the file, so the doctor examines
 	// what they would run with, and says which variables changed it.
-	effective, err := config.Apply(cfg, d.opts.Getenv, config.Overrides{})
+	// The workspace is selected here and not by Apply, so that a name the
+	// file does not hold is reported by the folder check, with the other
+	// checks still run on the file's settings.
+	getenv := d.opts.Getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	name := strings.TrimSpace(d.opts.Workspace)
+	if name == "" {
+		name = strings.TrimSpace(getenv(envWorkspace))
+	}
+	withoutWorkspace := func(k string) string {
+		if k == envWorkspace {
+			return ""
+		}
+		return getenv(k)
+	}
+	effective, err := config.Apply(cfg, withoutWorkspace, config.Overrides{})
+	if err == nil && name != "" {
+		runFolder := effective.Folder
+		if serr := effective.Select(name); serr != nil {
+			d.workspaceErr = serr
+		} else if strings.TrimSpace(getenv(envFolder)) != "" {
+			// A folder for the run wins over a workspace.
+			effective.Folder = runFolder
+		}
+	}
 	if err != nil {
 		// The file loaded, so the value that is wrong came from a variable,
 		// or is one a variable brought into use. The setup screen does not
@@ -356,23 +402,81 @@ func configProblem(path string, err error) string {
 	return path + ": " + text
 }
 
+// examined is the workspace whose folder the folder check examines, or nil
+// when the folder is one given for the run.
+func (d *run) examined() *config.Workspace {
+	if d.cfg == nil || d.workspaceErr != nil || d.opts.Folder != "" {
+		return nil
+	}
+	if d.opts.Getenv != nil && strings.TrimSpace(d.opts.Getenv(envFolder)) != "" {
+		return nil
+	}
+	return d.cfg.SelectedWorkspace()
+}
+
+// workspaces lists the workspaces, names the active one and the examined
+// one, and adds a skip check for each other workspace whose folder is
+// missing. It only looks at the folders; it reads none of them.
+func (d *run) workspaces() Check {
+	if d.cfg == nil {
+		return skip(CheckWorkspaces, noConfiguration)
+	}
+	if len(d.cfg.Workspaces) == 0 {
+		return skip(CheckWorkspaces, "the configuration holds no workspace")
+	}
+	examined := d.examined()
+	detail := plural(len(d.cfg.Workspaces), "workspace", "workspaces") + ", " + d.cfg.Active + " is active"
+	if examined != nil && examined.Name != d.cfg.Active {
+		detail += ", " + examined.Name + " is examined"
+	}
+	for _, w := range d.cfg.Workspaces {
+		if examined != nil && w.Name == examined.Name {
+			continue
+		}
+		if _, err := os.Stat(w.Folder); err != nil {
+			d.extra = append(d.extra, skip(CheckWorkspace,
+				w.Name+": "+safetext.Truncate(safetext.Line(w.Folder), 200)+" "+missingReason(err)+"; not examined"))
+		}
+	}
+	return ok(CheckWorkspaces, detail)
+}
+
+// missingReason says why a folder cannot be looked at.
+func missingReason(err error) string {
+	if errors.Is(err, os.ErrNotExist) {
+		return "does not exist"
+	}
+	return "cannot be read: " + reason(pathless(err))
+}
+
 func (d *run) folder() Check {
-	folder, hint := d.opts.Folder, ""
+	// A name the file does not hold is a failure even when a folder is given
+	// for the run: the run commands refuse it, so the report must too.
+	if d.workspaceErr != nil {
+		d.rootWhy = "the workspace does not exist"
+		return fail(CheckFolder, reason(d.workspaceErr), "idxr workspace list")
+	}
+	folder, hint, label := d.opts.Folder, "", ""
 	if folder == "" {
 		if d.cfg == nil {
 			d.rootWhy = noConfiguration
 			return skip(CheckFolder, noConfiguration)
 		}
-		folder, hint = d.cfg.Folder, hintSetup
+		folder, hint = d.cfg.Folder, hintWorkspaces
 		if d.opts.Getenv != nil && strings.TrimSpace(d.opts.Getenv(envFolder)) != "" {
 			// The setup screen does not change a folder the environment names.
 			hint = "set " + envFolder + " to the folder, or unset it"
+		} else if w := d.examined(); w != nil {
+			label = "workspace " + w.Name + ": "
+		} else if strings.TrimSpace(folder) == "" {
+			d.rootWhy = "there is no workspace"
+			return fail(CheckFolder, "the configuration holds no workspace", hintSetup+" adds the first one; "+envFolder+" gives a folder for a run")
 		}
 	}
 	d.rootWhy = "the folder cannot be used"
 	root, err := index.ResolveRoot(folder)
 	if err != nil {
-		return fail(CheckFolder, reason(err), hint)
+		return fail(CheckFolder, label+reason(err), hint)
 	}
 	// The tool never writes inside the indexed folder, so a folder that
 	// holds its cache, its configuration, or its state directory is refused
@@ -383,22 +487,22 @@ func (d *run) folder() Check {
 	}
 	cacheBase, _ := index.CacheBase(d.opts.CacheBase)
 	if err := index.CheckOutside(root, cacheBase, configDir, session.StateDir(d.opts.StateDir)); err != nil {
-		return fail(CheckFolder, reason(err), "")
+		return fail(CheckFolder, label+reason(err), "")
 	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {
-		return fail(CheckFolder, root+" cannot be read: "+reason(pathless(err)), "")
+		return fail(CheckFolder, label+root+" cannot be read: "+reason(pathless(err)), "")
 	}
 	defer dir.Close()
 	files, err := extract.Walk(d.ctx, dir)
 	if err != nil {
-		return fail(CheckFolder, root+" cannot be read: "+reason(pathless(err)), "")
+		return fail(CheckFolder, label+root+" cannot be read: "+reason(pathless(err)), "")
 	}
 	d.root, d.rootWhy = root, ""
 	if len(files) == 0 {
-		return warn(CheckFolder, root+", no Markdown or PDF files", "")
+		return warn(CheckFolder, label+root+", no Markdown or PDF files", "")
 	}
-	return ok(CheckFolder, root+", "+plural(len(files), "supported file", "supported files"))
+	return ok(CheckFolder, label+root+", "+plural(len(files), "supported file", "supported files"))
 }
 
 // pathless drops the path from a file error; the detail names it already.

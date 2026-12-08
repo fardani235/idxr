@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"idxr/internal/config"
 	"idxr/internal/doctor"
 	"idxr/internal/extract"
 	"idxr/internal/index"
@@ -92,11 +93,12 @@ func (e *cmdEnv) indexer(sess *idxsession.Session, quiet bool) *index.Indexer {
 // dispatch reports which non-interactive command the arguments name. A
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
-// like a command is given as ./index, ./ask, ./doctor, ./config, or ./mail.
+// like a command is given as ./index, ./ask, ./doctor, ./config, ./mail, or
+// ./workspace.
 func dispatch(args []string) (command string, rest []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "index", "ask", "doctor", "config", "mail":
+		case "index", "ask", "doctor", "config", "mail", "workspace":
 			return args[0], args[1:]
 		}
 	}
@@ -114,6 +116,8 @@ func runCommand(e *cmdEnv, command string, args []string) int {
 		return runConfig(e, args)
 	case "mail":
 		return runMail(e, args)
+	case "workspace":
+		return runWorkspace(e, args)
 	}
 	return runAsk(e, args)
 }
@@ -179,11 +183,12 @@ func (e *cmdEnv) interrupted() int {
 
 // common are the flags the commands share.
 type common struct {
-	name   string
-	flags  *flag.FlagSet
-	folder string
-	json   bool
-	quiet  bool
+	name      string
+	flags     *flag.FlagSet
+	folder    string
+	workspace string
+	json      bool
+	quiet     bool
 }
 
 // newFlags are the flags of index and ask.
@@ -193,11 +198,13 @@ func newFlags(name string) *common {
 	return c
 }
 
-// newReportFlags are the flags every command takes: --folder and --json.
+// newReportFlags are the flags every command takes: --workspace, --folder,
+// and --json.
 // doctor takes only these; it has no progress to silence.
 func newReportFlags(name string) *common {
 	c := &common{name: name, flags: flag.NewFlagSet("idxr "+name, flag.ContinueOnError)}
 	c.flags.SetOutput(io.Discard) // errors and help are written here, in one form
+	c.flags.StringVar(&c.workspace, "workspace", "", "use the workspace with this `name` for this run instead of the active one; it is not saved")
 	c.flags.StringVar(&c.folder, "folder", "", "use this `folder` for this run instead of the configured one; it is not saved")
 	c.flags.BoolVar(&c.json, "json", false, "write one JSON document to standard output")
 	return c
@@ -255,6 +262,28 @@ func (c *common) folderGiven() bool {
 	return given
 }
 
+// workspaceGiven reports whether --workspace was given, whatever its value.
+func (c *common) workspaceGiven() bool {
+	given := false
+	c.flags.Visit(func(f *flag.Flag) { given = given || f.Name == "workspace" })
+	return given
+}
+
+// workspaceProblem is the usage error of --workspace, or "". folder is the
+// folder the run was given as --folder or as an argument. Both at once are
+// refused: each is an explicit choice, and one would silently win.
+func (c *common) workspaceProblem(folder string) string {
+	switch {
+	case !c.workspaceGiven():
+		return ""
+	case strings.TrimSpace(c.workspace) == "":
+		return "The workspace given with --workspace is empty"
+	case folder != "":
+		return "Give a workspace or a folder, not both"
+	}
+	return ""
+}
+
 // usage is the text of a usage error: what is wrong and where the help is.
 func (c *common) usage(problem string) string {
 	return problem + ". Run idxr " + c.name + " --help for usage."
@@ -282,11 +311,12 @@ func (e *cmdEnv) writeDocument(v any) error {
 }
 
 // open opens the shared session for a command.
-func (e *cmdEnv) open(folder string, mustExist bool) (*idxsession.Session, error) {
+func (e *cmdEnv) open(workspace, folder string, mustExist bool) (*idxsession.Session, error) {
 	return idxsession.Open(idxsession.Options{
 		ConfigPath: e.configPath,
 		CacheBase:  e.cacheBase,
 		StateDir:   e.stateDir,
+		Workspace:  strings.TrimSpace(workspace),
 		Folder:     folder,
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,
@@ -300,7 +330,12 @@ func (e *cmdEnv) open(folder string, mustExist bool) (*idxsession.Session, error
 // what to do next, and the egress refusal names the setup screen.
 func openFailure(err error) string {
 	var refused *idxsession.EgressError
+	var unknown *config.UnknownWorkspaceError
 	switch {
+	case errors.As(err, &unknown):
+		return workspaceListHint(unknown)
+	case errors.Is(err, idxsession.ErrNoWorkspace):
+		return noWorkspaceText
 	case errors.Is(err, idxsession.ErrNoConfig):
 		return "There is no configuration yet. Run idxr --setup in a terminal once, or write one with idxr config set; the commands use what is saved."
 	case errors.As(err, &refused):
@@ -310,6 +345,17 @@ func openFailure(err error) string {
 		return sentence(err.Error()) + ". Run idxr index first, or run ask without --no-index."
 	}
 	return sentence(err.Error()) + "."
+}
+
+// noWorkspaceText is the refusal of a run with an empty workspace list and
+// no folder.
+const noWorkspaceText = "The configuration holds no workspace. Run idxr --setup in a terminal to add the first one, " +
+	"or add one with idxr workspace add NAME FOLDER; --folder or IDXR_FOLDER gives a folder for one run."
+
+// workspaceListHint is the refusal of a workspace name the configuration does
+// not hold. The name is quoted and escaped by the error.
+func workspaceListHint(err *config.UnknownWorkspaceError) string {
+	return sentence(err.Error()) + ". Run idxr workspace list to see the workspaces."
 }
 
 // noteText is a session warning as a command shows it.

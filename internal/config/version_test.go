@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -95,7 +96,7 @@ func TestLoadRefusesANewerFile(t *testing.T) {
 		t.Fatalf("%+v", refused)
 	}
 	// The refusal names both versions, and comes before any value is judged.
-	if msg := err.Error(); !strings.Contains(msg, "version 7") || !strings.Contains(msg, "version 1") || strings.Contains(msg, "telepathy") {
+	if msg := err.Error(); !strings.Contains(msg, "version 7") || !strings.Contains(msg, "version 2") || strings.Contains(msg, "telepathy") {
 		t.Fatalf("%s", msg)
 	}
 }
@@ -113,13 +114,13 @@ func TestLoadRefusesAVersionThatIsNotAWholeNumber(t *testing.T) {
 
 // A save never turns a newer build's file into this build's.
 func TestSaveRefusesToReplaceANewerFile(t *testing.T) {
-	const newer = `{"version": 2, "folder": "/notes", "renamed_key": "x"}`
+	const newer = `{"version": 3, "folder": "/notes", "renamed_key": "x"}`
 	path := writeFile(t, newer)
 	cfg := Default()
 	cfg.Folder = "/other"
 	err := Save(path, cfg)
 	var refused *NewerConfigError
-	if !errors.As(err, &refused) || refused.Found != 2 {
+	if !errors.As(err, &refused) || refused.Found != 3 {
 		t.Fatalf("got %v", err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != newer {
@@ -171,14 +172,14 @@ func TestVersionSurvivesAnOlderBuild(t *testing.T) {
 func TestLoadReadsANullDocumentAsEmpty(t *testing.T) {
 	path := writeFile(t, "null\n")
 	cfg, exists, err := Load(path)
-	if err != nil || !exists || cfg != Default() {
+	if err != nil || !exists || !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("%+v %v %v", cfg, exists, err)
 	}
-	cfg.Folder = "/notes"
+	cfg.Workspaces = []Workspace{{Name: "notes", Folder: "/notes"}}
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if raw := readMap(t, path); raw["version"] != float64(CurrentVersion) || raw["folder"] != "/notes" {
+	if raw := readMap(t, path); raw["version"] != float64(CurrentVersion) || raw["active"] != "notes" {
 		t.Fatalf("%v", raw)
 	}
 }

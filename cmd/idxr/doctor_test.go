@@ -167,7 +167,8 @@ func TestDoctorTextForm(t *testing.T) {
 	want := []string{
 		"ok    runtime          idxr " + version + ", ",
 		"ok    configuration    " + d.cfgPath,
-		"ok    folder           " + d.notes + ", 3 supported files",
+		"ok    workspaces       1 workspace, default is active",
+		"ok    folder           workspace default: " + d.notes + ", 3 supported files",
 		"ok    pdftotext        /usr/bin/pdftotext, version 24.02.0",
 		"warn  index            this folder has not been indexed yet",
 		"      hint             idxr index",
@@ -177,7 +178,7 @@ func TestDoctorTextForm(t *testing.T) {
 		"fail  chat model       llama3.2 is not offered by the local service",
 		"      hint             ollama pull llama3.2",
 		"skip  embedding model  keyword search is configured",
-		"5 ok, 1 warn, 2 fail, 1 skip",
+		"6 ok, 1 warn, 2 fail, 1 skip",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("%d lines, want %d:\n%s", len(lines), len(want), r.stdout)
@@ -220,13 +221,13 @@ func TestDoctorStatusAndJSON(t *testing.T) {
 
 	// No configuration: status 1, and the checks that need none still ran.
 	doc, cs := run(exitFailure)
-	if doc["error"] != "1 check failed" || len(cs) != 9 {
+	if doc["error"] != "1 check failed" || len(cs) != 10 {
 		t.Fatalf("%v", doc)
 	}
 	if c := cs["configuration"]; c["status"] != "fail" || !strings.Contains(c["detail"].(string), d.cfgPath) || c["hint"] != "idxr --setup" {
 		t.Fatalf("%v", c)
 	}
-	for _, name := range []string{"folder", "index", "local service", "chat model", "embedding model"} {
+	for _, name := range []string{"workspaces", "folder", "index", "local service", "chat model", "embedding model"} {
 		if cs[name]["status"] != "skip" || cs[name]["detail"] != "no configuration" {
 			t.Fatalf("%s: %v", name, cs[name])
 		}
@@ -368,14 +369,14 @@ func TestDoctorInterrupted(t *testing.T) {
 			// The checks that finished are reported; the one that waited is not.
 			if len(form) == 1 {
 				if !strings.Contains(r.stdout, "ok    disk ") || strings.Contains(r.stdout, "local service") ||
-					!strings.HasSuffix(r.stdout, "5 ok, 1 warn, 0 fail, 0 skip\n") {
+					!strings.HasSuffix(r.stdout, "6 ok, 1 warn, 0 fail, 0 skip\n") {
 					t.Fatalf("%v: report:\n%s", c.signal, r.stdout)
 				}
 				continue
 			}
 			doc, keys := document(t, r.stdout)
 			cs := checks(t, doc)
-			if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "Interrupted." || len(cs) != 6 {
+			if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "Interrupted." || len(cs) != 7 {
 				t.Fatalf("%v: %v", c.signal, doc)
 			}
 			if _, reported := cs["local service"]; reported {
@@ -415,7 +416,7 @@ func TestDoctorOutputIsSafeForATerminal(t *testing.T) {
 	d := newDoctorDesk(t)
 	evil := filepath.Join(d.base, "no"+clear+title+c1+bidi+"\ntes")
 	d.write(evil, "a.md", pricingNote)
-	d.configure(func(c *config.Config) { c.Folder = evil })
+	d.configure(func(c *config.Config) { setFolder(c, evil) })
 	raw := func(s string) string {
 		for _, bad := range []string{"\x1b", "\x07", "\u009b", "\u202e", "\u202c", "\r", "\x7f"} {
 			if strings.Contains(s, bad) {
@@ -431,7 +432,7 @@ func TestDoctorOutputIsSafeForATerminal(t *testing.T) {
 		t.Fatalf("the text form holds %q:\n%q", bad, r.stdout)
 	}
 	// The line break in the name did not make a line of its own.
-	if n := strings.Count(r.stdout, "\n"); n != 9+1+1 { // nine checks, the index hint, the summary
+	if n := strings.Count(r.stdout, "\n"); n != 10+1+1 { // ten checks, the index hint, the summary
 		t.Fatalf("%d lines:\n%s", n, r.stdout)
 	}
 
@@ -442,7 +443,7 @@ func TestDoctorOutputIsSafeForATerminal(t *testing.T) {
 	}
 	// A parser reads the name back unchanged.
 	doc, _ := document(t, r.stdout)
-	if detail := checks(t, doc)["folder"]["detail"].(string); !strings.HasPrefix(detail, evil+", ") {
+	if detail := checks(t, doc)["folder"]["detail"].(string); !strings.HasPrefix(detail, "workspace default: "+evil+", ") {
 		t.Fatalf("folder detail %q", detail)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"idxr/internal/config"
 	"idxr/internal/index"
@@ -21,16 +22,46 @@ func MailSecrets(address string, secretsFor func(account string) llm.SecretStore
 	return llm.NewOSKeyring(llm.KeyringService, account)
 }
 
+// CorpusFolders are the folders a mail folder may not overlap: every
+// workspace's folder, then the folder of the run when it is another one,
+// such as a folder given for one run. A "~" in the run's folder is expanded.
+func CorpusFolders(cfg config.Config) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(f string) {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			return
+		}
+		if expanded, err := config.ExpandHome(f); err == nil {
+			f = expanded
+		}
+		if abs, err := filepath.Abs(f); err == nil {
+			f = abs
+		}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	for _, w := range cfg.Workspaces {
+		add(w.Folder)
+	}
+	add(cfg.Folder)
+	return out
+}
+
 // CheckMailFolder refuses a mail folder that would mix generated mail into
 // another folder idxr uses. The folder must be absolute, and may not be a
-// file system root, the home directory, or a folder that holds it. It must not be the
-// indexed folder notes, lie inside it, or contain it; it must not lie inside
+// file system root, the home directory, or a folder that holds it. It must not be
+// any of the indexed folders in notes, lie inside one, or contain one; the
+// first overlap is the error and names both folders. It must not lie inside
 // the cache directory, or inside the configuration directory unless it is
 // the default folder, which macOS and Windows put there; and it must not
 // contain either directory. notes may be empty when no folder is indexed
 // yet. A folder that does not exist is compared by where it would be
 // created, and is accepted.
-func CheckMailFolder(folder string, isDefault bool, notes, cacheBase, configPath string) error {
+func CheckMailFolder(folder string, isDefault bool, notes []string, cacheBase, configPath string) error {
 	if !filepath.IsAbs(folder) {
 		return fmt.Errorf("the mail folder %s is not an absolute path", folder)
 	}
@@ -43,11 +74,14 @@ func CheckMailFolder(folder string, isDefault bool, notes, cacheBase, configPath
 			return fmt.Errorf("the mail folder %s is the home directory or holds it; choose a folder of its own", folder)
 		}
 	}
-	if notes != "" {
-		notesDir := index.ResolveExisting(notes)
+	for _, n := range notes {
+		if n == "" {
+			continue
+		}
+		notesDir := index.ResolveExisting(n)
 		if index.Inside(notesDir, mailDir) || index.Inside(mailDir, notesDir) {
 			return fmt.Errorf("the mail folder %s overlaps the indexed folder %s; "+
-				"the generated mail must be a folder of its own, outside the notes and not holding them", folder, notes)
+				"the generated mail must be a folder of its own, outside the notes and not holding them", folder, n)
 		}
 	}
 	cache, err := index.CacheBase(cacheBase)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -13,7 +14,10 @@ import (
 // settings.
 func FuzzLoad(f *testing.F) {
 	for _, seed := range []string{
-		`{}`, `{"version": 1}`, `{"version": 0, "folder": "/n"}`, `{"version": 2}`, `{"version": -1}`,
+		`{}`, `{"version": 1}`, `{"version": 0, "folder": "/n"}`, `{"version": 3}`, `{"version": -1}`,
+		`{"version": 1, "folder": "/n"}`, `{"version": 1, "folder": 7}`, `{"version": 1, "folder": "/n", "workspaces": [{"name": "w", "folder": "/w"}]}`,
+		`{"version": 2, "workspaces": [{"name": "a", "folder": "/a"}, {"name": "B", "folder": "/b"}], "active": "b"}`,
+		`{"version": 2, "workspaces": [{"name": "a", "folder": "/a"}, {"name": "A", "folder": "/b"}]}`,
 		`{"version": 1.5}`, `{"version": "1"}`, `{"version": null}`, `{"version": 1e999}`, `{"version": 99999999999999999999}`,
 		`{"chat": {"backend": "remote"}, "remote": {"url": "https://a.example/v1"}}`,
 		`{"chunking": {"max_chars": 900, "overlap": 100}, "x": [1, {"y": 2}]}`, `[]`, `null`, `{"version": 1}{"version": 9}`,
@@ -59,7 +63,7 @@ func FuzzLoad(f *testing.F) {
 		if err != nil {
 			t.Fatalf("what Save wrote cannot be loaded: %v", err)
 		}
-		if saved.Folder != cfg.Folder || saved.Chat != cfg.Chat || saved.Search != cfg.Search || saved.Local != cfg.Local ||
+		if saved.Folder != cfg.Folder || !reflect.DeepEqual(saved.Workspaces, cfg.Workspaces) || saved.Active != cfg.Active || saved.Chat != cfg.Chat || saved.Search != cfg.Search || saved.Local != cfg.Local ||
 			saved.Remote != cfg.Remote || saved.Credential != cfg.Credential || saved.Version != CurrentVersion {
 			t.Fatalf("a save changed the settings:\n%+v\n%+v", cfg, saved)
 		}

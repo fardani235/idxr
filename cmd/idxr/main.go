@@ -45,18 +45,26 @@ Usage:
   idxr config [flags]          show and check the settings
   idxr config set [flags]      write the configuration file
   idxr mail setup|sync|status  bring a Gmail mailbox into a folder of files
+  idxr workspace list|add|rename|remove|use  keep several named folders
 
 With no configuration, idxr opens a setup screen and indexes nothing until
-you confirm. A folder given here is offered in that screen.
+you confirm. A folder given here is offered in that screen. With one, a
+folder given here is opened for this run and is not saved. In the chat,
+ctrl+g opens the workspace screen, where a workspace is chosen, added,
+renamed, or removed.
 
-index, ask, doctor, config, and mail run without a terminal and are commands
-only as the first argument; a folder with one of those names is given as
-./index, ./ask, ./doctor, ./config, or ./mail. index and ask need a saved configuration: the
-one the setup screen saves, or one written with idxr config set. doctor and
-config run without one, and only config set changes anything. The commands
-also read settings from IDXR_ variables; the terminal chat does not. See
-idxr index --help, idxr ask --help, idxr doctor --help, idxr config
---help, and idxr mail --help.
+index, ask, doctor, config, mail, and workspace run without a terminal and
+are commands only as the first argument; a folder with one of those names is
+given as ./index, ./ask, ./doctor, ./config, ./mail, or ./workspace. index
+and ask need a saved configuration: the one the setup screen saves, or one
+written with idxr config set or idxr workspace add. doctor and config run
+without one, and only config set, mail setup, and workspace change it. The
+commands use the active workspace; --workspace NAME or IDXR_WORKSPACE
+selects another for a run, and --folder or IDXR_FOLDER gives a folder for a
+run, which wins over a workspace. Neither is saved. The commands also read
+settings from IDXR_ variables; the terminal chat does not. See idxr index
+--help, idxr ask --help, idxr doctor --help, idxr config --help, idxr mail
+--help, and idxr workspace --help.
 
 Flags:
 `)

@@ -84,11 +84,19 @@ func (b *bench) write(dir, name, content string) {
 	}
 }
 
+// setFolder makes folder the configuration's only workspace, active, as the
+// setup screen saves it.
+func setFolder(cfg *config.Config, folder string) {
+	cfg.Workspaces = []config.Workspace{{Name: config.DefaultWorkspace, Folder: folder}}
+	cfg.Active = config.DefaultWorkspace
+	cfg.Folder = folder
+}
+
 // configure writes the configuration file, as the setup screen would.
 func (b *bench) configure(fn func(*config.Config)) config.Config {
 	b.t.Helper()
 	cfg := config.Default()
-	cfg.Folder = b.notes
+	setFolder(&cfg, b.notes)
 	if fn != nil {
 		fn(&cfg)
 	}
@@ -203,7 +211,7 @@ func names(r Report) []string {
 	return out
 }
 
-var allChecks = []string{CheckRuntime, CheckConfiguration, CheckFolder, CheckPdftotext, CheckIndex,
+var allChecks = []string{CheckRuntime, CheckConfiguration, CheckWorkspaces, CheckFolder, CheckPdftotext, CheckIndex,
 	CheckDisk, CheckLocalService, CheckChatModel, CheckEmbedding}
 
 func skipAsRoot(t *testing.T) {
@@ -491,10 +499,10 @@ func TestFolderCheck(t *testing.T) {
 		t.Fatal("a missing folder is not a failure")
 	}
 
-	// The configured folder is missing: the hint names setup.
+	// The configured folder is missing: the hint names the workspace list.
 	b.folder = ""
-	b.configure(func(c *config.Config) { c.Folder = filepath.Join(b.base, "gone") })
-	want(t, b.run(), CheckFolder, Fail, "folder does not exist", "idxr --setup")
+	b.configure(func(c *config.Config) { setFolder(c, filepath.Join(b.base, "gone")) })
+	want(t, b.run(), CheckFolder, Fail, "workspace default: folder does not exist", "idxr workspace list")
 	b.configure(nil)
 
 	// Not a directory.
@@ -1572,7 +1580,7 @@ func TestInterruptedRunReportsWhatFinished(t *testing.T) {
 	}
 	// The checks before the local service finished; the one that was
 	// waiting, and the ones after it, are not in the report.
-	if got := strings.Join(names(r), ","); got != strings.Join(allChecks[:6], ",") {
+	if got := strings.Join(names(r), ","); got != strings.Join(allChecks[:7], ",") {
 		t.Fatalf("checks: %s", got)
 	}
 

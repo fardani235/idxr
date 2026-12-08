@@ -34,6 +34,11 @@ is given. The answer and its citations go to standard output, and only when
 the status is 0; progress and warnings go to standard error. Run idxr --setup
 in a terminal once before the first use.
 
+It asks about the active workspace's folder. --workspace NAME, or
+IDXR_WORKSPACE, selects another workspace for this run, and --folder, or
+IDXR_FOLDER, a folder; neither is saved, and a folder wins over a workspace.
+--workspace and --folder together are a usage error.
+
 The prompt is fitted to the chat model's context window: the lowest-ranked
 passages are left out when they do not all fit, and only the passages in the
 prompt are cited. A line on standard error says what the prompt cost.
@@ -393,6 +398,8 @@ func runAsk(e *cmdEnv, args []string) int {
 		return end(exitUsage, c.usage("Give the question as one quoted argument, and flags before it"))
 	case c.folderGiven() && strings.TrimSpace(c.folder) == "":
 		return end(exitUsage, c.usage("The folder given with --folder is empty"))
+	case c.workspaceProblem(c.folder) != "":
+		return end(exitUsage, c.usage(c.workspaceProblem(c.folder)))
 	case c.flags.NArg() == 1:
 		raw = c.flags.Arg(0)
 	case e.stdinIsTerminal:
@@ -421,7 +428,7 @@ func runAsk(e *cmdEnv, args []string) int {
 	}
 	doc.Filters = newFiltersDocument(filter)
 
-	sess, err := e.open(c.folder, *noIndex)
+	sess, err := e.open(c.workspace, c.folder, *noIndex)
 	if err != nil {
 		if e.ctx.Err() != nil {
 			doc.Outcome = outcomeInterrupted

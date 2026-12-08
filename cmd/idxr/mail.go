@@ -258,19 +258,15 @@ func (e *cmdEnv) loadMail(over config.Overrides) (mailSettings, error) {
 }
 
 // resolveFolder finds the mail folder and checks that it does not overlap
-// the indexed folder or idxr's own directories.
+// any workspace's folder, the folder of the run, or idxr's own directories.
 func (e *cmdEnv) resolveFolder(s *mailSettings) error {
 	folder, isDefault, err := s.cfg.MailFolder(e.dataBase)
 	if err != nil {
 		return err
 	}
-	notes := ""
-	if strings.TrimSpace(s.cfg.Folder) != "" {
-		notes = s.cfg.Folder
-		if expanded, err := config.ExpandHome(notes); err == nil {
-			notes = expanded
-		}
-	}
+	// Every workspace's folder is checked, and the folder of the run: the
+	// sync writes generated notes, and any corpus may be indexed.
+	notes := idxsession.CorpusFolders(s.cfg)
 	if err := idxsession.CheckMailFolder(folder, isDefault, notes, e.cacheBase, s.path); err != nil {
 		return fmt.Errorf("mail.folder: %w", err)
 	}
@@ -459,6 +455,12 @@ func runMailSetup(e *cmdEnv, args []string) int {
 // keyed is a configuration error as a sentence. It starts with the key it
 // is about, such as mail.folder, which keeps its case.
 func keyed(err error) string {
+	var unknown *config.UnknownWorkspaceError
+	if errors.As(err, &unknown) {
+		// IDXR_WORKSPACE names no workspace. Mail selects no folder by it,
+		// but a name that is wrong is reported as it is for every command.
+		return workspaceListHint(unknown)
+	}
 	return strings.TrimSuffix(strings.TrimSpace(err.Error()), ".") + "."
 }
 

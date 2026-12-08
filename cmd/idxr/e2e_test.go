@@ -340,7 +340,7 @@ func TestEndToEndReadmeStarts(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(s), " "), "(0 read, 6 unchanged, 0 removed)") {
 		t.Fatalf("a later run did not find the folder unchanged:\n%s", s)
 	}
-	tm.wait("enter ask · ctrl+s settings") // the chat, with focus on the input
+	tm.wait("enter ask · ctrl+g workspaces · ctrl+s settings") // the chat, with focus on the input
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("later run: exit status %s", code)

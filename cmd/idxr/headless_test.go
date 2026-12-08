@@ -93,11 +93,19 @@ func (d *desk) write(dir, name, content string) {
 	}
 }
 
+// setFolder makes folder the configuration's only workspace, active, as the
+// setup screen saves it.
+func setFolder(cfg *config.Config, folder string) {
+	cfg.Workspaces = []config.Workspace{{Name: config.DefaultWorkspace, Folder: folder}}
+	cfg.Active = config.DefaultWorkspace
+	cfg.Folder = folder
+}
+
 // configure writes the configuration file, as the setup screen would.
 func (d *desk) configure(fn func(*config.Config)) config.Config {
 	d.t.Helper()
 	cfg := config.Default()
-	cfg.Folder = d.notes
+	setFolder(&cfg, d.notes)
 	if fn != nil {
 		fn(&cfg)
 	}
@@ -1066,7 +1074,7 @@ func TestCommandsRefuseAFolderThatHoldsTheCacheOrConfiguration(t *testing.T) {
 		}
 	}
 	// The configured folder is refused the same way.
-	d.configure(func(c *config.Config) { c.Folder = d.base })
+	d.configure(func(c *config.Config) { setFolder(c, d.base) })
 	before = tree(t, d.base)
 	wantStatus(t, d.run("index"), exitFailure)
 	wantStatus(t, d.run("ask", "pricing floor"), exitFailure)

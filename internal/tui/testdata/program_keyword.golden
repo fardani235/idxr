@@ -28,7 +28,7 @@ idxr · first-run setup
 
 
 
- ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+r check · ctrl+c quit
+ ↑/↓ ←/→ · enter next · ctrl+o browse · ctrl+g · ctrl+r check · ctrl+c quit
 
 === after indexing ===
   Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
@@ -59,7 +59,7 @@ idxr · first-run setup
 
 ────────────────────────────────────────────────────────────────────────────────
 > Ask about your notes
- enter ask · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r re-index · ctrl+c quit
  ~/notes · 4 files · 12 passages · keyword                        no chat model
 
 === answer: ranked passages ===
@@ -91,7 +91,7 @@ idxr · first-run setup
 
 ────────────────────────────────────────────────────────────────────────────────
 > Ask about your notes
- tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit
+ tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
  ~/notes · 4 files · 12 passages · keyword             search results, no model
 
 === source view ===

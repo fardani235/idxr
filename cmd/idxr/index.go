@@ -17,8 +17,11 @@ const indexHelp = `idxr index brings the index of a folder up to date and prints
 Usage:
   idxr index [flags] [folder]
 
-Without a folder it uses the configured one. A folder given here, or with
---folder, is used for this run only. The summary goes to standard output;
+Without a folder it uses the active workspace's folder; --workspace NAME, or
+IDXR_WORKSPACE, selects another workspace. A folder given here, with
+--folder, or in IDXR_FOLDER is used for this run only, wins over a
+workspace, and is not saved; --workspace together with a folder is a usage
+error. The summary goes to standard output;
 progress, warnings, and one line per file that could not be fully indexed go
 to standard error. Run idxr --setup in a terminal once before the first use.
 
@@ -264,8 +267,11 @@ func runIndex(e *cmdEnv, args []string) int {
 			return end(exitUsage, c.usage("The folder is empty"))
 		}
 	}
+	if problem := c.workspaceProblem(folder); problem != "" {
+		return end(exitUsage, c.usage(problem))
+	}
 
-	sess, err := e.open(folder, false)
+	sess, err := e.open(c.workspace, folder, false)
 	if err != nil {
 		if e.ctx.Err() != nil {
 			doc.Cancelled = true

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"idxr/internal/config"
@@ -60,7 +61,8 @@ Exit status: 0 written, 1 not written, 2 usage error, 130 or 143 interrupted.
 const configFlagsHelp = `
 Flags, each with the environment variable that sets the same value:
 
-  Folder
+  Workspace and folder
+    --workspace name            IDXR_WORKSPACE           the workspace to use; it is not saved as active
     --folder folder             IDXR_FOLDER              the folder to index
   Answers
     --chat backend              IDXR_CHAT                none, local, or remote
@@ -117,6 +119,7 @@ type configFlag struct {
 }
 
 var configFlags = []configFlag{
+	{"workspace", false, func(o *config.Overrides) **string { return &o.Workspace }},
 	{"folder", false, func(o *config.Overrides) **string { return &o.Folder }},
 	{"chat", false, func(o *config.Overrides) **string { return &o.Chat }},
 	{"local-model", true, func(o *config.Overrides) **string { return &o.LocalModel }},
@@ -230,7 +233,7 @@ func runConfig(e *cmdEnv, args []string) int {
 		return end(exitFailure, sentence(err.Error())+".", true)
 	}
 
-	cfg, problems := effectiveSettings(e, cfg, over, path)
+	cfg, problems := effectiveSettings(e, cfg, over, path, set)
 	mailFolder, mailDefault := "", false
 	if cfg.Mail.Address != "" || cfg.Mail.Folder != "" {
 		mailFolder, mailDefault, _ = cfg.MailFolder(e.dataBase)
@@ -299,16 +302,24 @@ func runConfig(e *cmdEnv, args []string) int {
 // effectiveSettings lays the environment and the flags over cfg and checks
 // the result. It returns the settings to show and what is wrong with them,
 // one sentence each; with no problem the settings are usable and are what
-// config set writes. It contacts nothing, reads no key, and writes nothing.
-func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path string) (config.Config, []string) {
+// config set writes. For config set (set is true) the folder is written into
+// the selected workspace, or into a first workspace named "default" when
+// there is none, and the active workspace stays as it is. It contacts
+// nothing, reads no key, and writes nothing.
+func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path string, set bool) (config.Config, []string) {
 	problems := []string{}
 	// A problem starts with the key it is about, so it is not capitalised.
 	add := func(text string) { problems = append(problems, strings.TrimSuffix(text, ".")+".") }
 
 	cfg, err := config.Apply(cfg, e.getenv, over)
-	if err != nil {
+	var unknown *config.UnknownWorkspaceError
+	switch {
+	case errors.As(err, &unknown):
+		add("workspace: " + workspaceListHint(unknown))
+		return cfg, problems
+	case err != nil:
 		add(err.Error())
-	} else if !cfg.UsesRemote() {
+	case !cfg.UsesRemote():
 		// An endpoint that is not in use is not checked when the file is
 		// loaded. It is checked here, so a bad address is found when it is
 		// written and not on the day a backend is switched to it.
@@ -323,22 +334,69 @@ func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path
 			add(msg)
 		}
 	}
-	if strings.TrimSpace(cfg.Folder) == "" {
+	switch {
+	case strings.TrimSpace(cfg.Folder) == "" && len(cfg.Workspaces) == 0:
+		add("workspaces: there is none; run idxr --setup in a terminal to add the first one, " +
+			"or give a folder with --folder or IDXR_FOLDER")
+	case strings.TrimSpace(cfg.Folder) == "":
 		add("folder: none is set; give one with --folder or IDXR_FOLDER")
-	} else if root, err := idxsession.CheckFolder(cfg.Folder, e.cacheBase, path, e.stateDir); err != nil {
-		add("folder: " + err.Error())
-	} else {
-		// The file holds the folder the index is keyed by: absolute, with
-		// symbolic links resolved, as the setup screen saves it.
-		cfg.Folder = root
+	default:
+		if root, ferr := idxsession.CheckFolder(cfg.Folder, e.cacheBase, path, e.stateDir); ferr != nil {
+			add("folder: " + ferr.Error())
+		} else {
+			// The file holds the folder the index is keyed by: absolute, with
+			// symbolic links resolved, as the setup screen saves it.
+			cfg.Folder = root
+		}
+	}
+	if !set {
+		// Every workspace's folder is checked, so a corpus that went missing
+		// is found before a run selects it. config set does not need them:
+		// a drive that is away does not stop a write of another setting.
+		// The effective folder was checked above. A workspace that names the
+		// same folder is not checked again, or one missing folder would be
+		// reported twice.
+		checked := ""
+		if strings.TrimSpace(cfg.Folder) != "" {
+			checked = filepath.Clean(cfg.Folder)
+		}
+		for _, w := range cfg.Workspaces {
+			if checked != "" && filepath.Clean(w.Folder) == checked {
+				continue
+			}
+			if _, ferr := idxsession.CheckFolder(w.Folder, e.cacheBase, path, e.stateDir); ferr != nil {
+				add("workspace " + w.Name + ": " + ferr.Error())
+			}
+		}
+	} else if err == nil && len(problems) == 0 {
+		// config set writes the folder into a workspace. The list is copied:
+		// the settings loaded from the file are not changed in place.
+		cfg.Workspaces = append([]config.Workspace(nil), cfg.Workspaces...)
+		w := cfg.SelectedWorkspace()
+		except := ""
+		if w != nil {
+			except = w.Name
+		}
+		if other := idxsession.WorkspaceAt(cfg, cfg.Folder, except); other != "" {
+			add("folder: " + cfg.Folder + " is the folder of the workspace " + other + " already; a folder may be used once")
+			return cfg, problems
+		}
+		if w != nil {
+			w.Folder = cfg.Folder
+		} else {
+			cfg.Workspaces = append(cfg.Workspaces, config.Workspace{Name: config.DefaultWorkspace, Folder: cfg.Folder})
+			cfg.Active = config.DefaultWorkspace
+		}
+		check := cfg
+		if nerr := check.Normalize(); nerr != nil {
+			add("folder: " + nerr.Error())
+		}
 	}
 	if err == nil && (cfg.Mail.Address != "" || cfg.Mail.Folder != "") {
-		// The mail folder is generated; it may not overlap the notes or
-		// idxr's own directories. It need not exist yet.
-		notes := ""
-		if strings.TrimSpace(cfg.Folder) != "" {
-			notes = cfg.Folder
-		}
+		// The mail folder is generated; it may not overlap any workspace's
+		// folder, the folder of the run, or idxr's own directories. It need
+		// not exist yet.
+		notes := idxsession.CorpusFolders(cfg)
 		if folder, isDefault, ferr := cfg.MailFolder(e.dataBase); ferr != nil {
 			if cfg.Mail.Folder != "" || cfg.Mail.Address != "" {
 				add("mail.folder: " + ferr.Error())
@@ -402,8 +460,9 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		search += ", embedding price $" + config.FormatPrice(cfg.Search.EmbeddingPricePerMillion) + " per million tokens"
 	}
 	search += ", re-ranking " + orNone(cfg.Search.Rerank)
-	rows := [][2]string{
-		{"configuration", file},
+	rows := [][2]string{{"configuration", file}}
+	rows = append(rows, workspaceRows(cfg)...)
+	rows = append(rows, [][2]string{
 		{"folder", orNone(cfg.Folder)},
 		{"chat", chat},
 		{"search", search},
@@ -412,7 +471,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		{"credential", "keyring " + cfg.Credential.KeyringService + ", account " + cfg.Credential.KeyringAccount +
 			", env " + cfg.Credential.Env},
 		{"mail", mailText(cfg, mailFolder, mailDefault)},
-	}
+	}...)
 	if len(sources) > 0 {
 		rows = append(rows, [2]string{"overrides", strings.Join(sources, ", ")})
 	}
@@ -422,6 +481,39 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 	}
 	b.WriteString(result + "\n")
 	return b.String()
+}
+
+// workspaceRows are the workspace lines of the settings: one per workspace
+// with its folder, the file's active one marked, and the selected one marked
+// when a run selected another.
+func workspaceRows(cfg config.Config) [][2]string {
+	if len(cfg.Workspaces) == 0 {
+		return [][2]string{{"workspaces", "(none)"}}
+	}
+	width := 0
+	for _, w := range cfg.Workspaces {
+		width = max(width, len(w.Name))
+	}
+	rows := make([][2]string, 0, len(cfg.Workspaces))
+	for i, w := range cfg.Workspaces {
+		label := ""
+		if i == 0 {
+			label = "workspaces"
+		}
+		text := fmt.Sprintf("%-*s  %s", width, w.Name, w.Folder)
+		var marks []string
+		if w.Name == cfg.Active {
+			marks = append(marks, "active")
+		}
+		if cfg.Selected != "" && w.Name == cfg.Selected && cfg.Selected != cfg.Active {
+			marks = append(marks, "selected")
+		}
+		if len(marks) > 0 {
+			text += "  (" + strings.Join(marks, ", ") + ")"
+		}
+		rows = append(rows, [2]string{label, text})
+	}
+	return rows
 }
 
 func orNone(s string) string {

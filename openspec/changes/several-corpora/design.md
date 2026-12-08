@@ -325,3 +325,81 @@ the commands are short and the tool is used by one person at a time.
 2. Nothing in the cache changes: the same folder is the same index file.
 3. Rollback: restore the version 1 configuration file; the index still matches
    its folder key.
+
+## Decisions made during implementation
+
+These were open or unstated in the plan above; each was decided while
+applying the change and is recorded here with the reason.
+
+- **`Load` ignores a top-level `folder` in a version 2 file whatever the
+  list holds**, not only when the list is not empty. With an empty list a
+  stray `folder` would otherwise be a corpus the list does not show, and it
+  would be dropped silently at the next write anyway.
+- **The migration expands a leading `~`** in a version 1 folder. Version 1
+  accepted `~/notes` and resolved it at run time; refusing it after the
+  upgrade would make an existing file unreadable.
+- **A workspace folder may hold control characters.** The file system allows
+  them, an earlier file could hold such a folder, and the repository's rule
+  is to clean at display time (`safetext`); every new display path does.
+  A folder is still refused when it is empty, longer than 4096 bytes, or not
+  absolute. Messages quote a folder escaped, shortened only past 512 bytes so
+  a real path is named in full.
+- **`config set` does not require the other workspaces' folders to exist**;
+  `config` reports them as problems. A drive that is away does not block a
+  change to another setting (the design's "Save does not require the folders
+  of unselected workspaces").
+- **Unknown keys inside a workspace entry are kept.** The list is written in
+  its new order, and each entry is merged over the existing entry with the
+  same name (ignoring case), or else the same folder, so a rename or a moved
+  folder keeps the entry's other keys.
+- **The list rules live in `internal/session/workspaces.go`** (`AddWorkspace`,
+  `RemoveWorkspace`, `RenameWorkspace`, `UseWorkspace`) and both the command
+  and the terminal screen call them, so the rules exist once.
+- **Duplicate folders are also compared with symbolic links resolved**
+  (`session.WorkspaceAt`), in `workspace add`, `config set`, and the setup
+  screen, so a link to a workspace's folder is not a second name for one
+  corpus and one index. `Normalize` compares cleaned paths only, because it
+  does not touch the disk.
+- **`workspace add` refuses a folder that overlaps the mail folder**, the
+  same rule `config` applies: generated mail inside a corpus would be indexed.
+- **The terminal reads the file again before each workspace change** and
+  writes the change over it, so a change made meanwhile by `idxr workspace`
+  or `config set` is kept. Last writer still wins for simultaneous writes.
+- **Removing the open workspace in the terminal opens the new active one**;
+  with none left, the open folder stays open for the run and the next start
+  opens setup.
+- **A configuration with an empty list is a first run in the terminal**: setup
+  opens, pre-filled with a folder argument when there is one.
+- **A switch clears the egress confirmation in memory**, so a confirmation
+  given in setup for one folder can never be recorded for another.
+- **A setup save drops a folder given for the run** and opens the folder the
+  screen showed, clearing the transcript. The setup screen shows the active
+  workspace's folder (or, on a first run, the field as edited), so the
+  confirmation it records, and what is sent after it, must be for that
+  folder and never for the run's folder. Found by the independent review.
+- **When the workspace screen changes the active workspace under setup, the
+  folder field shows the new active workspace's folder**, so a save does not
+  write the old field into another workspace.
+- **A one-run folder that is refused by the egress rule is not opened.** The
+  setup screen shows the active workspace's folder, so a confirmation there
+  would be given for a folder the person did not see. The message names the
+  run's folder and says to add it as a workspace to confirm it.
+- **`doctor` adds a `workspaces` check** (count, active, examined) and one
+  `workspace` check with status `skip` per other workspace whose folder is
+  missing. An unknown `--workspace`/`IDXR_WORKSPACE` fails the folder check
+  with the `idxr workspace list` hint; the configuration check stays `ok`
+  because the file itself is fine.
+- **`Apply` still lays the selection and the folder over the settings when
+  another value is invalid**, so `config` shows and checks the folder that
+  was asked for and reports every problem at once.
+- **`idxr workspace` takes `--json` before or after the arguments**, and
+  `--` ends the flags so a folder starting with `-` can be given.
+- **The key hints fit 80 columns.** The chat hint with an answer selected
+  drops `ctrl+r` (the idle hint names it). The setup help falls back to a
+  short form that abbreviates the workspace key to `ctrl+g` and keeps
+  `ctrl+r check`, because the setup screen is where a service is checked
+  again.
+- **A switch during an answer does not wait for the answer's goroutine.**
+  The answer is cancelled and its later events are ignored; the session is
+  closed after it, and `database/sql` lets a query already running finish
+  before the store closes. Nothing more is sent: the request was cancelled.

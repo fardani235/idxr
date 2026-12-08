@@ -97,6 +97,9 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 			return a.openSetup(false, "")
 		}
 		return nil
+	case workspaceKey:
+		// Open while an answer is written too: choosing a workspace stops it.
+		return a.openWorkspaces()
 	case "ctrl+r":
 		if !a.asking {
 			return a.startIndexing()
@@ -607,9 +610,10 @@ func (a *App) hints() string {
 	case a.focus == focusTranscript:
 		return " j/k source · [/] answer · y copy · w export · enter open · esc back"
 	case a.tr.selectedExchange() != nil:
-		return " tab sources · pgup/pgdn page · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
+		// ctrl+r is left out here for room; the hint with no answer names it.
+		return " tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit"
 	}
-	return " enter ask · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
+	return " enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
 }
 
 // hintRow is the row under the input: the keys, or the flash while there is

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"idxr/internal/config"
 	"idxr/internal/extract"
@@ -33,7 +34,11 @@ type Options struct {
 	// StateDir is the directory the terminal writes copied citations and
 	// exported answers under; empty means config.StateDir.
 	StateDir string
-	// Folder overrides the configured folder for this run. It is not saved.
+	// Workspace selects a workspace for this run by name, over
+	// IDXR_WORKSPACE. It is not saved as the active one.
+	Workspace string
+	// Folder overrides the folder for this run, over a workspace and over
+	// IDXR_FOLDER. It is not saved.
 	Folder string
 	// Getenv reads the environment; nil means no environment. It supplies the
 	// API key, and the settings laid over the file when Config is not set.
@@ -83,6 +88,10 @@ type Note struct {
 // ErrNoConfig reports that there is no configuration file. The setup screen
 // and the config set command write it.
 var ErrNoConfig = errors.New("there is no configuration yet")
+
+// ErrNoWorkspace reports that the configuration holds no workspace and no
+// folder was given for the run. The setup screen adds the first one.
+var ErrNoWorkspace = errors.New("the configuration holds no workspace")
 
 // ErrNoIndex reports that the folder has no index and MustExist was set.
 var ErrNoIndex = errors.New("no index exists for this folder")
@@ -195,6 +204,12 @@ func Open(opts Options) (*Session, error) {
 	var cfg config.Config
 	if opts.Config != nil {
 		cfg = *opts.Config
+		if opts.Workspace != "" {
+			// The terminal names a workspace without the environment.
+			if err := cfg.Select(opts.Workspace); err != nil {
+				return nil, err
+			}
+		}
 	} else {
 		loaded, exists, err := config.Load(opts.ConfigPath)
 		if err != nil {
@@ -207,7 +222,11 @@ func Open(opts Options) (*Session, error) {
 		// the file. A caller that passes Config, the terminal, is shown and
 		// runs exactly what the setup screen saved. The overlay cannot widen
 		// what is sent: the egress rule below is applied to its result.
-		if cfg, err = config.Apply(loaded, opts.Getenv, config.Overrides{}); err != nil {
+		var over config.Overrides
+		if opts.Workspace != "" {
+			over.Workspace = &opts.Workspace
+		}
+		if cfg, err = config.Apply(loaded, opts.Getenv, over); err != nil {
 			return nil, err
 		}
 	}
@@ -215,6 +234,9 @@ func Open(opts Options) (*Session, error) {
 	folder := cfg.Folder
 	if opts.Folder != "" {
 		folder = opts.Folder
+	}
+	if len(cfg.Workspaces) == 0 && strings.TrimSpace(folder) == "" {
+		return nil, ErrNoWorkspace
 	}
 	root, err := CheckFolder(folder, opts.CacheBase, opts.ConfigPath, opts.StateDir)
 	if err != nil {

@@ -61,7 +61,7 @@ func (w *world) write(dir, name, content string) {
 func (w *world) configure(fn func(*config.Config)) config.Config {
 	w.t.Helper()
 	cfg := config.Default()
-	cfg.Folder = w.notes
+	setFolder(&cfg, w.notes)
 	if fn != nil {
 		fn(&cfg)
 	}
@@ -69,6 +69,15 @@ func (w *world) configure(fn func(*config.Config)) config.Config {
 		w.t.Fatal(err)
 	}
 	return cfg
+}
+
+// setFolder makes folder the configuration's only workspace, active, as the
+// setup screen saves it. A configuration without a workspace is the empty
+// list that setup has to fill.
+func setFolder(cfg *config.Config, folder string) {
+	cfg.Workspaces = []config.Workspace{{Name: config.DefaultWorkspace, Folder: folder}}
+	cfg.Active = config.DefaultWorkspace
+	cfg.Folder = folder
 }
 
 func (w *world) options() Options {
@@ -186,7 +195,7 @@ func TestOpenRejectsABrokenConfiguration(t *testing.T) {
 
 func TestOpenRefusesAFolderThatHoldsTheCacheOrConfiguration(t *testing.T) {
 	w := newWorld(t)
-	w.configure(func(c *config.Config) { c.Folder = w.base })
+	w.configure(func(c *config.Config) { setFolder(c, w.base) })
 	if err := os.MkdirAll(w.cache, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +244,7 @@ func TestOpenRefusesACacheReachedThroughALink(t *testing.T) {
 
 func TestOpenRefusesAMissingFolder(t *testing.T) {
 	w := newWorld(t)
-	w.configure(func(c *config.Config) { c.Folder = filepath.Join(w.base, "gone") })
+	w.configure(func(c *config.Config) { setFolder(c, filepath.Join(w.base, "gone")) })
 	if _, err := Open(w.options()); err == nil || !strings.Contains(err.Error(), "folder does not exist") {
 		t.Fatalf("got %v", err)
 	}
@@ -259,7 +268,7 @@ func TestOpenRefusesAnUnconfirmedRemoteConfiguration(t *testing.T) {
 
 	// An index made by a local configuration holds no confirmation either.
 	local := config.Default()
-	local.Folder = w.notes
+	setFolder(&local, w.notes)
 	opts := w.options()
 	opts.Config = &local
 	s, err = Open(opts)
@@ -330,7 +339,7 @@ func TestApplyRefusalDropsTheClients(t *testing.T) {
 	}
 	// Going back to a local configuration clears the confirmation.
 	local := config.Default()
-	local.Folder = w.notes
+	setFolder(&local, w.notes)
 	if err := s.Apply(local, true); err != nil {
 		t.Fatal(err)
 	}

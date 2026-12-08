@@ -354,11 +354,26 @@ func (s *setupModel) tokenizer() string {
 }
 
 // result builds the configuration the current choices describe.
+//
+// The folder is the active workspace's: it is written into that workspace's
+// entry, or into a first workspace named "default" when there is none. The
+// screen has no name field; names are changed on the workspace screen.
 func (s *setupModel) result() config.Config {
 	cfg := s.base
 	cfg.Folder = strings.TrimSpace(s.folder.Value())
 	if root, err := index.ResolveRoot(cfg.Folder); err == nil {
 		cfg.Folder = root
+	}
+	cfg.Selected = ""
+	cfg.Workspaces = append([]config.Workspace(nil), cfg.Workspaces...)
+	if i := cfg.FindWorkspace(cfg.Active); i >= 0 {
+		cfg.Workspaces[i].Folder = cfg.Folder
+	} else if len(cfg.Workspaces) > 0 {
+		// An active name that names none is read as the first workspace.
+		cfg.Workspaces[0].Folder, cfg.Active = cfg.Folder, cfg.Workspaces[0].Name
+	} else if cfg.Folder != "" {
+		cfg.Workspaces = []config.Workspace{{Name: config.DefaultWorkspace, Folder: cfg.Folder}}
+		cfg.Active = config.DefaultWorkspace
 	}
 	cfg.Chat.Backend = s.chatBackend()
 	if m, ok := s.localChatModel(); ok && cfg.Chat.Backend == config.ChatLocal {
@@ -641,9 +656,16 @@ func (s *setupModel) view(w, h int, th theme) string {
 		}
 	}
 
-	help := " ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+r check · ctrl+c quit"
+	// The keys, in the longest form that fits. The short form abbreviates
+	// the workspace key but keeps ctrl+r, which the setup screen needs to
+	// check a service again.
+	last := " · ctrl+c quit"
 	if !s.first {
-		help = " ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+r check · esc cancel"
+		last = " · esc cancel"
+	}
+	help := " ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+g workspaces · ctrl+r check" + last
+	if width(help) > w {
+		help = " ↑/↓ ←/→ · enter next · ctrl+o browse · ctrl+g · ctrl+r check" + last
 	}
 
 	body := h - 2
