@@ -58,9 +58,9 @@ idxr · first-run setup
 
 
 ────────────────────────────────────────────────────────────────────────────────
-> Ask about your notes
- enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r re-index · ctrl+c quit
- ~/notes · 4 files · 12 passages · keyword                        no chat model
+  > Ask about your notes
+  enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r reindex · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword                       no chat model
 
 === answer: ranked passages ===
   Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
@@ -90,9 +90,9 @@ idxr · first-run setup
 
 
 ────────────────────────────────────────────────────────────────────────────────
-> Ask about your notes
- tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
- ~/notes · 4 files · 12 passages · keyword             search results, no model
+  > Ask about your notes
+  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword            search results, no model
 
 === source view ===
  pricing.md · Pricing / Decision · lines 5–10 · citation [1]
@@ -154,6 +154,6 @@ idxr · first-run setup
 
 
 ────────────────────────────────────────────────────────────────────────────────
-> Ask about your notes
- j/k source · [/] answer · y copy · w export · enter open · esc back
- ~/notes · 4 files · 12 passages · keyword             search results, no model
+  > Ask about your notes
+  j/k source · [/] answer · y copy · w export · enter open · esc back
+  ~/notes · 4 files · 12 passages · keyword            search results, no model

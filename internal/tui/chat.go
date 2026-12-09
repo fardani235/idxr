@@ -31,10 +31,12 @@ func (a *App) openChat() tea.Cmd {
 }
 
 // transcriptHeight is the number of lines left for the transcript: the rule,
-// the input, the hints, and the status line take four, and the filter line
-// one more while a question carries filters.
+// the hints, and the status line take three, the question field its rows, and
+// the filter line one more while a question carries filters. The transcript
+// window is located by its top line, so when the field grows the window is
+// cut from the bottom and what is at its top stays there.
 func (a *App) transcriptHeight() int {
-	if h := a.h - 4 - a.filterRows(); h > 1 {
+	if h := a.h - 3 - a.inputRows() - a.filterRows(); h > 1 {
 		return h
 	}
 	return 1
@@ -52,7 +54,7 @@ func (a *App) filterRows() int {
 // filterLine names the filters the question applied. The values were typed by
 // the user and are escaped before they are shown.
 func (a *App) filterLine() string {
-	return a.th.dim.Render(fit(" filters: "+safetext.Line(search.FilterText(a.filters)), a.w))
+	return a.th.dim.Render(fit(panelIndent+"filters: "+safetext.Line(search.FilterText(a.filters)), a.w))
 }
 
 // frame is the transcript's drawing area and styling.
@@ -68,9 +70,7 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 	key, isKey := msg.(tea.KeyPressMsg)
 	if !isKey {
 		if a.focus == focusInput {
-			var cmd tea.Cmd
-			a.input, cmd = a.input.Update(msg)
-			return cmd
+			return a.updateInput(msg)
 		}
 		return nil
 	}
@@ -161,12 +161,20 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	case "up":
-		a.scroll(-1)
+		// The arrows recall this run's questions wherever the cursor is in
+		// the field; the paging keys move the transcript.
+		if q, ok := a.recall.older(a.input.Value()); ok {
+			a.setRecallValue(q)
+		}
 		return nil
 	case "down":
-		a.scroll(1)
+		if q, ok := a.recall.newer(a.input.Value()); ok {
+			a.setRecallValue(q)
+		}
 		return nil
 	case "enter":
+		// Enter sends, and is never given to the field: a line break is
+		// alt+enter or ctrl+j.
 		if a.asking {
 			return nil
 		}
@@ -175,11 +183,10 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		a.input.Reset()
+		a.recall.add(q)
 		return a.ask(q)
 	}
-	var cmd tea.Cmd
-	a.input, cmd = a.input.Update(msg)
-	return cmd
+	return a.updateInput(msg)
 }
 
 // streamEvent is one step of answering a question, sent from the goroutine
@@ -592,9 +599,9 @@ func (a *App) statusLine() string {
 	rest := fmt.Sprintf("%s · %s · %s", plural(a.files, "file", "files"), plural(a.chunks, "passage", "passages"), a.modeLabel())
 	right := a.answerSource() + " "
 	const minFolder = 8
-	left := " " + rest
-	if room := a.w - width(" · "+rest) - width(right) - 3; room >= minFolder {
-		left = " " + elideMiddle(displayPath(a.rootPath), room) + " · " + rest
+	left := panelIndent + rest
+	if room := a.w - width(panelIndent+" · "+rest) - width(right) - 2; room >= minFolder {
+		left = panelIndent + elideMiddle(displayPath(a.rootPath), room) + " · " + rest
 	}
 	gap := a.w - width(left) - width(right)
 	if gap < 2 {
@@ -606,28 +613,35 @@ func (a *App) statusLine() string {
 func (a *App) hints() string {
 	switch {
 	case a.asking:
-		return " esc stop"
+		// ctrl+c is the key named: it stops the answer whichever part of the
+		// screen has the keyboard, and esc does so only from the field.
+		return waitingLine
 	case a.focus == focusTranscript:
-		return " j/k source · [/] answer · y copy · w export · enter open · esc back"
+		return "j/k source · [/] answer · y copy · w export · enter open · esc back"
 	case a.tr.selectedExchange() != nil:
 		// ctrl+r is left out here for room; the hint with no answer names it.
-		return " tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit"
+		return "tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit"
 	}
-	return " enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r re-index · ctrl+c quit"
+	return "enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r reindex · ctrl+c quit"
 }
 
-// hintRow is the row under the input: the keys, or the flash while there is
-// one.
+// waitingLine is what the row under the input says while an answer is being
+// written.
+const waitingLine = "An answer is being written; ctrl+c stops it."
+
+// hintRow is the row under the input: the keys, the waiting line while an
+// answer is being written, or the flash while there is one. The flash is the
+// result of a copy or an export the user has just asked for, and lasts until
+// the next key.
 func (a *App) hintRow() string {
 	if a.flash != "" {
-		return a.th.accent.Render(flashLine(a.flash, a.w))
+		return a.th.accent.Render(fit(panelIndent+elideMiddle(a.flash, a.w-2*len(panelIndent)), a.w))
 	}
-	return a.th.dim.Render(fit(a.hints(), a.w))
+	return a.th.dim.Render(fit(panelIndent+a.hints(), a.w))
 }
 
 func (a *App) chatView() string {
 	lines := a.tr.view(a.frame())
-	a.input.SetWidth(a.w - 4)
 	rule := strings.Repeat("─", a.w)
 	if !a.tr.follow {
 		label := " ↓ more "
@@ -636,12 +650,9 @@ func (a *App) chatView() string {
 	if a.filterRows() > 0 {
 		lines = append(lines, a.filterLine())
 	}
-	out := append(lines,
-		a.th.dim.Render(rule),
-		a.input.View(),
-		a.hintRow(),
-		a.statusLine(),
-	)
+	out := append(lines, a.th.dim.Render(rule))
+	out = append(out, a.inputView()...)
+	out = append(out, a.hintRow(), a.statusLine())
 	return strings.Join(out, "\n")
 }
 

@@ -35,7 +35,7 @@ func TestFilterLine(t *testing.T) {
 	if len(lines) != 24 {
 		t.Fatalf("%d lines", len(lines))
 	}
-	if lines[19] != " filters: kind:markdown" || !strings.HasPrefix(lines[20], "────") {
+	if lines[19] != "  filters: kind:markdown" || !strings.HasPrefix(lines[20], "────") {
 		t.Fatalf("the filter line is not above the rule:\n%s", screen)
 	}
 	if !strings.Contains(screen, "▌ kind:md what did we decide about pricing") {

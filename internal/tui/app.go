@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 
 	"idxr/internal/config"
@@ -144,7 +144,9 @@ type App struct {
 	idxStopping bool
 
 	// Chat.
-	input     textinput.Model
+	input textarea.Model
+	// recall is this run's questions, walked with the arrows. Memory only.
+	recall    recall
 	focus     focus
 	tr        transcript
 	gen       int
@@ -178,11 +180,7 @@ type App struct {
 func New(env Env) *App {
 	a := &App{env: env, th: newTheme(true), md: &markdown{dark: true}, w: 80, h: 24, tr: newTranscript(),
 		execEditor: tea.ExecProcess, now: systemClock}
-	a.input = textinput.New()
-	a.input.Prompt = "> "
-	a.input.Placeholder = "Ask about your notes"
-	a.input.CharLimit = 2000
-	a.input.Focus()
+	a.input, a.recall = newChatInput(a.th), newRecall()
 	return a
 }
 
@@ -701,6 +699,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		if dark := msg.IsDark(); dark != a.th.dark {
 			a.th, a.md = newTheme(dark), &markdown{dark: dark}
+			styleChatInput(&a.input, a.th)
 		}
 		return a, nil
 	case detectionMsg:

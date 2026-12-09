@@ -246,6 +246,13 @@ func key(name string) tea.KeyPressMsg {
 	if name == "space" {
 		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	}
+	// alt+ goes before a key of any kind: alt+enter, alt+ctrl+j, alt+b.
+	if rest, ok := strings.CutPrefix(name, "alt+"); ok {
+		k := key(rest)
+		k.Mod |= tea.ModAlt
+		k.Text = "" // a key held with alt types nothing
+		return k
+	}
 	if rest, ok := strings.CutPrefix(name, "ctrl+"); ok {
 		return tea.KeyPressMsg{Code: []rune(rest)[0], Mod: tea.ModCtrl}
 	}

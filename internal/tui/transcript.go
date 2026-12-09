@@ -152,7 +152,8 @@ func (ex *exchange) render(w int, selected, focused bool, th theme, md *markdown
 		return append(out, "")
 	}
 
-	for i, l := range wrap(safetext.Line(ex.question), inner) {
+	// A question keeps the line breaks it was written with.
+	for i, l := range wrap(safetext.Display(ex.question), inner) {
 		prefix := "  "
 		if i == 0 {
 			prefix = th.accent.Render("▌") + " "

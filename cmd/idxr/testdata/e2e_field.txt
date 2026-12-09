@@ -1,0 +1,95 @@
+=== a question on three lines ===
+  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
+  removed).
+  2 files could not be fully indexed:
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+      not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+  No chat model is configured. Questions are answered with ranked passages.
+  Press ctrl+s for settings.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  > what did we decide
+    about pricing
+    zyzzyvamarker
+  enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r reindex · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword                       no chat model
+
+=== a long question ===
+  No chat model is configured. Questions are answered with ranked passages.
+  Press ctrl+s for settings.
+
+▌ what did we decide
+  about pricing
+  zyzzyvamarker
+
+  [1] ## Decision We decided on usage tiers with a floor. Every account pays a
+      minimum of twenty dollars a month, and usage above the included volume is
+      billed per thousand requests.
+  [2] # Pricing Notes from the third quarter pricing review.
+  [3] ## Open questions - Annual discount is undecided. - Enterprise contracts
+      stay custom.
+  · No chat model is configured. Showing search results instead of a written
+    answer.
+
+  Sources
+    [1] pricing.md  lines 5–10
+    [2] pricing.md  lines 1–4
+    [3] pricing.md  lines 17–20
+
+────────────────────────────────────────────────────────────────────────────────
+    ferment how long does sourdough ferment how long does sourdough ferment
+    how long does sourdough ferment how long does sourdough ferment how long
+    does sourdough ferment how long does sourdough ferment how long does
+    sourdough ferment how long does sourdough ferment how long does sourdough
+    ferment how long does sourdough ferment how long does sourdough ferment
+    END
+  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword            search results, no model
+
+=== the question recalled ===
+    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+      not supported
+    tiny.md — too little text: 2 letters, the minimum is 40
+  No chat model is configured. Questions are answered with ranked passages.
+  Press ctrl+s for settings.
+
+▌ what did we decide
+  about pricing
+  zyzzyvamarker
+
+  [1] ## Decision We decided on usage tiers with a floor. Every account pays a
+      minimum of twenty dollars a month, and usage above the included volume is
+      billed per thousand requests.
+  [2] # Pricing Notes from the third quarter pricing review.
+  [3] ## Open questions - Annual discount is undecided. - Enterprise contracts
+      stay custom.
+  · No chat model is configured. Showing search results instead of a written
+    answer.
+
+  Sources
+    [1] pricing.md  lines 5–10
+    [2] pricing.md  lines 1–4
+    [3] pricing.md  lines 17–20
+
+────────────────────────────────────────────────────────────────────────────────
+  > what did we decide
+    about pricing
+    zyzzyvamarker
+  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword            search results, no model

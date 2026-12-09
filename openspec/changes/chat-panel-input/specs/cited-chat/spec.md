@@ -56,6 +56,11 @@ their meaning when the transcript is focused.
 - **WHEN** `Up` is pressed while text is being typed and `Down` follows
 - **THEN** the typed text is back in the field
 
+#### Scenario: A repeated question is one entry
+
+- **WHEN** the same question is asked twice in a row
+- **THEN** the recall holds one entry for it
+
 #### Scenario: Nothing carries over
 
 - **WHEN** the tool is started again

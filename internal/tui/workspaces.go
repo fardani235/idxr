@@ -197,6 +197,8 @@ func (a *App) switchCorpus() tea.Cmd {
 	a.filters = index.Filter{}
 	a.current = nil
 	a.input.SetValue("")
+	// The questions stay for the run; the place in them does not.
+	a.recall.rest()
 	a.pending = nil
 	// A folder given on the command line was for that run; a choice made here
 	// replaces it.

@@ -611,3 +611,116 @@ func TestEndToEndEditorCopyExport(t *testing.T) {
 		t.Fatalf("the notes folder changed: %s", got)
 	}
 }
+
+// The question field in a real terminal: the keys arrive as the terminal
+// sends them, alt+enter as an escape and a carriage return, ctrl+j as a line
+// feed. A question is written on three lines, wraps, is sent with enter, and
+// is recalled with the arrows; a second start recalls nothing, and no file
+// holds a question.
+func TestEndToEndQuestionField(t *testing.T) {
+	bin := buildBinary(t)
+	tm := startTerm(t, bin, deadPort, 80, 30, copyFixtures(t))
+	tm.wait("not reachable at 127.0.0.1:9")
+	tm.keys("Down", "Down", "Down", "Enter")
+	tm.wait("  > Ask about your notes")
+
+	fits := func(s string) {
+		t.Helper()
+		lines := strings.Split(s, "\n")
+		if len(lines) > 30 {
+			t.Errorf("the screen has %d rows:\n%s", len(lines), s)
+		}
+		for _, l := range lines {
+			if n := len([]rune(l)); n > 80 {
+				t.Errorf("a row is %d columns wide: %q", n, l)
+			}
+		}
+	}
+
+	const marker = "zyzzyvamarker"
+	tm.typeText("what did we decide")
+	tm.keys("M-Enter")
+	tm.typeText("about pricing")
+	tm.keys("C-j")
+	tm.typeText(marker)
+	s := tm.wait("    " + marker)
+	tm.snap("a question on three lines", s)
+	if !strings.Contains(s, "  > what did we decide\n    about pricing\n    "+marker+"\n") {
+		t.Fatalf("the question is not on three lines:\n%s", s)
+	}
+	if strings.Contains(s, "Sources") {
+		t.Fatalf("a line break sent the question:\n%s", s)
+	}
+	fits(s)
+
+	tm.keys("Enter")
+	s = tm.wait("Sources")
+	tm.wait("  > Ask about your notes") // sent, and the field is empty
+	if !strings.Contains(s, "▌ what did we decide\n  about pricing\n  "+marker+"\n") {
+		t.Fatalf("the transcript does not show the question as written:\n%s", s)
+	}
+
+	// A question longer than the row wraps, and the field stops at six rows.
+	long := strings.TrimSpace(strings.Repeat("how long does sourdough ferment ", 18))
+	tm.typeText(long + " END")
+	const end = "\n    END\n" // the last word, alone on the last row of the field
+	s = tm.wait(end)
+	tm.snap("a long question", s)
+	fits(s)
+	if !strings.Contains(s, "sources · pgup/pgdn") || !strings.Contains(s, "· keyword") {
+		t.Fatalf("the rows under the field are gone:\n%s", s)
+	}
+	rule := strings.LastIndex(s, "──\n")
+	if rows := strings.Count(s[rule:], "\n") - 2; rule < 0 || rows != 6 {
+		t.Fatalf("the field takes %d rows:\n%s", rows, s)
+	}
+
+	// Up keeps that text and recalls the question; down brings it back.
+	tm.keys("Up")
+	s = tm.wait("  > what did we decide\n    about pricing\n    " + marker)
+	tm.snap("the question recalled", s)
+	tm.keys("Down")
+	tm.wait(end)
+	// Paging moves the transcript, not the field.
+	tm.keys("PageUp")
+	s = tm.wait("↓ more")
+	if !strings.Contains(s, end) {
+		t.Fatalf("paging changed the field:\n%s", s)
+	}
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("exit status %s", code)
+	}
+	tm.recorded("e2e_field.txt")
+
+	// Nothing on the machine holds a question or the draft.
+	err := filepath.WalkDir(tm.base, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), marker) || strings.Contains(string(data), "sourdough ferment how") {
+			t.Errorf("%s holds a question", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A second start recalls nothing.
+	tm.launch()
+	tm.wait("  > Ask about your notes")
+	tm.keys("Up", "Up")
+	time.Sleep(300 * time.Millisecond)
+	if s := tm.screen(); !strings.Contains(s, "  > Ask about your notes") || strings.Contains(s, marker) {
+		t.Fatalf("the second start recalled a question:\n%s", s)
+	}
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("second run: exit status %s", code)
+	}
+}

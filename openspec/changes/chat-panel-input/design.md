@@ -103,6 +103,49 @@ break inside a quoted filter value becomes part of the value, which then
 matches nothing; the field does not guard this, and the README says a filter
 value is one line.
 
+### Decisions taken while building
+
+These were open when the work started and were decided without asking.
+
+- **The waiting line names `ctrl+c`.** `esc` stops an answer only from the
+  field; `ctrl+c` stops it whichever part of the chat has the keyboard, so it
+  is the key the sentence names: "An answer is being written; ctrl+c stops
+  it." A flash from a copy or an export still takes the row until the next
+  key, as before: it is the result of something just asked for.
+- **Rows of the field below the first hang under the text.** The prompt
+  starts at the panel's column; a wrapped row starts two columns further in,
+  under the first character of the question, and carries no prompt.
+- **A short terminal.** Six rows are the bound, and the field stops earlier
+  when the transcript would have fewer than three rows. At ten rows the field
+  grows to four.
+- **Edited recall.** Text changed after it was recalled is text being typed:
+  `up` keeps it as the draft and starts again from the newest question, and
+  `down` leaves it alone. A question asked twice in a row is kept once.
+  Switching workspace keeps the questions and forgets the place.
+- **The field is cleaned as text arrives.** Control characters, direction
+  overrides, and invisible tag characters are removed from typed and pasted
+  text with `safetext.Display`, so the field never holds a character the
+  screen would not draw and the question sent is the question shown. A
+  Windows line ending in a terminal paste is one break; a line ending pasted
+  with the widget's own `ctrl+v` is two, because the widget inserts that text
+  itself, and the README says so.
+- **A line break counts towards the limit, and rows are bounded.** The widget
+  checks the 2000 characters for text only; the chat refuses a break at the
+  limit. The widget draws every row on each key, so the field holds at most
+  250 rows, a bound only line breaks reach.
+- **Selection is off.** Besides select-all, the widget's shift-arrow
+  selection and its copy key are unbound: its copy writes the system
+  clipboard itself, past `internal/clipboard`.
+- **The row keys.** With the arrows taken by the recall, `ctrl+p` and
+  `ctrl+n` move the cursor a row inside the field.
+- **The transcript shows the breaks.** A question is drawn on the lines it
+  was written with; an exported answer keeps its one-line heading.
+- **The first hint.** Indented by two columns it was one column too wide for
+  80, so `ctrl+r re-index` reads `ctrl+r reindex` there.
+- **A test in a real terminal.** `TestEndToEndQuestionField` drives the
+  binary in `tmux`, where `alt+enter` and `ctrl+j` arrive as the terminal
+  sends them, and records `cmd/idxr/testdata/e2e_field.txt`.
+
 ## Risks / Trade-offs
 
 - **A terminal may send `Alt+Enter` as `Escape` then `Enter`.** → `Ctrl+J` is

@@ -371,7 +371,7 @@ func TestCopyKeyFallsBackToAFile(t *testing.T) {
 	// The flash takes the hint row; it is shortened in the middle, so the
 	// file name stays, and the status line still names the model.
 	rows := h.lastLines(2)
-	if !strings.HasPrefix(rows[0], " clipboard unavailable; ") || !strings.HasSuffix(rows[0], "citation-20261208-090507.md") {
+	if !strings.HasPrefix(rows[0], "  clipboard unavailable; ") || !strings.HasSuffix(rows[0], "citation-20261208-090507.md") {
 		t.Fatalf("hint row %q", rows[0])
 	}
 	if !strings.Contains(rows[1], "qwen2.5-coder:3b (local)") {
@@ -387,7 +387,7 @@ func TestCopyKeyFallsBackToAFile(t *testing.T) {
 
 	// The next key clears the flash and the keys are back.
 	h.keys("k")
-	if got := h.lastLines(2)[0]; got != " j/k source · [/] answer · y copy · w export · enter open · esc back" {
+	if got := h.lastLines(2)[0]; got != "  j/k source · [/] answer · y copy · w export · enter open · esc back" {
 		t.Fatalf("hint row %q", got)
 	}
 
@@ -423,7 +423,7 @@ func TestCopyKeyUsesAClipboardCommand(t *testing.T) {
 	if want := export.Citation(export.FromHit(1, ex.hits[0])); got() != want {
 		t.Fatalf("the clipboard holds\n%s\nwant\n%s", got(), want)
 	}
-	if row := h.lastLines(2)[0]; row != " copied" {
+	if row := h.lastLines(2)[0]; row != "  copied" {
 		t.Fatalf("hint row %q", row)
 	}
 	if left := files(t, h.app.env.StateDir); len(left) != 0 {
@@ -540,7 +540,7 @@ func TestExportKeyWritesTheAnswer(t *testing.T) {
 		}
 	}
 	row := h.lastLines(2)
-	if !strings.HasPrefix(row[0], " exported ") || !strings.HasSuffix(row[0], "answer-20261208-090507.md") {
+	if !strings.HasPrefix(row[0], "  exported ") || !strings.HasSuffix(row[0], "answer-20261208-090507.md") {
 		t.Fatalf("hint row %q", row[0])
 	}
 	if !strings.Contains(row[1], "qwen2.5-coder:3b (local)") {

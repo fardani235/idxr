@@ -970,7 +970,9 @@ heading:"Release plan" after:2026-01-01 before:2026-02-01 who signed off
   holds a space or one of those characters is quoted: `folder:"My Notes"`,
   `folder:"notes/v1.2"`, `folder:".obsidian"`. Written bare, such a value is
   refused rather than cut short. The quotes are not part of the
-  value, and there is no escape inside them. In a shell, quote the whole
+  value, and there is no escape inside them. A value is one line: a line
+  break typed inside the quotes becomes part of the value, which then matches
+  nothing. In a shell, quote the whole
   question with single quotes so the double quotes reach idxr:
   `./idxr ask 'folder:"My Notes" what is due'`.
 - **Repeating.** Two `folder`, `kind`, or `heading` values are alternatives:
@@ -1358,15 +1360,54 @@ In the chat:
 | Key | Action |
 | --- | --- |
 | `enter` | ask the question |
-| `esc` or `ctrl+c` while an answer is being written | stop; the partial text stays |
+| `alt+enter` or `ctrl+j` | start a new line in the question |
+| `up` / `down` | recall an earlier question of this run / go forward again |
+| `pgup` / `pgdn` | scroll the transcript |
+| `ctrl+c`, or `esc` in the question field, while an answer is being written | stop; the partial text stays |
 | `tab` | move focus to the transcript (and from there into the source view) |
-| `pgup` / `pgdn`, `up` / `down` | scroll the transcript |
 | `ctrl+s` | settings |
 | `ctrl+g` | workspaces: choose, add, rename, or remove one; see [Workspaces](#workspaces) |
 | `ctrl+r` | re-index |
 | `ctrl+c` | quit |
 
 `ctrl+g` is used rather than `ctrl+w`, which deletes a word in the question.
+
+### The question field
+
+- **It wraps and grows.** A question longer than the row continues on the
+  next one, under the text and not under the `> `, which is drawn once. The
+  field grows with the text up to six rows and takes those rows from the
+  transcript, from its bottom: what is at the top of the transcript stays
+  there. Past six rows the field keeps its height and scrolls inside itself.
+  On a terminal too short to leave the transcript three rows, the field
+  stops growing earlier.
+- **Line breaks.** `enter` always sends. `alt+enter` and `ctrl+j` start a new
+  line; some terminals send `alt+enter` as `esc` followed by `enter`, and
+  `ctrl+j` works in all of them. The question is sent with its breaks, and
+  the transcript shows them. A break is whitespace to the search. A
+  [filter](#narrowing-a-question) value is one line.
+- **Editing.** `left` / `right`, `home` / `end`, and `ctrl+p` / `ctrl+n` for
+  the row above and below move the cursor; `ctrl+w` deletes a word and
+  `ctrl+u` deletes to the start of the line. Text can be pasted. Selecting
+  text inside the field is not offered.
+- **Recall.** `up` shows the question asked before, and again the one before
+  that; `down` goes forward. The arrows recall wherever the cursor is in the
+  field. The text being typed is kept: walking back and then forward past
+  the newest question returns it, and so does text you changed after
+  recalling it. The last 100 questions of this run are kept, in memory only.
+  Nothing about them is written to a file, and the next start has none.
+  A question asked twice in a row is kept once.
+- **Size.** A question holds at most 2000 characters, a line break being
+  one, on at most 250 rows. Text typed or pasted past either is not taken.
+- **What the field holds.** Control characters and characters that change
+  the direction of text or cannot be seen are removed from typed and pasted
+  text as they arrive, so the question that is sent is the one on screen.
+- **While an answer is being written**, the row under the field says so and
+  names `ctrl+c`, which stops it from anywhere in the chat. A question can
+  be typed meanwhile; `enter` sends it once the answer has ended.
+
+The filter line, the question field, the key hints, and the status line all
+start two columns in, and no row is wider than the terminal.
 
 With the transcript focused:
 
@@ -1673,6 +1714,11 @@ are added, and nothing is read or embedded again.
   The sizes, the number of lists read, and the recall floor are fixed: there
   is no setting for the kind of vector index, and no HNSW index or external
   vector database.
+- **The recall of questions lasts for one run.** `up` and `down` in the
+  question field walk the questions asked since the program started; they
+  are not saved, and a conversation does not survive a restart. A line ending
+  pasted with `ctrl+v` from a Windows clipboard becomes two line breaks; a
+  paste through the terminal does not have this.
 - **The editor is started in one form.** `e` runs `$EDITOR +LINE FILE`. An
   editor that reads the line another way opens the file at its top, a value
   with quotes is split at its spaces and not unquoted, and a PDF page is not
@@ -1834,6 +1880,12 @@ are added, and nothing is read or embedded again.
   decode from character references.
 - The same holds for what `idxr index` and `idxr ask` print: control sequences
   are removed from the text form and written as escapes in the JSON form.
+- The question field is held to the same rule from the other side. What is
+  typed or pasted into it is cleaned as it arrives: control characters,
+  direction overrides, and invisible tag characters are removed, so a pasted
+  question cannot carry text to the model that the field does not show. The
+  field's own copy and select keys are turned off; nothing in it writes to
+  the clipboard.
 - Links in answers are not clickable and images are never loaded.
 - Notes are passed to the model as reference text. The model has no tools, so
   a note that contains instructions can at most change the wording of an

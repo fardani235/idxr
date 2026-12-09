@@ -78,9 +78,9 @@ idxr · first-run setup
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-> Ask about your notes
- enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r re-index · ctrl+c quit
- ~/notes · 4 files · 12 passages · keyword + meaning                       qwen2.5-coder:3b (local)
+  > Ask about your notes
+  enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r reindex · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword + meaning                      qwen2.5-coder:3b (local)
 
 === answer: merged results, rendered, citations processed ===
   Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
@@ -120,9 +120,9 @@ idxr · first-run setup
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-> Ask about your notes
- tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
- ~/notes · 4 files · 12 passages · keyword + meaning                       qwen2.5-coder:3b (local)
+  > Ask about your notes
+  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  ~/notes · 4 files · 12 passages · keyword + meaning                      qwen2.5-coder:3b (local)
 
 === source view of citation 2 ===
  pricing.md · Pricing / Decision · lines 5–10 · citation [2]

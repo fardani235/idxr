@@ -113,7 +113,7 @@ func TestStreamingAndCancel(t *testing.T) {
 	if !h.app.asking || h.app.current.state != stStreaming {
 		t.Fatal("not streaming")
 	}
-	if !strings.Contains(h.screen(), "Usage tiers") || !strings.Contains(h.screen(), "esc stop") {
+	if !strings.Contains(h.screen(), "Usage tiers") || !strings.Contains(h.screen(), waitingLine) {
 		t.Fatalf("tokens are not on screen while streaming:\n%s", h.screen())
 	}
 
