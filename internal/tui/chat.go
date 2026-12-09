@@ -2,13 +2,13 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"idxr/internal/ask"
+	"idxr/internal/conversation"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
@@ -110,6 +110,10 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 	case workspaceKey:
 		// Open while an answer is written too: choosing a workspace stops it.
 		return a.openWorkspaces()
+	case historyKey:
+		// Open while an answer is written too: resuming a conversation, or
+		// starting a new one, stops it.
+		return a.openHistory()
 	case "ctrl+r":
 		if !a.asking {
 			return a.startIndexing()
@@ -153,6 +157,15 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 			}
 		case "w":
 			return a.exportAnswer()
+		case "b":
+			// The selected citation; with none there is nothing to bookmark.
+			if ex != nil && len(ex.cited) > 0 && ex.selCit < len(ex.cited) {
+				return a.bookmark(ex, ex.cited[ex.selCit])
+			}
+		case "B":
+			if ex != nil {
+				return a.bookmark(ex, 0)
+			}
 		}
 		return nil
 	}
@@ -375,6 +388,7 @@ func (a *App) showPassages(ex *exchange, why string, level noteLevel) {
 	ex.body = bodyPassages
 	ex.model, ex.origin = "", ""
 	ex.cited = allCitations(len(ex.hits))
+	ex.why = why
 	ex.notes = append(ex.notes, note{level, why})
 }
 
@@ -387,49 +401,51 @@ func (a *App) conclude(ex *exchange, out ask.Outcome) {
 	if out.Cost.Context > 0 {
 		ex.cost = out.Cost
 	}
+	// What the exchange is comes from the rule ask --session uses too, so
+	// a conversation holds the same record whichever of them added to it.
+	// The notes are the screen's.
+	st := conversation.Settle(out, len(ex.hits))
+	ex.body, ex.partial = bodyOf(st.Body), st.Partial
+	// warn adds the note that says why the exchange is not a whole answer.
+	warn := func(text string) {
+		ex.why = text
+		ex.notes = append(ex.notes, note{noteWarn, text})
+	}
 	switch out.Kind {
 	case ask.NoRoom:
-		ex.body = bodyNoRoom
-		ex.notes = append(ex.notes, note{noteWarn, noRoomNote(ex.cost)})
+		warn(noRoomNote(ex.cost))
 	case ask.SearchFailed:
 		// A refused filter is the user's to fix, not a failed search or an
 		// empty one: nothing was searched, its message names the filter, and
 		// the value in it is escaped. It is not part of the conversation the
 		// model is given.
-		var ferr *search.FilterError
-		if errors.As(out.Err, &ferr) {
-			ex.body = bodyRefused
-			ex.notes = append(ex.notes, note{noteWarn, safetext.Line(ferr.Error())})
+		if st.Refused != nil {
+			warn(safetext.Line(st.Refused.Error()))
 			break
 		}
-		ex.body = bodyNothing
-		ex.notes = append(ex.notes, note{noteWarn, "The search failed: " + safetext.Line(cause(out.Err))})
+		warn("The search failed: " + safetext.Line(cause(out.Err)))
 	case ask.NoPassages:
 		// Nothing reached the relevance floor: say so and cite nothing.
-		ex.body = bodyNothing
 	case ask.NoModel:
-		a.showPassages(ex, "No chat model is configured. Showing search results instead of a written answer.", noteInfo)
+		a.showPassages(ex, noModelNote, noteInfo)
 	case ask.ModelFailed:
 		a.showPassages(ex, "The chat model failed ("+safetext.Truncate(safetext.Line(cause(out.Err)), 160)+"). Showing search results instead.", noteWarn)
 	case ask.ModelEmpty:
 		a.showPassages(ex, "The chat model returned no text. Showing search results instead.", noteWarn)
 	case ask.Answered:
-		c := out.Citations
-		ex.body, ex.text, ex.cited = bodyProse, c.Text, c.Cited
-		ex.partial = out.Stopped || out.TooLong || out.Err != nil
+		ex.text, ex.cited = st.Text, st.Cited
 		switch {
 		case out.Stopped:
-			ex.notes = append(ex.notes, note{noteWarn, "Stopped. The text above is partial."})
+			warn("Stopped. The text above is partial.")
 		case out.TooLong:
-			ex.notes = append(ex.notes, note{noteWarn, "The answer was cut off because it passed the size limit."})
+			warn("The answer was cut off because it passed the size limit.")
 		case out.Err != nil:
-			ex.notes = append(ex.notes, note{noteWarn, "The answer stopped early: " + safetext.Truncate(safetext.Line(out.Err.Error()), 160)})
+			warn("The answer stopped early: " + safetext.Truncate(safetext.Line(out.Err.Error()), 160))
 		}
-		if c.Unsupported {
+		if out.Citations.Unsupported {
 			ex.notes = append(ex.notes, note{noteWarn, "Unsupported reference: the model cited a source that was not among the passages it was given. That marker was removed."})
 		}
-		if len(ex.cited) == 0 && len(ex.hits) > 0 {
-			ex.cited = allCitations(len(ex.hits))
+		if len(out.Citations.Cited) == 0 && len(ex.hits) > 0 {
 			ex.notes = append(ex.notes, note{noteInfo, "This answer cites no source. The passages the model was given are listed below."})
 		}
 	}
@@ -439,7 +455,12 @@ func (a *App) conclude(ex *exchange, out ask.Outcome) {
 		ex.notes = append(ex.notes, note{noteInfo, costNote(ex.cost)})
 	}
 	a.settle(ex)
+	// Every finished exchange is kept, whatever it ended as.
+	a.queueSave(ex)
 }
+
+// noModelNote is the note of passages shown because no model is configured.
+const noModelNote = "No chat model is configured. Showing search results instead of a written answer."
 
 // costNote says what a prompt cost: its size against the model's window, the
 // answer reserve, and how many of the passages found are in it. A count that
@@ -517,19 +538,32 @@ func (a *App) stop() {
 
 func (a *App) openSource() tea.Cmd {
 	ex := a.tr.selectedExchange()
-	if ex == nil || len(ex.cited) == 0 || a.root == nil {
+	if ex == nil || len(ex.cited) == 0 || ex.selCit >= len(ex.cited) || a.root == nil {
 		return nil
 	}
 	n := ex.cited[ex.selCit]
+	if n < 1 || n > len(ex.hits) {
+		return nil
+	}
+	return a.showSource(ex.hits[n-1], n, ex.stored, scrChat)
+}
+
+// showSource opens the source view on one citation. stored says the hit is
+// the place of a source of a stored conversation, with no passage text; from
+// is the screen esc returns to.
+func (a *App) showSource(hit search.Hit, n int, stored bool, from screen) tea.Cmd {
+	if a.root == nil {
+		return nil
+	}
 	a.srcSeq++
-	a.src = sourceView{id: a.srcSeq, hit: ex.hits[n-1], number: n, loading: true}
+	a.src = sourceView{id: a.srcSeq, hit: hit, number: n, loading: true, stored: stored, from: from}
 	a.screen = scrSource
 	// Leaving the view, or opening another citation, stops a page
 	// extraction that is still running.
 	a.stopSourceLoad()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.srcCancel = cancel
-	return loadSource(ctx, a.root, a.env.PDF, a.src.hit, a.src.id)
+	return loadSource(ctx, a.root, a.env.PDF, a.src.hit, a.src.id, a.src.stored)
 }
 
 func (a *App) stopSourceLoad() {
@@ -550,11 +584,17 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 	}
 	switch key.String() {
 	case "esc", "q":
-		// Back to the transcript, on the same citation.
+		// Back to the transcript, on the same citation, or to the history
+		// screen when the view was opened from a bookmark there.
 		a.stopSourceLoad()
+		if a.src.from == scrHistory {
+			a.screen = scrHistory
+			return nil
+		}
 		a.screen = scrChat
 		a.focus = focusTranscript
 	case "ctrl+c":
+		a.stop() // an answer being written is kept as partial
 		return tea.Quit
 	case "j", "down":
 		a.src.scroll(1)
@@ -639,12 +679,14 @@ func (a *App) hints() string {
 		}
 		return ind + waitingLine
 	case a.focus == focusTranscript:
-		return "j/k source · [/] answer · y copy · w export · enter open · esc back"
+		return "j/k source · [/] answer · y copy · w export · b/B mark · enter open · esc back"
 	case a.tr.selectedExchange() != nil:
-		// ctrl+r is left out here for room; the hint with no answer names it.
-		return "tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit"
+		// ctrl+r and ctrl+c are left out here for room; the hint with no
+		// answer names them.
+		return "tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings"
 	}
-	return "enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r reindex · ctrl+c quit"
+	// ctrl+s is left out here for room; the hint with an answer names it.
+	return "enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit"
 }
 
 // waitingLine is what the row under the input says while an answer is being

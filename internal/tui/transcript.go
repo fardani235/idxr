@@ -3,7 +3,9 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"idxr/internal/conversation"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
@@ -64,6 +66,20 @@ type exchange struct {
 	model  string
 	origin string
 	selCit int // index into cited of the selected citation
+
+	// why is the note that says why the exchange is not a whole answer: the
+	// refused filter, the window that was too small, the model's failure,
+	// the stop. It is the one note a stored conversation keeps.
+	why string
+	// at is when the exchange finished.
+	at time.Time
+	// stored says the exchange was read from a stored conversation: its
+	// hits hold the place of each source and no passage text.
+	stored bool
+	// conv is the stored conversation the exchange belongs to and seq its
+	// number there; seq is 0 until the exchange has been saved.
+	conv *convTarget
+	seq  int
 
 	version int
 	cache   exCache
@@ -172,6 +188,9 @@ func (ex *exchange) render(w int, selected, focused bool, th theme, md *markdown
 		out = append(out, indent(wrap(safetext.Display(ex.raw), inner), "  ")...)
 	case ex.body == bodyProse:
 		out = append(out, indent(md.render(ex.text, inner), "  ")...)
+	case ex.body == bodyPassages && ex.stored:
+		// The passages are not stored; their places are in the rail.
+		out = append(out, indent(wrap(conversation.Passages.Sentence(), inner), "  ")...)
 	case ex.body == bodyPassages:
 		out = append(out, ex.passages(inner, th)...)
 	case ex.body == bodyNoRoom:
@@ -242,6 +261,9 @@ func (ex *exchange) rail(w int, selected, focused bool, th theme) []string {
 	}
 	out := []string{"", "  " + th.dim.Render("Sources")}
 	for i, n := range ex.cited {
+		if n < 1 || n > len(ex.hits) {
+			continue
+		}
 		h := ex.hits[n-1]
 		num := fmt.Sprintf("[%d]", n)
 		loc := locator(h)

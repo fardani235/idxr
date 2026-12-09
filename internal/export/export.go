@@ -53,10 +53,24 @@ func FromHit(n int, h search.Hit) Source {
 }
 
 // Citation is one citation: a reference line with the path, the locator, and
-// the heading, then the passage as a quote. It ends with a newline.
+// the heading, then the passage as a quote. It ends with a newline. A source
+// with no passage, which is what a stored conversation keeps of one, is the
+// reference line alone: no empty quote is added.
 func Citation(s Source) string {
+	if !s.quoted() {
+		return reference(s) + "\n"
+	}
 	return reference(s) + "\n" + quote(s.Text, "")
 }
+
+// quoted reports whether the source has a passage to quote.
+func (s Source) quoted() bool { return strings.TrimSpace(safetext.Display(s.Text)) != "" }
+
+// Plain is a single-line value as literal Markdown text: control characters
+// are removed or made visible, line breaks become spaces, and the characters
+// Markdown acts on are escaped. It is for a value put in a heading or a line
+// of a file built around the forms here.
+func Plain(s string) string { return plain(s) }
 
 // Markdown is a saved answer: the question as a heading, the answer, and the
 // sources under their citation numbers. A gap in the numbers stays a gap, so
@@ -73,9 +87,15 @@ func Markdown(a Answer) string {
 	if len(a.Sources) == 0 {
 		return oneNewline(markdown(a, formPlain))
 	}
+	// What each source item must read back as: a reference and its quote,
+	// or the reference alone for a source with no passage.
+	quoted := make([]bool, len(a.Sources))
+	for i, s := range a.Sources {
+		quoted[i] = s.quoted()
+	}
 	for _, form := range []form{formPlain, formQuoted, formCode} {
 		doc := markdown(a, form)
-		if sound(doc, len(a.Sources)) {
+		if sound(doc, quoted) {
 			return oneNewline(doc)
 		}
 	}
@@ -130,7 +150,9 @@ func markdown(a Answer, f form) string {
 				label = fmt.Sprintf(`\[%d\]`, s.Number)
 			}
 			fmt.Fprintf(&b, "- %s %s\n", label, reference(s))
-			b.WriteString(quote(s.Text, "  "))
+			if s.quoted() {
+				b.WriteString(quote(s.Text, "  "))
+			}
 		}
 	}
 	return b.String()

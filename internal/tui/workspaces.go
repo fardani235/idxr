@@ -138,6 +138,12 @@ func (a *App) workspaceSaved(msg workspaceSavedMsg) tea.Cmd {
 	openOneRun := a.env.FolderArg != ""
 	willSwitch := msg.op == opUse ||
 		(msg.op == opRemove && openName != "" && strings.EqualFold(openName, msg.name) && a.cfg.ActiveWorkspace() != nil)
+	if !willSwitch {
+		// The open folder stays open. It is still a workspace's folder only
+		// when the list as written says so: a removed workspace's chat stops
+		// saving, and a renamed one saves under its new name.
+		a.openName = a.liveWorkspace()
+	}
 	switch {
 	case !openOneRun || willSwitch:
 		a.cfg.Folder = ""
@@ -193,7 +199,7 @@ func (a *App) switchCorpus() tea.Cmd {
 	// A confirmation of what leaves the machine is for the folder the setup
 	// screen showed. It does not carry over to another folder.
 	a.egressConfirmed = false
-	a.tr = newTranscript()
+	a.tr, a.conv = newTranscript(), nil
 	a.filters = index.Filter{}
 	a.current = nil
 	a.input.SetValue("")
@@ -235,6 +241,7 @@ func (a *App) updateWorkspaces(msg tea.Msg) tea.Cmd {
 		return a.updateWorkspaceInput(msg)
 	}
 	if key.String() == "ctrl+c" {
+		a.stop() // an answer being written is kept as partial
 		return tea.Quit
 	}
 	if ws.saving {

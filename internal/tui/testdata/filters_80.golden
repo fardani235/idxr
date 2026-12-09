@@ -1,12 +1,12 @@
-  2 files could not be fully indexed:
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-      not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
 
 ▌ folder:"" pricing
 
   The question was not asked.
   ! The filter folder:"" cannot be used: the value is empty
+
+  This conversation is kept in ~/.local/state/idxr/sessions.db, which only you
+  can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
+  does the same.
 
 ▌ kind:md what did we decide about pricing
 
@@ -20,5 +20,5 @@
   filters: kind:markdown
 ────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
-  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings
   ~/notes · 4 files · 12 passages · keyword            qwen2.5-coder:3b (local)

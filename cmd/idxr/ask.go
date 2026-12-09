@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -8,11 +9,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"idxr/internal/ask"
 	"idxr/internal/config"
+	"idxr/internal/conversation"
 	"idxr/internal/export"
 	"idxr/internal/index"
 	"idxr/internal/llm"
@@ -68,6 +72,16 @@ for a whole answer, is readable by you alone, and is replaced in one step. A
 leading ~ is your home directory. --out - is refused: the flag does not write
 to standard output. When the file cannot be written the answer is still
 printed and the status is 1.
+
+With --session ID the question continues a stored conversation of the
+workspace: the model is given the conversation's last answered exchanges, as
+the terminal chat gives them, the last stored question is used when the new
+one names no subject, and the finished exchange is added to the conversation,
+whatever it ended as. idxr sessions list shows the ids. The id must belong to
+the workspace the run uses, and --folder, or IDXR_FOLDER, is refused with it:
+a folder given for one run is not a workspace. When the answer is written but
+the exchange cannot be saved, the answer is still printed and the status is
+1. Without --session, ask writes nothing to the session store.
 
 Exit status: 0 answered, 1 failure, 2 usage error, 3 no passage found or no
 room for one in the model's context window, 130 or 143 interrupted.
@@ -125,6 +139,9 @@ type askDocument struct {
 	// Filters are the filters the question applied, as applied: kind:md is
 	// "markdown". The lists are [] and the dates "" when not set.
 	Filters filtersDocument `json:"filters"`
+	// Session is the id of the stored conversation the exchange was added
+	// to, and "" for a run without --session.
+	Session string `json:"session"`
 
 	Warnings []string `json:"warnings"`
 	Error    string   `json:"error"`
@@ -359,6 +376,7 @@ func runAsk(e *cmdEnv, args []string) int {
 	noIndex := c.flags.Bool("no-index", false, "use the index as it is; fail when the folder was never indexed")
 	outFile := c.flags.String("out", "", "also write the answer as Markdown, with its sources, to this `file` outside the folder")
 	force := c.flags.Bool("force", false, "with --out, replace the file when it exists")
+	sessionID := c.flags.String("session", "", "continue the stored conversation with this `id`, and add the exchange to it")
 	doc := askDocument{Version: documentVersion, Command: "ask", Outcome: outcomeError,
 		Citations: []citationDocument{}, Warnings: []string{}, Filters: newFiltersDocument(index.Filter{})}
 	// warn reports something a person should know that is not a failure.
@@ -390,6 +408,17 @@ func runAsk(e *cmdEnv, args []string) int {
 	}
 	if problem := outProblem(c.outGiven(), *outFile, *force); problem != "" {
 		return end(exitUsage, c.usage(problem))
+	}
+	continues := false
+	c.flags.Visit(func(f *flag.Flag) { continues = continues || f.Name == "session" })
+	switch {
+	case !continues:
+	case strings.TrimSpace(*sessionID) == "":
+		return end(exitUsage, c.usage("The session id given with --session is empty"))
+	case c.folderGiven():
+		return end(exitUsage, c.usage("--session is not used with --folder: a folder given for one run is not a workspace, and its conversations are not kept"))
+	case strings.TrimSpace(e.env("IDXR_FOLDER")) != "":
+		return end(exitUsage, c.usage("--session is not used with IDXR_FOLDER: a folder given for one run is not a workspace, and its conversations are not kept"))
 	}
 	var raw string
 	switch {
@@ -439,6 +468,19 @@ func runAsk(e *cmdEnv, args []string) int {
 	defer sess.Close()
 	for _, n := range sess.Notes {
 		warn(noteText(n))
+	}
+
+	// The conversation is loaded now that the folder is known, and before the
+	// indexing run or the model: a run that cannot add to the conversation it
+	// was given reads, embeds, and sends nothing.
+	var talk *continued
+	if continues {
+		var failure string
+		if talk, failure = continueSession(e, strings.TrimSpace(*sessionID), sess); failure != "" {
+			return end(exitFailure, failure)
+		}
+		defer talk.store.Close()
+		doc.Session = talk.session.ID
 	}
 
 	// The destination is checked now that the folder is known, and before
@@ -496,7 +538,11 @@ func runAsk(e *cmdEnv, args []string) int {
 	// it is never numbered or listed.
 	var hits []search.Hit
 	svc := ask.New(sess.Engine, sess.Chat, ask.Options{Rerank: sess.Config.Reranks(), Expander: sess.Engine})
-	out := svc.Answer(e.ctx, ask.Request{Question: question}, func(ev ask.Event) {
+	req := ask.Request{Question: question}
+	if talk != nil {
+		req.History, req.Previous = conversation.Conversation(talk.exchanges)
+	}
+	out := svc.Answer(e.ctx, req, func(ev ask.Event) {
 		if ev.Kind != ask.Retrieved {
 			return // the answer is written whole, and only when it succeeded
 		}
@@ -534,6 +580,23 @@ func runAsk(e *cmdEnv, args []string) int {
 	// ended before its passages were reported still says what the call did.
 	doc.Reranked, doc.RerankNotice = out.Reranked, idxsession.RerankCode(out.RerankNotice)
 
+	// The exchange is added to the conversation whatever it ended as, as the
+	// terminal chat does. A failure to save does not take the answer away:
+	// it is reported after it.
+	saveFailure := ""
+	if talk != nil {
+		if err := talk.save(e, question, out, hits, sess); err != nil {
+			saveFailure = "The exchange could not be saved to the session " + talk.session.ID + ": " + sentence(err.Error()) + "."
+		}
+	}
+	// A run that fails anyway says so as a warning, before its own failure.
+	fail := func(status int, failure string) int {
+		if saveFailure != "" {
+			warn(saveFailure)
+		}
+		return end(status, failure)
+	}
+
 	// cite fills the document's citations with the given source numbers.
 	cite := func(numbers []int) {
 		for _, n := range numbers {
@@ -552,44 +615,44 @@ func runAsk(e *cmdEnv, args []string) int {
 		doc.Outcome = outcomeInterrupted
 		doc.Answer = out.Citations.Text
 		cite(out.Citations.Cited)
-		return end(e.interrupted(), "Interrupted.")
+		return fail(e.interrupted(), "Interrupted.")
 	}
 
 	switch out.Kind {
 	case ask.SearchFailed:
 		doc.Outcome = outcomeSearchFailed
-		return end(exitFailure, "The search failed: "+sentence(errText(out.Err))+".")
+		return fail(exitFailure, "The search failed: "+sentence(errText(out.Err))+".")
 	case ask.NoPassages:
 		if sess.Chat == nil {
 			// Without a chat model no question can be answered, whatever
 			// the search finds. That is the failure to report.
 			doc.Outcome = outcomeNoModel
-			return end(exitFailure, noModelText)
+			return fail(exitFailure, noModelText)
 		}
 		doc.Outcome = outcomeNoPassages
-		return end(exitNoPassage, "Nothing relevant to that question was found in this folder.")
+		return fail(exitNoPassage, "Nothing relevant to that question was found in this folder.")
 	case ask.NoRoom:
 		// Passages were found and none fits the model's window. Nothing was
 		// sent, and no passage is listed: none was in a prompt.
 		doc.Outcome = outcomeNoRoom
-		return end(exitNoPassage, noRoomText(out.Cost))
+		return fail(exitNoPassage, noRoomText(out.Cost))
 	case ask.NoModel:
 		// The passages are a result a script can still use; they are in the
 		// document.
 		doc.Outcome = outcomeNoModel
 		cite(all)
-		return end(exitFailure, noModelText)
+		return fail(exitFailure, noModelText)
 	case ask.ModelFailed:
 		doc.Outcome = outcomeModelFailed
 		cite(all)
-		return end(exitFailure, "The chat model failed: "+safetext.Truncate(sentence(errText(out.Err)), 300)+".")
+		return fail(exitFailure, "The chat model failed: "+safetext.Truncate(sentence(errText(out.Err)), 300)+".")
 	case ask.ModelEmpty:
 		doc.Outcome = outcomeModelEmpty
 		cite(all)
-		return end(exitFailure, "The chat model returned no text.")
+		return fail(exitFailure, "The chat model returned no text.")
 	case ask.Answered:
 	default:
-		return end(exitFailure, "The question ended in a way this version does not know.")
+		return fail(exitFailure, "The question ended in a way this version does not know.")
 	}
 
 	doc.Answer = strings.TrimSpace(out.Citations.Text)
@@ -607,7 +670,7 @@ func runAsk(e *cmdEnv, args []string) int {
 		// The stream broke part way. An incomplete answer is not a result:
 		// it is kept in the document and not printed.
 		doc.Outcome = outcomeModelFailed
-		return end(exitFailure, "The answer stopped early: "+safetext.Truncate(sentence(out.Err.Error()), 300)+".")
+		return fail(exitFailure, "The answer stopped early: "+safetext.Truncate(sentence(out.Err.Error()), 300)+".")
 	case out.TooLong:
 		doc.Outcome = outcomeTooLong
 		warn("The answer was cut off because it passed the size limit.")
@@ -653,10 +716,89 @@ func runAsk(e *cmdEnv, args []string) int {
 			return exitFailure
 		}
 	}
-	if writeFailure != "" {
-		return end(exitFailure, writeFailure)
+	if failure := strings.TrimSpace(writeFailure + " " + saveFailure); failure != "" {
+		return end(exitFailure, failure)
 	}
 	return end(exitOK, "")
+}
+
+// continued is the stored conversation a run of ask adds to.
+type continued struct {
+	store     *conversation.Store
+	session   conversation.Session
+	exchanges []conversation.Exchange
+	workspace string
+}
+
+// continueSession loads the conversation id for the session's folder, or
+// says why it cannot be continued. The store is opened only when the machine
+// has one: a run that names a conversation creates nothing.
+func continueSession(e *cmdEnv, id string, sess *idxsession.Session) (*continued, string) {
+	store, err := conversation.OpenExisting(idxsession.StateDir(e.stateDir))
+	switch {
+	case errors.Is(err, conversation.ErrNoStore):
+		return nil, unknownSession(id)
+	case err != nil:
+		return nil, storeFailure(err)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 30*time.Second)
+	defer cancel()
+	session, exchanges, err := store.Get(ctx, id)
+	switch {
+	case errors.Is(err, conversation.ErrNotFound):
+		store.Close()
+		return nil, unknownSession(id)
+	case err != nil:
+		store.Close()
+		return nil, storeFailure(err)
+	case session.Folder != sess.RootPath:
+		store.Close()
+		return nil, "The session " + session.ID + " belongs to the workspace " + strconv.Quote(safetext.Truncate(session.Workspace, 80)) +
+			", whose folder is " + session.Folder + ", and this run uses " + sess.RootPath +
+			". Give --workspace with that workspace's name to continue it."
+	}
+	name := ""
+	if w := sess.Config.SelectedWorkspace(); w != nil {
+		name = w.Name
+	}
+	return &continued{store: store, session: session, exchanges: exchanges, workspace: name}, ""
+}
+
+// save adds the finished exchange to the conversation, built from the
+// outcome by the rule the terminal chat uses. It is not stopped by the
+// interrupt that stopped the answer: a partial answer is stored as partial.
+func (t *continued) save(e *cmdEnv, question string, out ask.Outcome, hits []search.Hit, sess *idxsession.Session) error {
+	settled := conversation.Settle(out, len(hits))
+	f := conversation.Finished{Question: question, Body: settled.Body, Answer: settled.Text, Partial: settled.Partial,
+		Cost: out.Cost, Hits: hits, Cited: settled.Cited, At: time.Now()}
+	switch out.Kind {
+	case ask.NoRoom:
+		f.Note = noRoomText(out.Cost)
+	case ask.SearchFailed:
+		f.Note = "The search failed: " + safetext.Truncate(sentence(errText(out.Err)), 300) + "."
+	case ask.NoModel:
+		f.Note = "No chat model is configured."
+	case ask.ModelFailed:
+		f.Note = "The chat model failed: " + safetext.Truncate(sentence(errText(out.Err)), 300) + "."
+	case ask.ModelEmpty:
+		f.Note = "The chat model returned no text."
+	case ask.Answered:
+		switch {
+		case out.Stopped:
+			f.Note = "Stopped. The text is partial."
+		case out.TooLong:
+			f.Note = "The answer was cut off because it passed the size limit."
+		case out.Err != nil:
+			f.Note = "The answer stopped early: " + safetext.Truncate(sentence(out.Err.Error()), 300) + "."
+		}
+	}
+	if sess.Chat != nil && (settled.Body == conversation.Prose) {
+		f.Model, f.Origin = sess.Chat.Model(), sess.Chat.Origin()
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 30*time.Second)
+	defer cancel()
+	_, _, err := t.store.Save(ctx, t.session.ID, sess.RootPath, t.workspace, f.Build(), time.Now())
+	return err
 }
 
 func errText(err error) string {

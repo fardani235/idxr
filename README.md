@@ -42,6 +42,10 @@ see [Workspaces](#workspaces).
 - Takes a citation or an answer out of the chat: opens the cited note in your
   editor at its line, copies a citation as Markdown, and saves an answer with
   its sources to a file, from the chat or with `idxr ask --out`.
+- Keeps each conversation of a workspace across restarts, in a private file
+  under the state directory: resume one, bookmark an answer or a source,
+  export one as Markdown, or delete it, from the chat's history screen or
+  with `idxr sessions`; `idxr ask --session` continues one from a script.
 - Highlights fenced code blocks inside answers.
 - Asks once, on first run, for the folder, the chat backend, and the search
   mode, and keeps each choice reversible.
@@ -314,7 +318,7 @@ interrupted, or whose backend failed, still carries what it set out to embed.
 ```
 
 ```json
-{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","filters":{"folder":[],"kind":[],"heading":[],"after":"","before":""},"warnings":[],"error":""}
+{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","filters":{"folder":[],"kind":[],"heading":[],"after":"","before":""},"session":"","warnings":[],"error":""}
 ```
 
 `error` is empty exactly when the status is 0. `outcome` is one of `answered`,
@@ -326,6 +330,11 @@ When no answer was written because there is no chat model or the model
 failed, `citations` holds the passages that were in the prompt (or every
 passage found, when no prompt was built). The keys are stable;
 `version` changes only with a breaking change.
+
+`session` is the id of the stored conversation the exchange was added to,
+and `""` for a run without `--session`; see [Sessions](#sessions). When the
+answer was written and the exchange could not be saved, `outcome` is still
+`answered`, `error` names the cause, and the status is 1.
 
 The document carries the prompt cost; see
 [The token budget](#the-token-budget). `prompt_tokens` is the size of the
@@ -401,6 +410,11 @@ completes the work. A second signal ends the program at once.
 Runs may overlap, as scheduled jobs do. One run updates an index at a time;
 another that starts meanwhile waits for it and then finds the work done.
 Questions asked with `--no-index` are not held up.
+
+`ask` can continue a stored conversation with `--session`, and a third
+command, `idxr sessions`, lists, shows, exports, and deletes the stored
+conversations; see [Sessions](#sessions). Without `--session`, `ask` writes
+nothing to the session store.
 
 The safety rules of the chat apply. The commands write nothing inside the
 folder, refuse a folder that contains idxr's own cache, configuration, or
@@ -1398,10 +1412,36 @@ In the chat:
 | `tab` | move focus to the transcript (and from there into the source view) |
 | `ctrl+s` | settings |
 | `ctrl+g` | workspaces: choose, add, rename, or remove one; see [Workspaces](#workspaces) |
+| `ctrl+l` | history: the stored conversations and the bookmarks; see [Sessions](#sessions) |
 | `ctrl+r` | re-index |
 | `ctrl+c` | quit |
 
 `ctrl+g` is used rather than `ctrl+w`, which deletes a word in the question.
+
+With the transcript focused (`tab`):
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | the next / the previous source of the selected answer |
+| `[` / `]` | the answer before / after |
+| `enter` | open the selected source |
+| `y` | copy the selected citation |
+| `w` | export the selected answer |
+| `b` | bookmark the selected source; again to remove the bookmark |
+| `B` | bookmark the selected answer; again to remove the bookmark |
+| `esc` | back to the question field |
+
+In the history screen (`ctrl+l`):
+
+| Key | Action |
+| --- | --- |
+| `tab` | switch between Sessions and Bookmarks |
+| `up` / `down`, or `k` / `j` | move |
+| `enter` | Sessions: resume the conversation. Bookmarks: open the answer in its conversation, or the source in the source view |
+| `n` | start a new conversation |
+| `d` | Sessions: delete the conversation, after `y`; any other key cancels. Bookmarks: remove the bookmark |
+| `x` | export the conversation to a new file and show its path |
+| `esc` or `ctrl+l` | back to the chat |
 
 ### The question field
 
@@ -1426,7 +1466,9 @@ In the chat:
   field. The text being typed is kept: walking back and then forward past
   the newest question returns it, and so does text you changed after
   recalling it. The last 100 questions of this run are kept, in memory only.
-  Nothing about them is written to a file, and the next start has none.
+  The recall list is not written to a file, and the next start recalls
+  none. A question that was asked is kept in its stored conversation, which
+  is another thing: see [Sessions](#sessions).
   A question asked twice in a row is kept once.
 - **Size.** A question holds at most 2000 characters, a line break being
   one, on at most 250 rows. Text typed or pasted past either is not taken.
@@ -1439,17 +1481,6 @@ In the chat:
 
 The filter line, the question field, the key hints, and the status line all
 start two columns in, and no row is wider than the terminal.
-
-With the transcript focused:
-
-| Key | Action |
-| --- | --- |
-| `j` / `k` | next / previous citation |
-| `[` / `]` | previous / next answer |
-| `enter` | open the selected citation in the source view |
-| `y` | copy the selected citation |
-| `w` | export the selected answer to a file |
-| `esc` | back to the input |
 
 In the source view:
 
@@ -1553,6 +1584,181 @@ file name, or an answer are removed or shown as a symbol before the text is
 copied or written. In an export, a tag, a comment, or an image outside code
 is written as text; see [Security notes](#security-notes).
 
+A citation of a resumed conversation is its reference line alone, copied or
+exported: a stored conversation keeps where a source is and not its text, so
+there is no passage to quote, and no empty quote is written. See
+[Sessions](#sessions).
+
+## Sessions
+
+The chat keeps its conversations. Every exchange that finishes is written to
+one file, and a conversation can be resumed after a restart, bookmarked,
+exported, or deleted.
+
+**Where.** `sessions.db` in `idxr/` under the user state directory, beside
+`citations/` and `exports/`; see
+[Where things are stored](#where-things-are-stored). It is a SQLite file of
+mode `0600`, in a directory created with mode `0700`; an existing state
+directory is used as it is. It is not part of the index: the index is a cache
+that can be deleted and rebuilt, and this file is your data. Deleting it
+loses the conversations and nothing else.
+
+**What is stored.** For each exchange: the question, the answer text, what
+the exchange ended as (an answer, ranked passages, nothing found, no room in
+the model's window, a refused filter), the note that says why it is not a
+whole answer when it is not, whether the answer is partial, the model and
+where it runs, what the prompt cost, the time, and the place of each source
+the exchange lists: the path, the kind, the lines or the page, and the
+heading. For the conversation: an id, the workspace's name, and its folder.
+
+**What is not.** The text of a passage is never stored: the note is in your
+folder and in the index already, and the file would otherwise be a second
+copy of your notes. A passage that was retrieved and not listed is not stored
+at all. No API key, no mail password, and no other secret is stored; an error
+a backend returned is stored with the key removed, as it is shown. A deleted
+conversation is overwritten in the file, not only unlinked from it.
+
+**The bounds.** At most 100 conversations are kept for a workspace and 200
+exchanges in a conversation. When another is saved, the conversation that was
+added to longest ago, or the oldest exchange, is dropped, with its bookmarks.
+The bounds are fixed; there is no setting for them, and none to turn saving
+off. The file is where the feature is; to keep nothing, delete the
+conversations, or the file.
+
+**Which chat saves.** A conversation belongs to a workspace, and a workspace
+is its folder: a renamed workspace keeps its conversations. A folder given for
+one run (`idxr ~/other`) is not a workspace, so that chat saves nothing and
+says so once, and the history screen there lists nothing. The same holds for
+a chat whose workspace was removed from the list while it was open. The first time a
+run saves an exchange, one line under the answer says where the conversation
+is kept and how to delete it.
+
+Every finished exchange is saved, whatever it ended as, and an answer that
+was stopped or cut off is saved as partial. A save that fails is a line in
+the transcript and does not stop the chat; the same failure is said once. A
+file at the store's path that is not a session store, or one written by a
+newer version of idxr, is reported and left exactly as it is.
+
+**The history screen.** `ctrl+l` opens it; the keys are in [Keys](#keys). It
+has two sections, Sessions and Bookmarks, switched with `tab`. Sessions lists
+the workspace's conversations, the one added to last first, each with its
+time, its number of exchanges, and its first question; `*` marks the open
+one.
+
+- `enter` resumes a conversation: its exchanges fill the transcript, with
+  their model, their prompt cost, and their sources, and the next answer is
+  added to it. The model is given the last turns of the conversation, as in
+  a chat that was never closed. The sources are places: the rail, opening
+  the file, and the editor work; the source view shows the file as it is
+  now, at the cited lines, and says so, because there is no stored passage
+  to compare it with. A cited note that is gone from the folder is named
+  under its answer.
+- `n` starts a new conversation: the transcript is emptied, and the next
+  answer creates the session. The conversation before is kept.
+- `d` deletes the selected conversation after `y`; any other key cancels.
+  Its exchanges and its bookmarks go, and no exported file and no note does.
+  Deleting the open conversation keeps what is on screen; the next answer
+  starts a new one, which holds only what is asked from then on.
+- `x` writes the conversation to a new file `session-YYYYMMDD-HHMMSS.md` in
+  `exports/` under the state directory and shows its path.
+
+**Bookmarks.** In the transcript, `b` bookmarks the selected source and `B`
+the selected answer; pressing the key again removes the bookmark. A bookmark
+is a pointer to the exchange, and to the source when it is one: it copies
+neither the answer nor the source. The Bookmarks section lists them, an
+answer with its question and its first line, a source with its place and the
+question. `enter` opens an answer in its conversation, at its exchange, and a
+source in the source view; `d` removes the bookmark and leaves the exchange.
+Only an exchange that is in the store can be bookmarked.
+
+**Without a terminal.**
+
+```text
+idxr sessions list [--all] [--json]
+idxr sessions show ID [--json]
+idxr sessions export ID --out FILE [--force] [--json]
+idxr sessions delete ID [--json]
+```
+
+`list` prints the active workspace's conversations, the one added to last
+first: the id, the time, the number of exchanges, and the first question.
+`--workspace NAME`, or `IDXR_WORKSPACE`, selects another workspace. `show`
+prints one conversation: each exchange with its question, its answer or the
+sentence for what it ended as, and its sources; a partial answer is marked.
+`delete` removes one, with its bookmarks and nothing else, and does not ask:
+the id is explicit. `show`, `export`, and `delete` find an id in any
+workspace. `--folder` and `IDXR_FOLDER` are a usage error, because a folder
+given for one run has no conversations. The list and the conversation go to
+standard output and everything else to standard error. With no store yet,
+`list` prints nothing and exits 0. The status is 0, 1 when the id is unknown,
+the store cannot be read, or the file cannot be written, and 2 for a usage
+error.
+
+An id is `YYYYMMDDTHHMMSS-xxxxxx`: the UTC second the conversation was
+created and six random hexadecimal digits, so the ids sort by time.
+
+**A removed workspace.** `idxr workspace remove` takes a workspace off the
+list and deletes nothing, so its conversations stay in the store with no
+workspace to list them under. `idxr sessions list --all` shows every
+conversation in the store, with the name each was stored under, and marks the
+ones whose folder no workspace names; they are shown, exported, and deleted
+by id like any other.
+
+**The JSON form.** With `--json` each action writes one document with
+`version`, `command` (`sessions`), `action`, and `error`, which is empty
+exactly when the status is 0. `list` adds `sessions`, a list of records with
+`id`, `workspace`, `folder`, `orphaned`, `title`, `created`, `updated`, and
+`exchanges`. `show` adds `session`, one such record, and `exchanges`: each
+has `number`, `question`, `answer`, `body` (`prose`, `passages`, `nothing`,
+`no_room`, or `refused`), `note`, `model`, `origin`, `partial`, `at`, the
+prompt cost keys of the `ask` document, and `citations`, each with `number`,
+`path`, `kind`, `locator`, `first_line`, `last_line`, `page`, and `heading`,
+and no `text`. `export` adds `file` and `session`, the id; `delete` adds
+`session`, the id. The times are RFC 3339, in UTC.
+
+**Exporting a conversation.** `sessions export` and `x` write one Markdown
+file: a title with the workspace and the time, then each whole answer in the
+form of a [saved answer](#copying-and-exporting), and a last line that names
+the exchanges left out because they are partial or are not a written answer:
+
+```text
+# Conversation in default, 2026-12-09 17:15
+
+# what did we decide about pricing
+
+We decided on usage tiers with a floor of twenty dollars a month [1].
+
+---
+
+## Sources cited
+
+- [1] `pricing.md`, lines 5-10, Pricing / Decision
+
+---
+
+Left out of 2: exchange 2 (partial). Only a whole answer written by a model is exported.
+```
+
+A source is its reference line, with no quote. Each exchange is written and
+checked as a saved answer on its own, so what holds for one holds for each;
+see [Security notes](#security-notes). The file is written by the writer of
+every export: mode `0600`, never inside the folder the conversation is
+about or the folder of any workspace, and never over a file that exists
+unless `--force` is given.
+
+**Continuing from a script.** `idxr ask --session ID "and the next step?"`
+continues a conversation of the workspace the run uses. The model is given
+the conversation's last turns as the chat would give them, the last stored
+question is used for the search when the new one names no subject, and the
+finished exchange is added to the conversation, whatever it ended as; an
+interrupted answer is added as partial. An id of another workspace is
+refused with the name of the workspace it belongs to, and `--folder` or
+`IDXR_FOLDER` with `--session` is a usage error; both are refused before the
+index is updated or the model is asked. When the answer was written and the
+exchange could not be saved, the answer is still printed, the cause is
+reported, and the status is 1, as for `--out`. Without `--session`, `ask`
+reads and writes no session.
+
 ## Where things are stored
 
 | What | Where |
@@ -1563,11 +1769,16 @@ is written as text; see [Security notes](#security-notes).
 | Mail app password | the operating system keyring, account `mail:<address>` |
 | Mail | the mail folder, `idxr/mail/<address>` under the user data directory by default, mode `0700`, files `0600` |
 | Copied citations and exported answers | `citations/` and `exports/` in `idxr/` under the user state directory: `$XDG_STATE_HOME` when it is set and absolute, else `~/.local/state` on Linux, `~/Library/Application Support` on macOS, and the user configuration directory on Windows; mode `0700`, files `0600` |
+| Conversations and bookmarks | `sessions.db` in `idxr/` under the user state directory, mode `0600`; see [Sessions](#sessions) |
+| An exported conversation | `session-YYYYMMDD-HHMMSS.md` in `exports/` under the state directory, or the file you name with `sessions export --out`, mode `0600` |
 | An answer saved with `ask --out` | the file you name, outside the indexed folder, mode `0600` |
 
 Nothing is written anywhere else. The index holds a copy of the text of your
-notes, the mail folder a copy of your mail, which is why it is private to your user. To start over, delete the cache
-directory and the configuration file. A folder that contains idxr's own cache,
+notes, the mail folder a copy of your mail, and the session store your
+questions and the answers to them, which is why each is private to your user.
+To start over, delete the cache directory and the configuration file; the
+conversations are deleted with `idxr sessions delete`, or all at once by
+deleting `sessions.db`. A folder that contains idxr's own cache,
 configuration, or state directory (your whole home directory, for example) is
 refused, because idxr never writes inside the folder it indexes; move the
 directory with `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, or `XDG_STATE_HOME` to
@@ -1746,8 +1957,8 @@ are added, and nothing is read or embedded again.
   is no setting for the kind of vector index, and no HNSW index or external
   vector database.
 - **The recall of questions lasts for one run.** `up` and `down` in the
-  question field walk the questions asked since the program started; they
-  are not saved, and a conversation does not survive a restart. A line ending
+  question field walk the questions asked since the program started; the
+  list is not saved. A conversation is: see [Sessions](#sessions). A line ending
   pasted with `ctrl+v` from a Windows clipboard becomes two line breaks; a
   paste through the terminal does not have this.
 - **The editor is started in one form.** `e` runs `$EDITOR +LINE FILE`. An
@@ -2019,6 +2230,41 @@ are added, and nothing is read or embedded again.
   runs cannot both take the same name. What idxr cannot decide is whose
   directory you name: a file written into a directory another user owns can
   be removed or replaced by that user, so name one of your own.
+- The session store holds what you asked and what was answered, so it is
+  private and bounded. The file is created with mode `0600`, exclusively, in
+  a directory created with mode `0700`, and is opened only when it is a
+  regular file: a symbolic link, a pipe, or a directory at its path is
+  refused, so a link planted there cannot aim the writes at another file. It
+  never holds a key or a password, and never the text of a passage. Deleted
+  rows are overwritten (`secure_delete`) and the write-ahead log is emptied
+  after a delete, so a deleted answer is not left in the file's free pages or
+  in its log; a copy the file system or a backup made is outside idxr's
+  reach. Every field is cut to a fixed size before it is written and again
+  when it is read, and a session id is checked against its form before it is
+  looked up; a row whose id is not one is not listed. A store that was copied
+  in with a wider mode is made `0600` again, with its log, when it is opened.
+  The state directory is checked against the indexed folder each time the
+  chat opens the store, and against every workspace's folder by
+  `idxr sessions`.
+- What the store holds is text from outside, like a note: a question, a
+  model's words, a file name, and whatever else was written into the file.
+  It is cleaned of control sequences wherever it is shown, in the history
+  screen, the resumed transcript, and the output of `idxr sessions`. A stored
+  path is opened through the folder, like any citation's, so one that points
+  outside the folder reads nothing. A conversation is listed and resumed only
+  in the folder it belongs to.
+- An exported conversation is checked one exchange at a time, by the check of
+  a saved answer, with the reference-only source as a second valid shape of a
+  list item: an item is held to the shape its source was written in, so an
+  answer can neither add an item to a list of stored sources nor put a quote
+  under one. The title and the last line are idxr's own, and the workspace
+  name in the title is text. An answer that writes a `Sources cited` heading
+  of its own, in a saved answer or in a conversation, is written as a quote,
+  so the only source list that reads as one is the real one. What the check
+  does not do is tell one exchange from another by anything but its heading:
+  an answer is otherwise written as the model wrote it, headings included,
+  so text in an answer can look like the start of another exchange. It
+  cannot change the sources listed under a real one.
 - `idxr doctor` is read-only and holds to the rules above: it opens the index
   without writing it, never sends the API key to an endpoint that was not
   confirmed in the setup screen, and prints what it quotes with control

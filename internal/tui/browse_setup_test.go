@@ -130,10 +130,11 @@ func TestSetupFolderBrowserSaveKeepsTheFolder(t *testing.T) {
 	h.keys("ctrl+o")
 	h.untilScreen("Choose a folder")
 
-	// The browser starts at notes. Go up to home, then choose other.
+	// The browser starts at notes. Go up to home, then choose other: it
+	// is below .local, where the state directory is, and notes.
 	h.keys("down", "enter") // ..
 	h.settle()
-	h.keys("down", "down", "down", "enter")
+	h.keys("down", "down", "down", "down", "enter")
 	h.settle()
 	h.keys("enter") // Use this folder
 	h.settle()

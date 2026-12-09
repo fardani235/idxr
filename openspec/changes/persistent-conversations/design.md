@@ -86,8 +86,9 @@ time. `--session` takes the full id.
 
 A session belongs to the resolved folder, not the name: a rename keeps the
 session, and two workspaces cannot share a folder. The stored name is a label.
-`list --all` shows sessions of a folder no workspace names any more, which is
-what a removed workspace leaves; without it they would be unreachable.
+`list --all` shows every workspace's sessions, including a folder no workspace
+names any more, which is what a removed workspace leaves; without it they would
+be unreachable.
 
 A folder given for one run is not a workspace. The chat does not save there and
 says so once; `sessions` and `ask --session` refuse `--folder` as a usage
@@ -169,8 +170,8 @@ idxr sessions delete <id> [--json]
 ```
 
 The workspace is chosen like every other command; `--folder` is refused.
-`list` is scoped to the selected workspace, and `--all` adds sessions of a
-folder no workspace names; `show` and `delete` find an id in any workspace.
+`list` is scoped to the selected workspace, and `--all` adds every workspace's
+sessions; `show`, `export`, and `delete` find an id in any workspace.
 `list` prints the id, title, time, and exchange count. `show` prints each
 exchange with its sources; a partial answer is marked, and a body that is not
 prose is printed as its sentence. `delete` removes the rows and nothing else
@@ -253,3 +254,114 @@ remove a conversation.
 None. A new database is created on the first save; an existing state directory
 gains one file. Deleting it loses the conversations, not the notes or the
 index.
+
+## Decisions made during implementation
+
+Where the text above left a choice open, this is what was built and why.
+
+- **`list --all` lists every session in the store.** It is not only the
+  selected workspace plus the orphans: one list with the stored workspace name
+  on each row is simpler to read, and a session whose folder no workspace
+  names is marked (`orphaned` in the document). The default stays scoped.
+- **`IDXR_FOLDER` is refused like `--folder`,** by `sessions` and by
+  `ask --session`: it is a folder for one run by another spelling, and `ask`
+  would otherwise open it and then refuse the session for its folder.
+- **The sessions document has `action`.** `session` is the record for `show`
+  and the id for `export` and `delete`, as the spec says; `action` tells a
+  reader which it is without looking at the type.
+- **`export` finds an id in any workspace,** as `show` and `delete` do, so an
+  orphaned conversation can be exported. The file is kept out of the
+  conversation's folder by the writer, and out of every workspace's folder by
+  a check before it: idxr writes nothing inside a folder it indexes. A folder
+  that no longer exists has nothing to be inside of. A destination inside a
+  folder is status 1, as the spec says, not the usage error `ask --out` makes
+  of it; a directory or `--out -` is status 2 unless it is inside the folder,
+  which is the status 1 case.
+- **`delete` and `export` report on standard error.** Standard output carries
+  the list, the record, or the document, and nothing else.
+- **The disclosure is a line in the transcript, added with the first exchange
+  that is queued to be saved,** not when the write returns: it then sits
+  under the answer it is about and does not depend on timing. A write that
+  fails is reported on its own, once per distinct failure. The folder-only
+  chat says that it does not save with its first finished exchange.
+- **`note` is one note:** the one that says why the exchange is not a whole
+  answer (the refused filter, the window, the model's failure, the stop).
+  The other notes of the screen, and the prompt cost line, are rebuilt or
+  left out when a conversation is resumed. A restored cost is marked as an
+  estimate, because how it was counted is not stored.
+- **A stored citation opens the file as it is now,** with the cited lines
+  marked and a line that says so: there is no stored passage and no hash to
+  compare with. Stored passages (the no-model body) are shown as their
+  sentence, with the places in the rail.
+- **The exchange whose save found the session gone is not saved again.** The
+  id is cleared, the transcript says so, and the next answer starts the new
+  session, as the design says. The same holds for a save that returns after
+  the open session was deleted in the history screen.
+- **Bounds on what is stored.** Besides the two caps, each field is cut to a
+  fixed size (question 16 KiB, answer 1 MiB, note 4 KiB, path 4096 bytes,
+  heading 2048 bytes, 64 citations, citation numbers up to 4096) when it is
+  written and again when it is read, so a file something else wrote into
+  cannot make the screen allocate without limit. A bookmark list returns at
+  most 1000 rows.
+- **The log is emptied after a delete.** `secure_delete` overwrites the row in
+  the file; the write-ahead log can still hold an older copy of the page, so a
+  delete, and a save that dropped something for a bound, is followed by a
+  truncating checkpoint.
+- **The store path must be a regular file.** A symbolic link, a pipe, or a
+  directory there is refused. A file is recognised by its header before
+  SQLite is given it, and a newer version is read from the header as well, so
+  reporting one creates no log file beside it. A store with a wider mode is
+  made `0600` again when it is opened, by a reader too.
+- **The readback is stricter, not looser.** It takes the expected shape of
+  each source item (reference and quote, or reference alone) instead of
+  accepting either, and requires the reference to be a line of text.
+- **`ask --session` loads the conversation after the folder is opened and
+  before the index is updated or the model is asked,** where `--out` is
+  checked. An interrupted answer is stored as partial: the save does not use
+  the context the interrupt cancelled.
+- **The key hints.** The row is 80 columns. With an answer selected it now
+  names `ctrl+l` and drops `ctrl+c quit`; with none it names `ctrl+l` and
+  drops `ctrl+s settings`. Each key is still named in the other row and in
+  the README. The transcript row names `b/B mark`.
+- **`ctrl+l` also closes the history screen, and `n` works in a folder-only
+  chat,** where it empties the transcript and nothing is saved.
+- **Only a saved exchange can be bookmarked:** a bookmark is a pointer into
+  the store. The key says so otherwise.
+
+After an independent review of the change:
+
+- **An answer with a `Sources cited` heading of its own is written as a
+  quote.** The readback requires that heading exactly once outside a quote.
+  A forged section was possible in a saved answer before this change; a
+  conversation file, where every exchange has its own section and a stored
+  source is a bare reference line, made it indistinguishable. The readback
+  also accepts the escaped label of the quoted form, which it rejected
+  before, so that form is reachable.
+- **A row whose id is not a session id is not listed,** and ids are cleaned
+  where they are printed: such a row was not written by idxr.
+- **A chat saves for the workspace its folder was opened under.** The name is
+  kept while the workspace screen switches to another one, so an answer the
+  switch stopped is saved under its own workspace's name; a chat whose
+  workspace was removed stops saving and says so.
+- **A store with a wider mode is made private when it is opened,** by a
+  reader too, together with its log files.
+- **`ctrl+c` on the history, workspace, and source screens stops the answer
+  first,** so it is saved as partial as it is from the chat.
+- **`idxr sessions` refuses a state directory inside a workspace's folder.**
+- **Reads are bounded in the query,** not only after the rows are loaded.
+
+Known and left as it is: a store whose newer version is only in its
+write-ahead log (a newer build that stopped before a checkpoint) is reported
+as newer, but opening it checkpoints the log into the file; the content is
+unchanged. A file with a SQLite header and nothing else can be reported as a
+newer version instead of as not a store; it is not written either way. A
+search that failed is stored as "nothing found", as the screen shows it, and
+stands in later prompts as the fixed sentence.
+
+Not changed, and worth knowing: the prompt holds the last two turns of the
+history it is given (`llm.HistoryTurns`), so "the last eight answered
+exchanges" is the set offered to the answer service, in the terminal and in
+`ask --session` alike. And an answer is exported as the model wrote it,
+headings included, so text in an answer can look like the start of another
+exchange in an exported conversation; it cannot change the sources listed
+under a real one.

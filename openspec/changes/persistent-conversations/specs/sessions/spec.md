@@ -109,8 +109,8 @@ cannot be written, and 2 on a usage error.
 
 ### Requirement: The sessions document
 
-With `--json`, each action SHALL write one document with the shared `version`
-and `command`, and these keys: `list` has `sessions`; `show` has `session` and
+With `--json`, each action SHALL write one document with the shared `version`,
+`command`, and `action`, and these keys: `list` has `sessions`; `show` has `session` and
 `exchanges`, each with its `citations`; `export` has `file` and `session`;
 `delete` has `session`. A failure SHALL carry `error`.
 
@@ -145,12 +145,12 @@ appended after the last one.
 
 ### Requirement: A conversation export is written safely
 
-The file SHALL be written by the export writer, refused inside the folder, and
-refused when it exists unless `--force` is given.
+The file SHALL be written by the export writer, refused inside any workspace's
+folder, and refused when it exists unless `--force` is given.
 
-#### Scenario: A file inside the folder
+#### Scenario: A file inside a folder
 
-- **WHEN** the destination is inside the indexed folder
+- **WHEN** the destination is inside an indexed folder
 - **THEN** the status is 1 and nothing is written
 
 #### Scenario: An existing file

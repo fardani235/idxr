@@ -280,7 +280,7 @@ func TestStoppedAnswerShowsItsPromptCost(t *testing.T) {
 	h.until("two tokens", func() bool { return h.app.current != nil && h.app.current.raw == "Usage tiers " })
 	h.keys("esc")
 	h.settle()
-	ex := h.app.tr.items[len(h.app.tr.items)-1]
+	ex := h.lastExchange()
 	screen := h.screen()
 	want := fmt.Sprintf("sources %d of %d.", ex.cost.Used, ex.cost.Used+ex.cost.Dropped)
 	if ex.cost.Dropped < 1 || !strings.Contains(screen, "Stopped. The text above is partial.") || !strings.Contains(screen, want) {

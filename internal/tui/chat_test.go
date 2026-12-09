@@ -323,12 +323,14 @@ func TestFocusAndKeys(t *testing.T) {
 	needPdftotext(t)
 	h := threeAnswers(t, 100)
 	app := h.app
-	if app.focus != focusInput || app.tr.selected != 3 {
+	// The transcript holds the indexing notice, the first answer, the line
+	// that says the conversation is kept, and the other two answers.
+	if app.focus != focusInput || app.tr.selected != 4 {
 		t.Fatalf("start: focus %v selected %d", app.focus, app.tr.selected)
 	}
 	// Typing j or [ in the input types; it does not navigate.
 	h.typeText("j[")
-	if app.input.Value() != "j[" || app.tr.selected != 3 {
+	if app.input.Value() != "j[" || app.tr.selected != 4 {
 		t.Fatalf("input swallowed keys: %q", app.input.Value())
 	}
 	h.keys("backspace", "backspace")
@@ -340,7 +342,7 @@ func TestFocusAndKeys(t *testing.T) {
 	// Select the second answer, which has several citations.
 	h.keys("[")
 	ex := app.tr.selectedExchange()
-	if app.tr.selected != 2 || ex.question != "rollback of a deploy" || len(ex.cited) < 2 {
+	if app.tr.selected != 3 || ex.question != "rollback of a deploy" || len(ex.cited) < 2 {
 		t.Fatalf("selected %d %q cited %v", app.tr.selected, ex.question, ex.cited)
 	}
 	h.keys("j")
@@ -364,7 +366,7 @@ func TestFocusAndKeys(t *testing.T) {
 	}
 	// Return: same answer, same citation, transcript still focused.
 	h.keys("esc")
-	if app.screen != scrChat || app.focus != focusTranscript || app.tr.selected != 2 || ex.selCit != 1 {
+	if app.screen != scrChat || app.focus != focusTranscript || app.tr.selected != 3 || ex.selCit != 1 {
 		t.Fatalf("after esc: screen %v focus %v selected %d citation %d", app.screen, app.focus, app.tr.selected, ex.selCit)
 	}
 	if !regexp.MustCompile(fmt.Sprintf(`▸ \[%d\] `, ex.cited[1])).MatchString(h.screen()) {
@@ -381,7 +383,7 @@ func TestFocusAndKeys(t *testing.T) {
 		t.Fatal("[ moved past the first answer")
 	}
 	h.keys("]", "]", "]")
-	if app.tr.selected != 3 {
+	if app.tr.selected != 4 {
 		t.Fatalf("] selected %d", app.tr.selected)
 	}
 	// Tab from the transcript moves forward into the source view.

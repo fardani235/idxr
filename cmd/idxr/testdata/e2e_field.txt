@@ -27,14 +27,10 @@
   > what did we decide
     about pricing
     zyzzyvamarker
-  enter ask · ctrl+g workspaces · ctrl+s settings · ctrl+r reindex · ctrl+c quit
+  enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit
   ~/notes · 4 files · 12 passages · keyword                       no chat model
 
 === a long question ===
-  No chat model is configured. Questions are answered with ranked passages.
-  Press ctrl+s for settings.
-
-▌ what did we decide
   about pricing
   zyzzyvamarker
 
@@ -51,6 +47,10 @@
     [1] pricing.md  lines 5–10
     [2] pricing.md  lines 1–4
     [3] pricing.md  lines 17–20
+
+  This conversation is kept in ~/.local/state/idxr/sessions.db, which only you
+  can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
+  does the same.
 
 ────────────────────────────────────────────────────────────────────────────────
     ferment how long does sourdough ferment how long does sourdough ferment
@@ -59,14 +59,10 @@
     sourdough ferment how long does sourdough ferment how long does sourdough
     ferment how long does sourdough ferment how long does sourdough ferment
     END
-  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings
   ~/notes · 4 files · 12 passages · keyword            search results, no model
 
 === the question recalled ===
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-      not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
-  No chat model is configured. Questions are answered with ranked passages.
   Press ctrl+s for settings.
 
 ▌ what did we decide
@@ -87,9 +83,13 @@
     [2] pricing.md  lines 1–4
     [3] pricing.md  lines 17–20
 
+  This conversation is kept in ~/.local/state/idxr/sessions.db, which only you
+  can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
+  does the same.
+
 ────────────────────────────────────────────────────────────────────────────────
   > what did we decide
     about pricing
     zyzzyvamarker
-  tab sources · pgup/pgdn · ctrl+g workspaces · ctrl+s settings · ctrl+c quit
+  tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings
   ~/notes · 4 files · 12 passages · keyword            search results, no model

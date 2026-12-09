@@ -168,7 +168,7 @@ func (a *App) editorDone(msg editorDoneMsg) tea.Cmd {
 	a.stopSourceLoad()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.srcCancel = cancel
-	return loadSource(ctx, a.root, a.env.PDF, a.src.hit, a.src.id)
+	return loadSource(ctx, a.root, a.env.PDF, a.src.hit, a.src.id, a.src.stored)
 }
 
 // --- copy ---

@@ -873,7 +873,7 @@ func TestAskJSON(t *testing.T) {
 	wantStatus(t, r, exitOK)
 	doc, keys := document(t, r.stdout)
 	wantKeys := []string{"answer", "answer_tokens", "citations", "command", "context_tokens", "error", "filters", "mode", "model", "outcome",
-		"prompt_tokens", "question", "rerank_notice", "reranked", "sources_dropped", "sources_used", "version", "warnings"}
+		"prompt_tokens", "question", "rerank_notice", "reranked", "session", "sources_dropped", "sources_used", "version", "warnings"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}

@@ -2,8 +2,9 @@
 // answers questions about it, with numbered citations back to the note lines
 // or PDF pages: in a terminal chat, or without a terminal through the index
 // and ask commands. The doctor command reports what the machine is missing,
-// the config command shows, checks, and writes the configuration, and the
-// mail command brings a Gmail mailbox into a folder of files to index.
+// the config command shows, checks, and writes the configuration, the mail
+// command brings a Gmail mailbox into a folder of files to index, and the
+// sessions command manages the stored conversations.
 package main
 
 import (
@@ -46,16 +47,20 @@ Usage:
   idxr config set [flags]      write the configuration file
   idxr mail setup|sync|status  bring a Gmail mailbox into a folder of files
   idxr workspace list|add|rename|remove|use  keep several named folders
+  idxr sessions list|show|export|delete  manage the stored conversations
 
 With no configuration, idxr opens a setup screen and indexes nothing until
 you confirm. A folder given here is offered in that screen. With one, a
 folder given here is opened for this run and is not saved. In the chat,
 ctrl+g opens the workspace screen, where a workspace is chosen, added,
-renamed, or removed.
+renamed, or removed. The chat keeps each conversation of a workspace in
+sessions.db under the state directory; ctrl+l opens the history screen, where
+one is resumed, exported, or deleted.
 
-index, ask, doctor, config, mail, and workspace run without a terminal and
-are commands only as the first argument; a folder with one of those names is
-given as ./index, ./ask, ./doctor, ./config, ./mail, or ./workspace. index
+index, ask, doctor, config, mail, workspace, and sessions run without a
+terminal and are commands only as the first argument; a folder with one of
+those names is given as ./index, ./ask, ./doctor, ./config, ./mail,
+./workspace, or ./sessions. index
 and ask need a saved configuration: the one the setup screen saves, or one
 written with idxr config set or idxr workspace add. doctor and config run
 without one, and only config set, mail setup, and workspace change it. The
@@ -64,7 +69,7 @@ selects another for a run, and --folder or IDXR_FOLDER gives a folder for a
 run, which wins over a workspace. Neither is saved. The commands also read
 settings from IDXR_ variables; the terminal chat does not. See idxr index
 --help, idxr ask --help, idxr doctor --help, idxr config --help, idxr mail
---help, and idxr workspace --help.
+--help, idxr workspace --help, and idxr sessions --help.
 
 Flags:
 `)

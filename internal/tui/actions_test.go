@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"idxr/internal/ask"
+	"idxr/internal/conversation"
 	"idxr/internal/export"
 	"idxr/internal/index"
 	"idxr/internal/llm"
@@ -87,11 +88,14 @@ func (h *harness) lastLines(n int) []string {
 	return lines[len(lines)-n:]
 }
 
+// The session store is left out: every finished answer is saved there, and
+// these tests are about what a copy or an export writes. The store has its
+// own tests.
 func files(t *testing.T, dir string) []string {
 	t.Helper()
 	var out []string
 	filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(d.Name(), conversation.FileName) {
 			rel, _ := filepath.Rel(dir, path)
 			out = append(out, rel)
 		}
@@ -354,7 +358,7 @@ func TestCopyKeyFallsBackToAFile(t *testing.T) {
 	h.keys("y")
 	flash := h.untilFlash()
 	path := filepath.Join(w.env.StateDir, "citations", "citation-20261208-090507.md")
-	if flash != "clipboard unavailable; wrote "+path {
+	if flash != "clipboard unavailable; wrote "+displayPath(path) {
 		t.Fatalf("flash %q", flash)
 	}
 	if got, _ := os.ReadFile(path); string(got) != want {
@@ -387,7 +391,7 @@ func TestCopyKeyFallsBackToAFile(t *testing.T) {
 
 	// The next key clears the flash and the keys are back.
 	h.keys("k")
-	if got := h.lastLines(2)[0]; got != "  j/k source · [/] answer · y copy · w export · enter open · esc back" {
+	if got := h.lastLines(2)[0]; got != "  j/k source · [/] answer · y copy · w export · b/B mark · enter open · esc back" {
 		t.Fatalf("hint row %q", got)
 	}
 
@@ -396,7 +400,7 @@ func TestCopyKeyFallsBackToAFile(t *testing.T) {
 	h.keys("y")
 	flash = h.untilFlash()
 	second := filepath.Join(w.env.StateDir, "citations", "citation-20261208-090507-2.md")
-	if flash != "clipboard unavailable; wrote "+second {
+	if flash != "clipboard unavailable; wrote "+displayPath(second) {
 		t.Fatalf("flash %q", flash)
 	}
 	if got, _ := os.ReadFile(second); string(got) != want {
@@ -435,7 +439,12 @@ func TestCopyKeyUsesAClipboardCommand(t *testing.T) {
 func TestCopyKeyReportsAFailure(t *testing.T) {
 	w, h, _ := answered(t, 80)
 	noClipboard(t)
-	// The state directory cannot be created: a file is in the way.
+	// The state directory cannot be used: a file is in its place. The
+	// directory was made when the answer was saved, so it is removed first.
+	h.settle()
+	if err := os.RemoveAll(w.env.StateDir); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Dir(w.env.StateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +529,7 @@ func TestExportKeyWritesTheAnswer(t *testing.T) {
 	h.keys("w")
 	flash := h.untilFlash()
 	path := filepath.Join(w.env.StateDir, "exports", "answer-20261208-090507.md")
-	if flash != "exported "+path {
+	if flash != "exported "+displayPath(path) {
 		t.Fatalf("flash %q", flash)
 	}
 	got, err := os.ReadFile(path)

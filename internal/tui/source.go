@@ -57,6 +57,12 @@ type sourceView struct {
 	data    sourceData
 	current bool // showing the current file text of a stale citation
 	offset  int
+	// stored says the citation is of a stored conversation: the hit names
+	// the place of the source and holds no passage text, so the file is
+	// shown as it is now.
+	stored bool
+	// from is the screen esc returns to.
+	from screen
 }
 
 func (v *sourceView) doc() *sourceDoc {
@@ -279,10 +285,69 @@ type sourceLoadedMsg struct{ data sourceData }
 // the cited range marked. When they differ, the lines recorded in the index
 // may now point at other text, so the passage is shown as it was indexed,
 // with a notice, and the current file text is offered separately.
-func loadSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) tea.Cmd {
+//
+// A citation of a stored conversation has no passage text and no hash to
+// compare with: the file is shown as it is now, at the place that was cited,
+// and the view says so.
+func loadSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int, stored bool) tea.Cmd {
 	return func() tea.Msg {
+		if stored {
+			return sourceLoadedMsg{data: buildStoredSource(ctx, root, pdf, hit, id)}
+		}
 		return sourceLoadedMsg{data: buildSource(ctx, root, pdf, hit, id)}
 	}
+}
+
+// storedBanner says what the view of a stored citation is.
+const storedBanner = "From a stored conversation: the passage was not kept, so this is the file as it is now. The cited place may have moved since the answer was written."
+
+// buildStoredSource shows the file of a stored citation as it is now, with
+// the cited lines marked, or the cited page of a PDF. The file is opened
+// through the folder root, like any citation's, so a path from the store
+// cannot reach outside the indexed folder.
+func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) sourceData {
+	d := sourceData{id: id}
+	gone := func(why string) sourceData {
+		d.indexed = sourceDoc{banner: []string{why + " A stored conversation keeps the place of a source, not its text."}}
+		return d
+	}
+	isPDF := hit.Kind == string(extract.KindPDF) || hit.Page > 0
+	limit := int64(index.MaxMarkdownBytes)
+	if isPDF {
+		limit = index.MaxPDFBytes
+	}
+	data, _, err := index.ReadFile(root, hit.Path, limit)
+	if err != nil {
+		return gone("This file can no longer be read.")
+	}
+	if isPDF {
+		page, perr := pdf.Page(ctx, data, hit.Page)
+		if perr != nil {
+			return gone("The page text could not be extracted (" + errText(perr) + ").")
+		}
+		d.indexed = sourceDoc{lines: plainLines(page), banner: []string{storedBanner}}
+		return d
+	}
+	if !utf8.Valid(data) {
+		return gone("This file is no longer UTF-8 text.")
+	}
+	doc := sourceDoc{lines: numberedLines(string(data), 1), banner: []string{storedBanner}}
+	marked := false
+	for i := range doc.lines {
+		n := doc.lines[i].num
+		if n >= hit.FirstLine && n <= hit.LastLine {
+			doc.lines[i].marked = true
+			if !marked {
+				doc.first, marked = i, true
+			}
+		}
+	}
+	if !marked {
+		doc.banner = append(doc.banner, "The file is shorter now than the cited lines.")
+	}
+	doc.section = doc.first
+	d.indexed = doc
+	return d
 }
 
 func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) sourceData {

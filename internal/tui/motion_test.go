@@ -46,7 +46,7 @@ func (h *harness) askWatching(question string) *exchange {
 	h.typeText(question)
 	h.keys("enter")
 	h.until("the answer to "+question, func() bool { return !h.app.asking })
-	return h.app.tr.items[len(h.app.tr.items)-1]
+	return h.lastExchange()
 }
 
 // isWaitingHint reports whether a hint row is the waiting line with an
@@ -369,7 +369,7 @@ func TestMarkerFades(t *testing.T) {
 	_, h := motionChat(t, config.MotionFull, 80, 40)
 	h.askWatching("rollback of a deploy")
 	ex := h.app.mo.fadeEx
-	if ex == nil || ex != h.app.tr.items[len(h.app.tr.items)-1] {
+	if ex == nil || ex != h.lastExchange() {
 		t.Fatal("the newest answer is not the one marked")
 	}
 	f := h.app.frame()

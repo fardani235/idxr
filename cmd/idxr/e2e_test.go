@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"idxr/internal/conversation"
 	"idxr/internal/extract"
 	"idxr/internal/llm/llmtest"
 )
@@ -340,7 +343,7 @@ func TestEndToEndReadmeStarts(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(s), " "), "(0 read, 6 unchanged, 0 removed)") {
 		t.Fatalf("a later run did not find the folder unchanged:\n%s", s)
 	}
-	tm.wait("enter ask · ctrl+g workspaces · ctrl+s settings") // the chat, with focus on the input
+	tm.wait("enter ask · ctrl+l history · ctrl+g workspaces") // the chat, with focus on the input
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("later run: exit status %s", code)
@@ -693,7 +696,10 @@ func TestEndToEndQuestionField(t *testing.T) {
 	}
 	tm.recorded("e2e_field.txt")
 
-	// Nothing on the machine holds a question or the draft.
+	// Nothing on the machine holds the draft, which was never asked. The
+	// question that was asked is in its stored conversation and nowhere
+	// else: the recall writes nothing.
+	stored := false
 	err := filepath.WalkDir(tm.base, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -702,13 +708,22 @@ func TestEndToEndQuestionField(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(data), marker) || strings.Contains(string(data), "sourdough ferment how") {
-			t.Errorf("%s holds a question", path)
+		if strings.Contains(string(data), "sourdough ferment how") {
+			t.Errorf("%s holds the draft", path)
+		}
+		if strings.Contains(string(data), marker) {
+			if !strings.HasPrefix(d.Name(), conversation.FileName) {
+				t.Errorf("%s holds a question", path)
+			}
+			stored = true
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !stored {
+		t.Error("the session store does not hold the question that was asked")
 	}
 
 	// A second start recalls nothing.
@@ -722,5 +737,127 @@ func TestEndToEndQuestionField(t *testing.T) {
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("second run: exit status %s", code)
+	}
+}
+
+// persistent-conversations: a conversation survives the terminal. The real
+// binary, in a real terminal: an answer is saved and disclosed, a second
+// start resumes it from the history screen and adds to it, a bookmark is
+// set, and idxr sessions lists, exports, and deletes it with the same
+// environment.
+func TestEndToEndSessions(t *testing.T) {
+	bin := buildBinary(t)
+	tm := startTerm(t, bin, deadPort, 100, 40, copyFixtures(t))
+	tm.wait("[ Start indexing ]")
+	tm.wait("not reachable at 127.0.0.1:9")
+	tm.keys("Down", "Down", "Down", "Enter")
+	tm.wait("Indexed ~/notes: 4 files with text, 12 passages")
+
+	tm.typeText("what did we decide about pricing")
+	tm.keys("Enter")
+	s := tm.wait("This conversation is kept in ~/.local/state/idxr/sessions.db")
+	if !strings.Contains(s, "what did we decide about pricing") || !strings.Contains(strings.Join(strings.Fields(s), " "), "where d deletes it; idxr sessions delete does the same.") {
+		t.Fatalf("the first answer:\n%s", s)
+	}
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("first run: exit status %s", code)
+	}
+	state := filepath.Join(tm.base, "home", ".local", "state", "idxr")
+	for path, want := range map[string]os.FileMode{state: 0o700, conversation.Path(state): 0o600} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatalf("%s: %v, %v", path, info, err)
+		}
+	}
+
+	// A second start: the transcript is empty, and the history screen has
+	// the conversation.
+	tm.launch()
+	tm.wait("enter ask · ctrl+l history")
+	if s := tm.screen(); strings.Contains(s, "what did we decide about pricing") {
+		t.Fatalf("the second start shows the conversation before it was resumed:\n%s", s)
+	}
+	tm.keys("C-l")
+	s = tm.wait("idxr · history")
+	s = tm.wait("    1  what did we decide about pricing")
+	if !strings.Contains(s, "[Sessions]") || !strings.Contains(s, "enter resume · n new · d delete · x export") {
+		t.Fatalf("history screen:\n%s", s)
+	}
+	tm.keys("Enter")
+	s = tm.wait("▌ what did we decide about pricing")
+	if !strings.Contains(s, "No answer was written; the passages found were shown instead.") || !strings.Contains(s, "pricing.md") {
+		t.Fatalf("the resumed conversation:\n%s", s)
+	}
+	// It is added to, and its answer is bookmarked.
+	tm.typeText("rollback of a deploy")
+	tm.keys("Enter")
+	tm.wait("▌ rollback of a deploy")
+	tm.wait("tab sources")
+	tm.keys("Tab", "B")
+	tm.wait("bookmarked the answer")
+	tm.keys("Escape", "C-l")
+	tm.wait("    2  what did we decide about pricing")
+	tm.keys("Tab")
+	tm.wait("answer  rollback of a deploy")
+	tm.keys("Escape", "C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("second run: exit status %s", code)
+	}
+
+	// The command sees the same store, with the terminal's environment.
+	run := func(args ...string) (string, string, int) {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Env, cmd.Dir = tm.env, tm.base
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		code := 0
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			code = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return stdout.String(), stderr.String(), code
+	}
+	out, _, code := run("sessions", "list")
+	fields := strings.Fields(out)
+	if code != 0 || strings.Count(out, "\n") != 1 || len(fields) < 5 || !conversation.ValidID(fields[0]) || fields[3] != "2" ||
+		!strings.HasSuffix(out, "what did we decide about pricing\n") {
+		t.Fatalf("sessions list: status %d\n%s", code, out)
+	}
+	id := fields[0]
+	out, _, code = run("sessions", "show", id)
+	if code != 0 || !strings.Contains(out, "> rollback of a deploy") || !strings.Contains(out, "[1] ") {
+		t.Fatalf("sessions show: status %d\n%s", code, out)
+	}
+	// An export inside the folder is refused; one outside is written.
+	if _, stderr, code := run("sessions", "export", id, "--out", filepath.Join(tm.notes, "talk.md")); code != 1 || !strings.Contains(stderr, "inside the folder") {
+		t.Fatalf("export into the folder: status %d: %s", code, stderr)
+	}
+	dest := filepath.Join(tm.base, "talk.md")
+	if _, stderr, code := run("sessions", "export", id, "--out", dest); code != 0 {
+		t.Fatalf("export: status %d: %s", code, stderr)
+	}
+	exported, err := os.ReadFile(dest)
+	if err != nil || !strings.HasPrefix(string(exported), "# Conversation in default, ") || !strings.Contains(string(exported), "Left out of 2: exchanges 1 (passages, no written answer), 2 (passages, no written answer).") {
+		t.Fatalf("exported file: %v\n%s", err, exported)
+	}
+	if _, stderr, code := run("sessions", "delete", id); code != 0 {
+		t.Fatalf("delete: status %d: %s", code, stderr)
+	}
+	if out, _, code := run("sessions", "list"); code != 0 || out != "" {
+		t.Fatalf("after the delete: status %d\n%s", code, out)
+	}
+	// The notes folder holds what it held.
+	entries, _ := os.ReadDir(tm.notes)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
+		t.Fatalf("the notes folder changed: %s", got)
 	}
 }

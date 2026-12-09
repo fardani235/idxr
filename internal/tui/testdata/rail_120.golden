@@ -12,6 +12,9 @@
   ▸ [1] projects/archive/2024/quarterly-planning/long-directory-name-for-rail-test/pricing-decision-record.md  lines 1–3
     [2] pricing.md  lines 5–10
 
+  This conversation is kept in ~/.local/state/idxr/sessions.db, which only you can read. ctrl+l opens the history,
+  where d deletes it; idxr sessions delete does the same.
+
 ▌ rollback of a deploy
 
   The notes cover this [1]. More detail is in [2].
@@ -41,10 +44,7 @@
 
 
 
-
-
-
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
-  j/k source · [/] answer · y copy · w export · enter open · esc back
+  j/k source · [/] answer · y copy · w export · b/B mark · enter open · esc back
   ~/notes · 5 files · 13 passages · keyword                                                    qwen2.5-coder:3b (local)

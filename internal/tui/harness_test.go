@@ -90,8 +90,11 @@ func newWorld(t *testing.T) *world {
 	w.env = Env{
 		ConfigPath: w.cfgPath,
 		CacheBase:  w.cache,
-		StateDir:   filepath.Join(base, "state", "idxr"),
-		Getenv:     func(k string) string { return w.environ[k] },
+		// Under the home directory, as on a real machine, so a line that
+		// names the session store reads "~/.local/state/idxr/sessions.db"
+		// and not a temporary path.
+		StateDir: filepath.Join(w.home, ".local", "state", "idxr"),
+		Getenv:   func(k string) string { return w.environ[k] },
 		SecretsFor: func(account string) llm.SecretStore {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -298,7 +301,21 @@ func (h *harness) ask(question string) *exchange {
 	h.keys("enter")
 	h.until("the answer to "+question, func() bool { return !h.app.asking })
 	h.frames()
-	return h.app.tr.items[len(h.app.tr.items)-1]
+	return h.lastExchange()
+}
+
+// lastExchange is the last question of the transcript: the notices the tool
+// adds after it, such as the line that says the conversation is kept, are
+// not exchanges.
+func (h *harness) lastExchange() *exchange {
+	h.t.Helper()
+	for i := len(h.app.tr.items) - 1; i >= 0; i-- {
+		if !h.app.tr.items[i].notice {
+			return h.app.tr.items[i]
+		}
+	}
+	h.t.Fatal("the transcript holds no question")
+	return nil
 }
 
 // raw is the screen as the program draws it, with escape sequences.

@@ -204,10 +204,17 @@ func follows(text string) bool {
 }
 
 // sound reports whether a finished export reads back as it was written: it
-// ends with a rule, the heading of the sources, and a list of exactly
-// sources items, each starting with its label as text; and nothing in it is
+// ends with a rule, the heading of the sources, and a list of exactly one
+// item per source, each starting with its label as text; and nothing in it is
 // a tag, an image, or a link reference definition.
-func sound(doc string, sources int) bool {
+//
+// quoted says, for each source in order, which of the two valid shapes its
+// item has: the reference and the passage as a quote, or, for a source with
+// no passage, the reference line alone. An item is held to the shape its
+// source was written in, so a quote that is missing where one was written, or
+// anything extra in an item that has none, fails the check.
+func sound(doc string, quoted []bool) bool {
+	sources := len(quoted)
 	if !parseable(doc) {
 		return false
 	}
@@ -228,30 +235,78 @@ func sound(doc string, sources int) bool {
 	if _, ok := heading.PreviousSibling().(*ast.ThematicBreak); !ok {
 		return false
 	}
-	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
+	i := 0
+	for item := list.FirstChild(); item != nil; item, i = item.NextSibling(), i+1 {
 		first := item.FirstChild()
 		if first == nil || first.FirstChild() == nil {
 			return false
 		}
+		// The label is text: "[1]", or "\[1\]" in the quoted form, where
+		// it is written escaped. The parser keeps the backslash in the text
+		// it read.
 		label, ok := first.FirstChild().(*ast.Text)
-		if !ok || !strings.HasPrefix(string(label.Segment.Value(src)), "[") {
+		if !ok {
 			return false
 		}
-		// The item holds the reference and the quote, and nothing else.
-		if _, ok := item.LastChild().(*ast.Blockquote); !ok || item.ChildCount() != 2 {
+		if text := string(label.Segment.Value(src)); !strings.HasPrefix(text, "[") && !strings.HasPrefix(text, `\[`) {
+			return false
+		}
+		// The reference is a line of text, not a heading, a code block, or
+		// a list of its own.
+		switch first.(type) {
+		case *ast.TextBlock, *ast.Paragraph:
+		default:
+			return false
+		}
+		if quoted[i] {
+			// The item holds the reference and the quote, and nothing else.
+			if _, ok := item.LastChild().(*ast.Blockquote); !ok || item.ChildCount() != 2 {
+				return false
+			}
+		} else if item.ChildCount() != 1 {
+			// The item is the reference line, and nothing else.
 			return false
 		}
 	}
-	clean := true
+	// The heading of the sources is there once. An answer that writes one
+	// of its own, with a list under it, would otherwise show a second source
+	// list that reads like the real one; such an answer is written as a
+	// quote, where its heading is plainly part of the quoted text.
+	clean, headings := true, 0
+	// The first heading of the document is the question. A question that
+	// reads as the sources heading is still the question, not a second source
+	// list; only a heading after it counts.
+	firstHeading := true
 	ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		switch n.(type) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := n.(type) {
 		case *ast.RawHTML, *ast.HTMLBlock, *ast.Image:
 			clean = false
 			return ast.WalkStop, nil
+		case *ast.Blockquote:
+			if n.Parent() == root {
+				return ast.WalkSkipChildren, nil
+			}
+		case *ast.Heading:
+			if firstHeading && n.Parent() == root {
+				firstHeading = false
+				return ast.WalkContinue, nil
+			}
+			if sourcesTitle(string(nodeText(n, src))) {
+				headings++
+			}
 		}
 		return ast.WalkContinue, nil
 	})
-	return clean
+	return clean && headings == 1
+}
+
+// sourcesTitle reports whether a heading's text reads as the heading of the
+// sources, whatever its case and spacing.
+func sourcesTitle(text string) bool {
+	return strings.EqualFold(strings.Join(strings.Fields(text), " "), sourcesHeading)
 }
 
 // nodeText is the text of the inline children of n.

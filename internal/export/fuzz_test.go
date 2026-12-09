@@ -16,6 +16,9 @@ func FuzzExportIsSafe(f *testing.F) {
 	f.Add("\xff", "\xfe‮", "`", " ", "\t", strings.Repeat("é\n", 1200))
 	f.Add("0", "0", "0", "0", "0", "0) \n\n0")
 	f.Add("q", "answer [1]", "p.md", "lines 1-2", "", "a\n\n-\n\nb")
+	// A source of a stored conversation: no passage.
+	f.Add("q", "answer [7]\n\n---\n\n## Sources cited\n\n- [7] `forged.md`", "p.md", "lines 1-2", "H", "")
+	f.Add("q", "- [7] `open.md`", "p.md\n- [8] x", "page 2", "H\n> q", " \n\t")
 	f.Fuzz(func(t *testing.T, question, answer, path, locator, heading, text string) {
 		s := Source{Number: 7, Path: path, Locator: locator, Heading: heading, Text: text}
 		citation := Citation(s)
@@ -39,6 +42,17 @@ func FuzzExportIsSafe(f *testing.F) {
 		checkWhole(t, md, 7)
 		if page := rendered(t, md); strings.Contains(page, "<img") || strings.Contains(page, "<script") {
 			t.Fatalf("an image or a script is on the page:\n%s", md)
+		}
+		// The same answer over the source as a stored conversation keeps it,
+		// with no passage: the list is as whole, and holds no quote.
+		bare := Markdown(Answer{Question: question, Answer: answer, Sources: []Source{{Number: 7, Path: path, Locator: locator, Heading: heading}}})
+		checkWhole(t, bare, 7)
+		if page := rendered(t, bare); strings.Contains(page, "<img") || strings.Contains(page, "<script") ||
+			strings.Contains(page[strings.LastIndex(page, "<h2>Sources cited</h2>"):], "<blockquote>") {
+			t.Fatalf("an image, a script, or a quote in the source list is on the page:\n%s", bare)
+		}
+		if got := Citation(Source{Number: 7, Path: path, Locator: locator, Heading: heading}); strings.Count(got, "\n") != 1 {
+			t.Fatalf("a citation with no passage is not one line: %q", got)
 		}
 		lines := strings.Split(strings.TrimSuffix(citation, "\n"), "\n")
 		for i, line := range lines[1:] {

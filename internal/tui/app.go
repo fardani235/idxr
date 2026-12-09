@@ -100,6 +100,7 @@ const (
 	scrSource
 	scrFatal
 	scrWorkspaces
+	scrHistory
 )
 
 type focus int
@@ -179,6 +180,28 @@ type App struct {
 	// now is the clock that names an exported file.
 	now func() time.Time
 
+	// The stored conversations. hist is the history screen; conv is the
+	// conversation the next finished exchange is added to; convStore is the
+	// session store, opened when it is first needed.
+	hist historyModel
+	conv *convTarget
+	// openName is the workspace the open folder was opened under, and ""
+	// for a folder given for one run; see workspaceName.
+	openName  string
+	convStore *lazyStore
+	// saveQueue holds the finished exchanges that are not saved yet, oldest
+	// first; one is written at a time, so the first save's session id is
+	// known before the second is written.
+	saveQueue []*exchange
+	savingNow bool
+	// disclosed says the run has said that the conversation is kept, and
+	// saidUnsaved that it has said that it is not.
+	disclosed   bool
+	saidUnsaved bool
+	// lastSaveErr is the last save failure shown, so a store that keeps
+	// failing is reported once and not after every answer.
+	lastSaveErr string
+
 	// mo is the chat's motion; noColor says the terminal reported no
 	// colour, and colour is assumed until it does.
 	mo      motion
@@ -188,7 +211,7 @@ type App struct {
 // New returns the program model.
 func New(env Env) *App {
 	a := &App{env: env, th: newTheme(true), md: &markdown{dark: true}, w: 80, h: 24, tr: newTranscript(),
-		execEditor: tea.ExecProcess, now: systemClock}
+		execEditor: tea.ExecProcess, now: systemClock, convStore: &lazyStore{}}
 	a.input, a.recall = newChatInput(a.th), newRecall()
 	return a
 }
@@ -247,6 +270,14 @@ func (a *App) Close() {
 		case <-time.After(5 * time.Second):
 		}
 	}
+	// An exchange that finished as the program was left is still written,
+	// including any that waited behind one already under way. A store that
+	// does not answer is not waited for beyond the timeout.
+	if a.convStore.wait(3 * time.Second) {
+		a.convStore.adopt()
+		a.drainSaves()
+	}
+	a.convStore.close(3 * time.Second)
 	a.closeIndex()
 }
 
@@ -296,6 +327,7 @@ func (a *App) openIndex() error {
 func (a *App) useSession() {
 	s := a.sess
 	a.root, a.store, a.rootPath, a.engine = s.Root, s.Store, s.RootPath, s.Engine
+	a.openName = a.liveWorkspace()
 	a.be = backends{chat: s.Chat, embedder: s.Embedder}
 	for _, n := range s.Notes {
 		switch n.Kind {
@@ -429,7 +461,7 @@ func (a *App) setupSaved(msg setupSavedMsg) tea.Cmd {
 	a.env.FolderArg = ""
 	if !was || runFolder || old.Folder != a.cfg.Folder || a.store == nil {
 		if runFolder || (was && old.Folder != a.cfg.Folder) {
-			a.tr = newTranscript() // citations of the old folder do not apply
+			a.tr, a.conv = newTranscript(), nil // citations of the old folder do not apply
 		}
 		return a.startIndexing()
 	}
@@ -699,7 +731,7 @@ func (a *App) indexingView() string {
 // left, and the ticker runs only while something moves.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := a.update(msg)
-	return a, tea.Batch(cmd, a.syncMotion())
+	return a, tea.Batch(cmd, a.syncMotion(), a.flushSaves())
 }
 
 func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -759,6 +791,19 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case editorDoneMsg:
 		return a, a.editorDone(msg)
+	case savedMsg:
+		a.saved(msg)
+		return a, nil
+	case historyLoadedMsg:
+		a.historyLoaded(msg)
+		return a, nil
+	case historyDoneMsg:
+		return a, a.historyDone(msg)
+	case resumeMsg:
+		return a, a.resumed(msg)
+	case bookmarkMsg:
+		a.bookmarked(msg)
+		return a, nil
 	}
 
 	switch a.screen {
@@ -785,6 +830,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.updateSource(msg)
 	case scrWorkspaces:
 		return a, a.updateWorkspaces(msg)
+	case scrHistory:
+		return a, a.updateHistory(msg)
 	}
 	return a, nil
 }
@@ -866,6 +913,8 @@ func (a *App) View() tea.View {
 		if a.ws.browse != nil {
 			content = a.ws.browse.overlay(content, a.w, a.h, a.th)
 		}
+	case a.screen == scrHistory:
+		content = a.historyView()
 	default:
 		content = a.chatView()
 	}

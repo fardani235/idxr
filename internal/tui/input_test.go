@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"idxr/internal/conversation"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/safetext"
 )
@@ -145,7 +146,7 @@ func TestLineBreakKeys(t *testing.T) {
 
 			h.keys("enter")
 			h.until("the answer", func() bool { return !h.app.asking })
-			ex := h.app.tr.items[len(h.app.tr.items)-1]
+			ex := h.lastExchange()
 			if ex.question != want || h.app.input.Value() != "" {
 				t.Fatalf("asked %q, field %q", ex.question, h.app.input.Value())
 			}
@@ -590,7 +591,7 @@ func TestArrowsRecallQuestions(t *testing.T) {
 	h.keys("ctrl+u", "backspace", "ctrl+u")
 	h.keys("up", "up", "enter")
 	h.until("the answer", func() bool { return !h.app.asking })
-	if q := h.app.tr.items[len(h.app.tr.items)-1].question; q != "rollback of\na deploy" {
+	if q := h.lastExchange().question; q != "rollback of\na deploy" {
 		t.Fatalf("asked %q", q)
 	}
 	if h.app.recall.at != -1 || len(h.app.recall.asked) != 4 {
@@ -679,19 +680,22 @@ func snapshot(t *testing.T, dir string) map[string]string {
 	return out
 }
 
-// Task 2.2: the recall writes no file, no file holds a question, and a second
-// start of the tool holds no question from the first.
+// Task 2.2: the recall writes no file, no file holds a draft, and a second
+// start of the tool recalls no question from the first. A question that was
+// asked is kept in the stored conversation, and nowhere else: that is the
+// session store's to hold, not the recall's.
 func TestRecallIsMemoryOnly(t *testing.T) {
 	w, _ := localWorld(t)
 	base := filepath.Dir(w.home) // the home, configuration, cache, and state directories
 	h := w.start(80, 24)
 	h.untilChat()
-	const marker = "zyzzyva-recall-marker"
+	const marker, draft = "zyzzyva-recall-marker", "quokka-draft-marker"
 	h.ask("pricing " + marker)
 	h.ask("rollback of a deploy")
+	h.settle() // the two answers are saved before the files are looked at
 
 	before := snapshot(t, base)
-	h.typeText("a draft " + marker)
+	h.typeText("a draft " + draft)
 	h.keys("up", "up", "up", "down", "down", "down", "up")
 	h.settle()
 	after := snapshot(t, base)
@@ -707,15 +711,27 @@ func TestRecallIsMemoryOnly(t *testing.T) {
 	}
 	h.app.Close()
 
-	// No file on the machine holds the question, the draft, or part of one.
+	// No file on the machine holds the draft, and only the session store
+	// holds the question that was asked.
+	stored := false
 	for path := range snapshot(t, base) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(data, []byte(marker)) {
+		if bytes.Contains(data, []byte(draft)) {
+			t.Errorf("%s holds the draft", path)
+		}
+		if !bytes.Contains(data, []byte(marker)) {
+			continue
+		}
+		if !strings.HasPrefix(filepath.Base(path), conversation.FileName) {
 			t.Errorf("%s holds a question", path)
 		}
+		stored = true
+	}
+	if !stored {
+		t.Error("the session store does not hold the question that was asked")
 	}
 
 	// A second start: the same configuration, index, and state.
@@ -972,7 +988,7 @@ func TestFieldHoldsOnlyWhatIsShown(t *testing.T) {
 	q := strings.TrimSpace(h.app.input.Value())
 	h.keys("enter")
 	h.until("the answer", func() bool { return !h.app.asking })
-	if got := h.app.tr.items[len(h.app.tr.items)-1].question; got != q {
+	if got := h.lastExchange().question; got != q {
 		t.Errorf("asked %q, the field held %q", got, q)
 	}
 	h.keys("up")
