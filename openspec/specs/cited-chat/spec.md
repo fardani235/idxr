@@ -447,7 +447,8 @@ From the transcript or the source view, a key SHALL copy the selected citation
 in the export form. It SHALL try the clipboard helpers it finds. When none
 works, it SHALL write a 0600 file under the state directory, whose path is
 outside the indexed folder, and show its path. It SHALL NOT report a copy that
-did not happen.
+did not happen. A citation taken from a stored conversation SHALL copy the
+reference line only, because the passage is not stored.
 
 #### Scenario: A clipboard helper is available
 
@@ -463,6 +464,11 @@ did not happen.
 
 - **WHEN** the copy key is pressed with no citation selected
 - **THEN** nothing is copied and no success is reported
+
+#### Scenario: A stored citation
+
+- **WHEN** a citation of a resumed conversation is copied
+- **THEN** the text is the reference line, with no passage quote
 
 ### Requirement: An answer can be exported
 
@@ -522,9 +528,10 @@ takes, and a passage at the top of the window SHALL stay at the top.
 
 While the question field is focused, `Up` and `Down` SHALL walk the questions
 this run asked, newest first, and SHALL keep the text being typed, so walking
-back and forward restores it. The questions SHALL NOT be written to any file.
-The paging keys SHALL keep moving the transcript, and the arrow keys SHALL keep
-their meaning when the transcript is focused.
+back and forward restores it. The recall list SHALL NOT be written to any file;
+a question kept in a stored conversation is written there, as the sessions
+capability says. The paging keys SHALL keep moving the transcript, and the
+arrow keys SHALL keep their meaning when the transcript is focused.
 
 #### Scenario: The last question
 
