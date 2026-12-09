@@ -172,7 +172,7 @@ func TestARowWithAForeignIDIsNotListed(t *testing.T) {
 func TestPragmas(t *testing.T) {
 	s, _ := open1(t)
 	for pragma, want := range map[string]string{"journal_mode": "wal", "foreign_keys": "1", "secure_delete": "1",
-		"user_version": "1", "busy_timeout": "5000"} {
+		"user_version": fmt.Sprint(Version), "busy_timeout": "5000"} {
 		var got string
 		if err := s.db.QueryRow(`PRAGMA ` + pragma).Scan(&got); err != nil {
 			t.Fatal(err)
@@ -279,7 +279,7 @@ func unchanged(t *testing.T, dir string, try func() error) error {
 func TestANewerStoreIsReportedAndNotWritten(t *testing.T) {
 	s, dir := open1(t)
 	id, _ := save(t, s, "", "/notes", prose("q", "a"), at)
-	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
+	if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, Version+1)); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -292,7 +292,7 @@ func TestANewerStoreIsReportedAndNotWritten(t *testing.T) {
 			return err
 		})
 		var serr *StoreError
-		if !errors.As(err, &serr) || serr.Newer != 2 || !strings.Contains(err.Error(), "newer version") || !strings.Contains(err.Error(), "not changed") {
+		if !errors.As(err, &serr) || serr.Newer != Version+1 || !strings.Contains(err.Error(), "newer version") || !strings.Contains(err.Error(), "not changed") {
 			t.Fatalf("error %v", err)
 		}
 	}
@@ -882,5 +882,48 @@ func TestNewIDsAreSortableAndDistinct(t *testing.T) {
 	zoned, _ := NewID(at.In(time.FixedZone("x", 7*3600)))
 	if !strings.HasPrefix(zoned, "20261209T101500-") {
 		t.Fatalf("id %s", zoned)
+	}
+}
+
+// A store written by an early build of version 1 is upgraded when it is
+// opened, with or without the exchanges.estimated column that build wrote.
+func TestAVersion1StoreIsUpgraded(t *testing.T) {
+	for _, estimated := range []bool{false, true} {
+		name := "without the old column"
+		if estimated {
+			name = "with the old column"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, dir := open1(t)
+			id, _ := save(t, s, "", "/notes", prose("first", "a"), at)
+			if estimated {
+				if _, err := s.db.Exec(`ALTER TABLE exchanges ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.db.Exec(`PRAGMA user_version = 1`); err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+
+			st, err := OpenExisting(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			var version int
+			if err := st.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != Version {
+				t.Fatalf("version %d, %v", version, err)
+			}
+			var n int
+			if err := st.db.QueryRow(`SELECT count(*) FROM pragma_table_info('exchanges') WHERE name = 'estimated'`).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("%d estimated columns, %v", n, err)
+			}
+			save(t, st, id, "/notes", prose("second", "b"), at.Add(time.Minute))
+			list, err := st.List(ctx, "/notes")
+			if err != nil || len(list) != 1 || list[0].Exchanges != 2 {
+				t.Fatalf("%+v, %v", list, err)
+			}
+		})
 	}
 }

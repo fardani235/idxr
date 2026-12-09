@@ -42,8 +42,10 @@ import (
 const FileName = "sessions.db"
 
 // Version is the store's PRAGMA user_version. A file with a larger one was
-// written by a newer build and is not touched.
-const Version = 1
+// written by a newer build and is not touched. Version 2 dropped the
+// exchanges.estimated column an early build of version 1 wrote and no reader
+// uses; a version 1 store is upgraded when it is opened.
+const Version = 2
 
 // The bounds of the store. They are constants, not settings.
 const (
@@ -351,6 +353,44 @@ func damaged(err error) bool {
 	return code == sqliteCorrupt || code == sqliteNotADB
 }
 
+// migrate brings a version 1 store to Version. An early build of version 1
+// wrote an exchanges.estimated column that nothing reads now; another run
+// that upgraded first is seen inside the transaction and left alone.
+func (s *Store) migrate() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("upgrade the session store: %w", err)
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("upgrade the session store: %w", err)
+	}
+	if version >= Version {
+		return tx.Commit()
+	}
+	if err := dropEstimated(tx); err != nil {
+		return fmt.Errorf("upgrade the session store: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, Version)); err != nil {
+		return fmt.Errorf("upgrade the session store: %w", err)
+	}
+	return tx.Commit()
+}
+
+// dropEstimated removes the exchanges.estimated column when it is there.
+func dropEstimated(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('exchanges') WHERE name = 'estimated'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	_, err := tx.Exec(`ALTER TABLE exchanges DROP COLUMN estimated`)
+	return err
+}
+
 // prepare reads what the file is before anything is written to it, and
 // creates the schema in an empty one.
 func (s *Store) prepare(create bool) error {
@@ -375,6 +415,13 @@ func (s *Store) prepare(create bool) error {
 		return &StoreError{Path: s.path, Newer: version}
 	case version == Version && sessions == 1:
 		return nil
+	case version == 1 && sessions == 1:
+		if s.readOnly {
+			// Reads name the columns they need and the extra column does not
+			// stop them; an upgrade would write.
+			return nil
+		}
+		return s.migrate()
 	case version == 0 && tables == 0:
 		if !create {
 			return ErrNoStore
@@ -409,10 +456,17 @@ func (s *Store) prepare(create bool) error {
 	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return fail(err)
 	}
+	if version == 1 {
+		// Another run created a version 1 store between the reads above; it
+		// is upgraded here too.
+		if err := dropEstimated(tx); err != nil {
+			return fmt.Errorf("create the session store: %w", err)
+		}
+	}
 	switch {
 	case version > Version:
 		return &StoreError{Path: s.path, Newer: version}
-	case version == Version:
+	case version >= Version:
 		return nil
 	}
 	if _, err := tx.Exec(schema); err != nil {
