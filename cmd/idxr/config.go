@@ -471,6 +471,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		{"credential", "keyring " + cfg.Credential.KeyringService + ", account " + cfg.Credential.KeyringAccount +
 			", env " + cfg.Credential.Env},
 		{"mail", mailText(cfg, mailFolder, mailDefault)},
+		{"tui", motionText(cfg)},
 	}...)
 	if len(sources) > 0 {
 		rows = append(rows, [2]string{"overrides", strings.Join(sources, ", ")})
@@ -514,6 +515,16 @@ func workspaceRows(cfg config.Config) [][2]string {
 		rows = append(rows, [2]string{label, text})
 	}
 	return rows
+}
+
+// motionText is the tui row of the settings: the effective motion level,
+// marked when the file sets none.
+func motionText(cfg config.Config) string {
+	text := "motion " + cfg.Motion()
+	if cfg.TUI == nil || cfg.TUI.Motion == "" {
+		text += " (default)"
+	}
+	return text
 }
 
 func orNone(s string) string {

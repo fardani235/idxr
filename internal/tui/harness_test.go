@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,11 @@ type world struct {
 	mu        sync.Mutex
 	keyring   map[string]*llm.MemorySecrets
 	noKeyring bool
+
+	// ticks counts the frames the program asked for. The real ticker is
+	// off: a test sends motionTickMsg itself, so no frame depends on a
+	// clock.
+	ticks atomic.Int64
 }
 
 // storedKey returns the key held under a keyring account.
@@ -96,6 +102,10 @@ func newWorld(t *testing.T) *world {
 				w.keyring[account] = &llm.MemorySecrets{}
 			}
 			return &lockedSecrets{mu: &w.mu, s: w.keyring[account]}
+		},
+		Tick: func(time.Duration, func(time.Time) tea.Msg) tea.Cmd {
+			w.ticks.Add(1)
+			return nil
 		},
 	}
 	return w
@@ -278,12 +288,16 @@ func (h *harness) typeText(text string) {
 	}
 }
 
-// ask types a question, submits it, and waits for the answer to finish.
+// ask types a question, submits it, and waits for the answer to finish. It
+// then leaves the model still, so a screen read after it is the settled one:
+// the test seam never runs a real tick, and the default motion would
+// otherwise leave the marker on its first fade frame.
 func (h *harness) ask(question string) *exchange {
 	h.t.Helper()
 	h.typeText(question)
 	h.keys("enter")
 	h.until("the answer to "+question, func() bool { return !h.app.asking })
+	h.frames()
 	return h.app.tr.items[len(h.app.tr.items)-1]
 }
 

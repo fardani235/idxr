@@ -76,6 +76,24 @@ type Config struct {
 	// Chunking overrides the chunk settings. It is absent by default and is
 	// only set by editing the file.
 	Chunking *Chunking `json:"chunking,omitempty"`
+	// TUI holds the settings of the terminal interface. It is absent by
+	// default and is only set by editing the file.
+	TUI *TUI `json:"tui,omitempty"`
+}
+
+// Values of tui.motion.
+const (
+	MotionFull   = "full"
+	MotionSubtle = "subtle"
+	MotionOff    = "off"
+)
+
+// TUI holds the settings of the terminal interface. They change only what
+// the screen draws: nothing stored or sent.
+type TUI struct {
+	// Motion is full, subtle, or off. Empty reads as full. It is written
+	// even when empty, so a save over a file that sets it resets it.
+	Motion string `json:"motion"`
 }
 
 // Chat selects the model that writes answers.
@@ -288,6 +306,15 @@ func (c *Config) Normalize() error {
 		// The value is shortened: it can come from a variable of any length.
 		return fmt.Errorf("search.rerank %s is not one of off, on", strconv.Quote(safetext.Truncate(c.Search.Rerank, 40)))
 	}
+	// An absent or empty value is left as it is, so a file without the
+	// section stays without it; Motion reads it as full.
+	if c.TUI != nil {
+		switch c.TUI.Motion {
+		case "", MotionFull, MotionSubtle, MotionOff:
+		default:
+			return fmt.Errorf("tui.motion %s is not one of full, subtle, off", strconv.Quote(safetext.Truncate(c.TUI.Motion, 40)))
+		}
+	}
 	if _, err := llm.NewLocal(c.Local.URL); err != nil {
 		return fmt.Errorf("local.url: %w", err)
 	}
@@ -356,6 +383,20 @@ func FormatPrice(p float64) string {
 		s = strconv.FormatFloat(p, 'g', -1, 64)
 	}
 	return s
+}
+
+// Motion is the effective tui.motion level: full when the file sets none.
+// A value Normalize would refuse is read as off, so a configuration that was
+// never normalized cannot turn motion on.
+func (c Config) Motion() string {
+	if c.TUI == nil || c.TUI.Motion == "" {
+		return MotionFull
+	}
+	switch c.TUI.Motion {
+	case MotionFull, MotionSubtle, MotionOff:
+		return c.TUI.Motion
+	}
+	return MotionOff
 }
 
 // Reranks reports whether re-ranking is turned on. It still needs a chat
@@ -527,6 +568,9 @@ func Save(path string, cfg Config) error {
 		merged["workspaces"] = mergeWorkspaces(existing["workspaces"], known["workspaces"])
 		if cfg.Chunking == nil {
 			delete(merged, "chunking")
+		}
+		if cfg.TUI == nil {
+			delete(merged, "tui")
 		}
 	}
 	// The folder of a run is never saved; the workspaces hold the folders.

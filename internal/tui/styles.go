@@ -28,6 +28,11 @@ type theme struct {
 	cursor  lipgloss.Style // the selected row of a list
 	status  lipgloss.Style
 	command lipgloss.Style // a command the user should run
+	// marker is the bar beside a question. fade is the newest answer's
+	// marker frame by frame: the accent colour first, the marker's own
+	// colour last.
+	marker lipgloss.Style
+	fade   [fadeFrames]lipgloss.Style
 }
 
 func newTheme(dark bool) theme {
@@ -50,6 +55,13 @@ func newTheme(dark bool) theme {
 		cursor:  pick("75", "26").Bold(true),
 		status:  pick("250", "238").Reverse(true),
 		command: pick("222", "94").Bold(true),
+		marker:  pick("67", "60").Bold(true),
+		fade: [fadeFrames]lipgloss.Style{
+			pick("75", "26").Bold(true), // the accent
+			pick("74", "25").Bold(true),
+			pick("68", "24").Bold(true),
+			pick("67", "60").Bold(true), // the marker
+		},
 	}
 }
 

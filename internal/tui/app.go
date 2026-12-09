@@ -47,6 +47,10 @@ type Env struct {
 	ForceSetup bool
 	// PDF runs pdftotext.
 	PDF extract.PDFExtractor
+	// Tick schedules one frame of the chat's motion; nil means tea.Tick. A
+	// test replaces it to turn the real ticker off and sends the frames
+	// itself.
+	Tick func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
 }
 
 // secrets returns the keyring entry for the configured endpoint, or nil when
@@ -174,6 +178,11 @@ type App struct {
 	execEditor func(*exec.Cmd, tea.ExecCallback) tea.Cmd
 	// now is the clock that names an exported file.
 	now func() time.Time
+
+	// mo is the chat's motion; noColor says the terminal reported no
+	// colour, and colour is assumed until it does.
+	mo      motion
+	noColor bool
 }
 
 // New returns the program model.
@@ -224,6 +233,7 @@ func (a *App) fail(text string) {
 // Close stops background work and releases the index. Call it after the
 // program ends.
 func (a *App) Close() {
+	a.stopMotion()
 	a.stopSourceLoad()
 	if a.cancelAsk != nil {
 		a.cancelAsk()
@@ -684,8 +694,15 @@ func (a *App) indexingView() string {
 // --- program ---
 
 // Update handles one message. It never blocks: indexing, searching, model
-// calls, and file reads all run in commands.
+// calls, and file reads all run in commands. After each message the motion is
+// brought in step with what the message changed: it stops when the chat is
+// left, and the ticker runs only while something moves.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := a.update(msg)
+	return a, tea.Batch(cmd, a.syncMotion())
+}
+
+func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// The flash lasts until the next key. A copy or an export that is still
 	// running reports after this, so its result is not cleared by the key
 	// that started it.
@@ -702,6 +719,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			styleChatInput(&a.input, a.th)
 		}
 		return a, nil
+	case tea.ColorProfileMsg:
+		a.colorProfile(msg.Profile)
+		return a, nil
+	case motionTickMsg:
+		return a, a.onTick(msg)
 	case detectionMsg:
 		if msg.seq == a.setup.seq {
 			a.setup.applyDetection(msg.d)

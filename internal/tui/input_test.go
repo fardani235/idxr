@@ -400,6 +400,7 @@ func tallChat(t *testing.T, width, height int) *harness {
 func TestTranscriptKeepsItsTopWhileTheFieldGrows(t *testing.T) {
 	h := tallChat(t, 80, 24)
 	h.keys("pgup")
+	h.frames() // the jump moves in steps
 	if h.app.tr.follow {
 		t.Fatal("the transcript did not leave the bottom")
 	}
@@ -407,6 +408,7 @@ func TestTranscriptKeepsItsTopWhileTheFieldGrows(t *testing.T) {
 	top := h.app.tr.top
 	if strings.TrimSpace(before.transcript[0]) == "" {
 		h.keys("pgup")
+		h.frames()
 		before, top = panelOf(t, h.screen()), h.app.tr.top
 	}
 
@@ -610,6 +612,7 @@ func TestKeyRoutingIsUnchanged(t *testing.T) {
 	top := h.app.tr.top
 
 	h.keys("pgup")
+	h.frames()
 	up := h.app.tr.top
 	if up == top || h.app.tr.follow {
 		t.Fatal("pgup did not move the transcript")
@@ -618,6 +621,7 @@ func TestKeyRoutingIsUnchanged(t *testing.T) {
 		t.Fatalf("pgup changed the field: %q", v)
 	}
 	h.keys("pgdown", "pgdown", "pgdown", "pgdown")
+	h.frames()
 	if !h.app.tr.follow {
 		t.Fatal("pgdown did not reach the bottom")
 	}
@@ -799,17 +803,17 @@ func TestWaitingLine(t *testing.T) {
 	h.typeText("what did we decide about pricing")
 	h.keys("enter")
 	// From the moment the question is sent, through the search.
-	if p := panelOf(t, h.screen()); p.hint != panelIndent+waitingLine {
+	if p := panelOf(t, h.screen()); !isWaitingHint(p.hint) {
 		t.Fatalf("hint row %q", p.hint)
 	}
 	h.until("two tokens", func() bool { return h.app.current != nil && h.app.current.raw == "Usage tiers " })
 	p := panelOf(t, h.screen())
-	if p.hint != panelIndent+waitingLine || !strings.Contains(p.hint, "ctrl+c") {
+	if !isWaitingHint(p.hint) || !strings.Contains(p.hint, "ctrl+c") {
 		t.Fatalf("hint row %q", p.hint)
 	}
 	// It is the row under the input, and it stays while text is typed.
 	h.typeText("next")
-	if p := panelOf(t, h.screen()); p.hint != panelIndent+waitingLine || p.field[0] != "  > next" {
+	if p := panelOf(t, h.screen()); !isWaitingHint(p.hint) || p.field[0] != "  > next" {
 		t.Fatalf("while typing: field %q hint %q", p.field, p.hint)
 	}
 
@@ -853,7 +857,7 @@ func TestWaitingLineOnANarrowTerminal(t *testing.T) {
 	h.until("two tokens", func() bool { return h.app.current != nil && h.app.current.raw == "Usage tiers " })
 	screen := h.screen()
 	checkWidth(t, screen, 40)
-	if p := panelOf(t, screen); !strings.HasPrefix(p.hint, "  An answer is being written; ctrl+c") {
+	if p := panelOf(t, screen); !isWaitingHint(p.hint) || !strings.Contains(p.hint, "ctrl+c stops it") {
 		t.Fatalf("hint row %q", p.hint)
 	}
 	h.keys("ctrl+c")

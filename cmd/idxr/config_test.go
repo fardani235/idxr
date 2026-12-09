@@ -198,6 +198,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		"remote         https://api.openai.com/v1",
 		"credential     keyring idxr, account api-key, env IDXR_API_KEY",
 		"mail           address (none), folder default",
+		"tui            motion full (default)",
 		"ok", "",
 	}, "\n")
 	if r.stdout != want || r.stderr != "" {
@@ -855,7 +856,7 @@ func TestConfigOutputIsSafeForATerminal(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n") {
 				label, _, _ := strings.Cut(line, " ")
 				switch label {
-				case "", "configuration", "workspaces", "folder", "chat", "search", "local", "remote", "credential", "mail", "overrides",
+				case "", "configuration", "workspaces", "folder", "chat", "search", "local", "remote", "credential", "mail", "tui", "overrides",
 					"ok", "written", "not":
 				default:
 					t.Errorf("%v %q: a line of standard output is not idxr's own: %q", environ, args, line)
@@ -893,5 +894,59 @@ func TestConfigInterrupted(t *testing.T) {
 	// An interrupted set wrote nothing.
 	if after := tree(t, d.base); after != before {
 		t.Fatalf("an interrupted run wrote something:\n%s\n---\n%s", before, after)
+	}
+}
+
+// chat-motion 1.2: the text form shows the effective motion level, and the
+// document holds the tui section only when the file does.
+func TestConfigShowsTheMotionLevel(t *testing.T) {
+	d := newDesk(t)
+	d.configure(nil)
+
+	r := d.run("config")
+	wantStatus(t, r, exitOK)
+	if !strings.Contains(r.stdout, "\ntui            motion full (default)\n") {
+		t.Fatalf("%s", r.stdout)
+	}
+	r = d.run("config", "--json")
+	doc, _ := document(t, r.stdout)
+	if _, ok := doc["config"].(map[string]any)["tui"]; ok {
+		t.Fatalf("the document shows a section the file does not hold: %v", doc["config"])
+	}
+	// config set writes something else and adds no section.
+	r = d.run("config", "set", "--context-tokens", "4096")
+	wantStatus(t, r, exitOK)
+	if data, _ := os.ReadFile(d.cfgPath); strings.Contains(string(data), `"tui"`) {
+		t.Fatalf("%s", data)
+	}
+
+	for _, level := range []string{config.MotionFull, config.MotionSubtle, config.MotionOff} {
+		d.configure(func(c *config.Config) { c.TUI = &config.TUI{Motion: level} })
+		r = d.run("config")
+		wantStatus(t, r, exitOK)
+		if !strings.Contains(r.stdout, "\ntui            motion "+level+"\n") {
+			t.Fatalf("%s: %s", level, r.stdout)
+		}
+		r = d.run("config", "--json")
+		doc, _ = document(t, r.stdout)
+		tui, ok := doc["config"].(map[string]any)["tui"].(map[string]any)
+		if !ok || tui["motion"] != level {
+			t.Fatalf("%s: %v", level, doc["config"])
+		}
+		// config set keeps the section.
+		wantStatus(t, d.run("config", "set", "--context-tokens", "4096"), exitOK)
+		if data, _ := os.ReadFile(d.cfgPath); !strings.Contains(string(data), `"motion": "`+level+`"`) {
+			t.Fatalf("%s", data)
+		}
+	}
+
+	// A value the tool does not know is refused by name, and nothing else.
+	if err := os.WriteFile(d.cfgPath, []byte(`{"version": 2, "tui": {"motion": "fast"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = d.run("config")
+	wantStatus(t, r, exitFailure)
+	if !strings.Contains(r.stderr, "tui.motion") || !strings.Contains(r.stderr, `"fast"`) {
+		t.Fatalf("%q", r.stderr)
 	}
 }

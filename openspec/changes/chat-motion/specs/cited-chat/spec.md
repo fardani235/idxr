@@ -28,17 +28,22 @@ row, and the indicator SHALL remain visible when the terminal is narrow.
 
 ### Requirement: The newest answer is marked
 
-When an answer is added and motion is `full`, the marker beside the newest
-question SHALL be drawn in the accent colour and SHALL return to its normal
-colour over a few frames, without changing the number of lines the exchange
-takes. With motion `subtle` or `off`, or on a terminal that reports no colour,
-the marker SHALL be drawn normal at once.
+When an answer is added, motion is `full`, and the question's marker is in the
+window, the marker SHALL be drawn in the accent colour and SHALL return to its
+normal colour over a few frames, without changing the number of lines the
+exchange takes. With motion `subtle` or `off`, on a terminal that reports no
+colour, or with the marker above the window, it SHALL be drawn normal at once.
 
 #### Scenario: The marker fades
 
-- **WHEN** an answer arrives with motion `full`
+- **WHEN** an answer arrives with motion `full` and its marker in the window
 - **THEN** its first frame draws the marker in the accent colour and a later
   frame draws it in the normal colour
+
+#### Scenario: The marker is above the window
+
+- **WHEN** a tall answer follows the bottom and its marker is above the window
+- **THEN** no fade is drawn and no frame is scheduled
 
 #### Scenario: The line count does not change
 
@@ -104,3 +109,39 @@ the marker SHALL NOT be coloured.
 - **WHEN** the terminal reports no colour
 - **THEN** the waiting indicator still moves and the newest marker is normal at
   once
+
+## MODIFIED Requirements
+
+### Requirement: Questions can be recalled
+
+While the question field is focused, `Up` and `Down` SHALL walk the questions
+this run asked, newest first, and SHALL keep the text being typed, so walking
+back and forward restores it. The questions SHALL NOT be written to any file.
+The paging keys SHALL keep moving the transcript, and the arrow keys SHALL keep
+their meaning when the transcript is focused.
+
+#### Scenario: The last question
+
+- **WHEN** `Up` is pressed once after an answer
+- **THEN** the field holds the question just asked
+
+#### Scenario: The draft is kept
+
+- **WHEN** `Up` is pressed while text is being typed and `Down` follows
+- **THEN** the typed text is back in the field
+
+#### Scenario: A repeated question is one entry
+
+- **WHEN** the same question is asked twice in a row
+- **THEN** the recall holds one entry for it
+
+#### Scenario: Nothing carries over
+
+- **WHEN** the tool is started again
+- **THEN** the recall holds no question from the run before
+
+#### Scenario: Paging still moves the transcript
+
+- **WHEN** `PageDown` is pressed while the field is focused
+- **THEN** the transcript moves a page, in a few steps with motion `full` and at
+  once otherwise, and the field is unchanged

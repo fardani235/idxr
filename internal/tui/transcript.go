@@ -156,7 +156,7 @@ func (ex *exchange) render(w int, selected, focused bool, th theme, md *markdown
 	for i, l := range wrap(safetext.Display(ex.question), inner) {
 		prefix := "  "
 		if i == 0 {
-			prefix = th.accent.Render("▌") + " "
+			prefix = th.marker.Render(markerGlyph) + " "
 		}
 		out = append(out, prefix+th.title.Render(l))
 	}
@@ -287,6 +287,24 @@ type frame struct {
 	focused bool
 	th      theme
 	md      *markdown
+	// fade is the exchange whose marker is fading, drawn at fadeStep of
+	// th.fade; nil when no marker fades.
+	fade     *exchange
+	fadeStep int
+}
+
+// markerGlyph is drawn beside each question.
+const markerGlyph = "▌"
+
+// fadedLine redraws the first line of a question with its marker at a step
+// of the fade. Only the marker's colour changes: the rest of the line, and so
+// the wrapping and the number of lines, are the cached ones.
+func fadedLine(line string, step int, th theme) string {
+	rest, ok := strings.CutPrefix(line, th.marker.Render(markerGlyph))
+	if !ok || step < 0 || step >= len(th.fade) {
+		return line
+	}
+	return th.fade[step].Render(markerGlyph) + rest
 }
 
 func (t *transcript) lines(i int, f frame) []string {
@@ -354,6 +372,39 @@ func (t *transcript) below(a anchor, limit int, f frame) int {
 	return n
 }
 
+// indexOf returns the position of ex in the transcript, or -1.
+func (t *transcript) indexOf(ex *exchange) int {
+	for i, item := range t.items {
+		if item == ex {
+			return i
+		}
+	}
+	return -1
+}
+
+// showsFirstLine reports whether the first line of item i is inside the
+// window. The marker of a question is that first line; a tall answer that
+// follows the bottom has it above the window.
+func (t *transcript) showsFirstLine(i int, f frame) bool {
+	if i < 0 || i >= len(t.items) {
+		return false
+	}
+	t.settle(f)
+	if t.top.item < i {
+		return true
+	}
+	return t.top.item == i && t.top.line == 0
+}
+
+// atEdge reports whether a scroll by n lines cannot move the window: it is
+// already at the top going up, or following the bottom going down.
+func (t *transcript) atEdge(n int) bool {
+	if n > 0 {
+		return t.follow
+	}
+	return t.top.item == 0 && t.top.line == 0
+}
+
 // settle makes the top anchor valid. A window that reaches the end of the
 // transcript is pinned there and follows new text.
 func (t *transcript) settle(f frame) {
@@ -382,6 +433,10 @@ func (t *transcript) view(f frame) []string {
 	out := make([]string, 0, f.h)
 	for i := t.top.item; i < len(t.items) && len(out) < f.h; i++ {
 		lines := t.lines(i, f)
+		if f.fade != nil && t.items[i] == f.fade && !f.fade.notice && len(lines) > 0 {
+			// A copy: the cached lines keep the normal marker.
+			lines = append([]string{fadedLine(lines[0], f.fadeStep, f.th)}, lines[1:]...)
+		}
 		if i == t.top.item {
 			lines = lines[t.top.line:]
 		}

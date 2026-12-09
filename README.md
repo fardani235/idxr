@@ -558,6 +558,7 @@ local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
 mail           address (none), folder default
+tui            motion full (default)
 ok
 ```
 
@@ -588,7 +589,9 @@ holds one sentence per problem, and `config` is `null` when the file cannot
 be read. The `credential` names say where the API key is looked for. The key
 itself is never a setting and is never printed. `mail` is the account
 `idxr mail` syncs and its folder; see [Mail](#mail). The mail app password is
-not a setting either.
+not a setting either. `tui` is the motion of the terminal chat; see
+[Settings only the file holds](#settings-only-the-file-holds). The document
+shows `config.tui` only when the file holds it.
 
 ### Where the settings come from
 
@@ -637,6 +640,34 @@ The environment is laid over a saved configuration; it does not replace one.
 A setting from the environment acts exactly as the same setting in the file
 would. A variable that changes the embedding model, for example, makes the
 next `index` run rebuild the embeddings, and the run says so.
+
+### Settings only the file holds
+
+Two settings have no variable and no flag; they are set by editing the file,
+and a file without them reads as their default. `config` checks them, and
+`config set` keeps them as they are.
+
+- `chunking`, with `max_chars` and `overlap`, changes how files are cut into
+  passages. A change rebuilds the index.
+- `tui.motion` is the motion of the terminal chat: `full`, `subtle`, or
+  `off`. Absent, it is `full`, and `config` shows `motion full (default)` on
+  its `tui` line. Any other value is refused, and the problem names
+  `tui.motion`. It changes only what the screen draws: nothing stored or
+  sent. For example, `"tui": {"motion": "off"}`.
+  - `full`: while an answer is being written, a small indicator (`·`, `··`,
+    `···`) moves at the start of the waiting line; the marker beside a new
+    answer fades from the accent colour to its own over a few frames; and
+    `pgup` and `pgdn` move the transcript in three short steps, ending where
+    a direct jump would.
+  - `subtle`: only the waiting indicator moves.
+  - `off`: nothing moves. The waiting line keeps its sentence, without the
+    indicator, and the page keys jump at once.
+
+The motion runs only while something moves; a still screen is never redrawn
+on a timer. A terminal that reports no colour keeps the moving indicator and
+draws the marker in its own colour at once. On a row too narrow for the
+indicator and the whole waiting sentence, a shorter one is shown, so
+`ctrl+c` stays in view.
 
 ### Writing the file
 
@@ -1362,7 +1393,7 @@ In the chat:
 | `enter` | ask the question |
 | `alt+enter` or `ctrl+j` | start a new line in the question |
 | `up` / `down` | recall an earlier question of this run / go forward again |
-| `pgup` / `pgdn` | scroll the transcript |
+| `pgup` / `pgdn` | scroll the transcript; in a few steps with full motion, see [Settings only the file holds](#settings-only-the-file-holds) |
 | `ctrl+c`, or `esc` in the question field, while an answer is being written | stop; the partial text stays |
 | `tab` | move focus to the transcript (and from there into the source view) |
 | `ctrl+s` | settings |

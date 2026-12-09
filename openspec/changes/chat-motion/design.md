@@ -87,6 +87,15 @@ so the answer's own rendering is untouched, the wrapping cannot change, and the
 number of lines is the same in every frame. When the renderer reports no
 color, the marker is normal at once.
 
+The fade starts only when the marker's line is inside the window. A tall
+answer that follows the bottom has its question above the window, so the fade
+would draw nothing while the ticker still woke the program; there the marker
+is normal and no frame is scheduled. If the reader scrolls the marker out of
+the window during the fade, the next frame ends it.
+
+It does not start for a `NoRoom` outcome either: that exchange is a warning
+that no passage fits the model's window, not an answer.
+
 Dimming the whole exchange was rejected: the answer is glamour and chroma
 output with its own SGR sequences, so an outer color would be overridden by
 every inner sequence and a reset would end it. Rendering the answer again
@@ -99,7 +108,8 @@ A page jump with `full` moves in three steps: the app stores the remaining
 lines and each tick scrolls a third, with the last step exact. A new jump
 restarts the count. With `subtle` or `off` the jump is direct. The transcript's
 anchor handles each step as an ordinary scroll, and the selected exchange is
-not changed by scrolling.
+not changed by scrolling. A jump the window cannot take — up at the top, down
+while following the bottom — moves directly and schedules nothing.
 
 ### Color and the test seam
 
@@ -111,7 +121,10 @@ becomes a direct requirement.
 The harness runs commands against a real clock, and its quiet period is
 shorter than one frame, so a test could read a mid-fade screen. `Env` gains a
 seam that turns the real ticker off; tests then send `motionTickMsg` by hand
-and compare frames without waiting.
+and compare frames without waiting. The ordinary `ask` helper drains the
+motion after the answer, so a screen read after it is the settled one; a test
+that watches the frames uses `askWatching`, which stops at the end of the
+answer and leaves the fade running.
 
 ### The setting in the file and the config command
 
@@ -129,8 +142,62 @@ instead of waiting on a clock. A test draws the same state at each frame and
 asserts the last frame equals the still frame, the line count never changes,
 and `Update` returns no command when idle. The existing tests that compare the
 waiting line with an exact string are relaxed to a prefix and an indicator
-assertion. The goldens are ANSI-stripped and capture finished screens, so the
-marker fade does not move them; the fade ends in the normal color.
+assertion. The goldens capture finished screens, so the fade itself is not
+recorded; `answer_80.golden` stores raw escape sequences, so the marker's new
+resting colour moves that one file by a byte, as the decision below records.
+
+### Decisions taken while building
+
+- **The marker has a colour of its own.** It was drawn in the accent colour,
+  so a fade "to its normal colour" had nowhere to go. The resting marker is
+  now a muted blue (256-colour 67 on a dark background, 60 on a light one),
+  and the fade runs accent, two steps, marker. The one raw golden that holds
+  the marker's escape sequence, `answer_80.golden`, changes in that byte only.
+- **The indicator frames are padded.** `·   `, `··  `, `··· ` are each four
+  columns, so the sentence after them does not shift on every frame.
+- **A shorter sentence on a narrow row.** At 40 columns the indicator and the
+  whole sentence do not fit, and `fit` cut `ctrl+c` off. When the row cannot
+  hold both, the sentence is `Answering; ctrl+c stops it.`, so the indicator
+  and the key that stops both stay.
+- **What "an answer is added" means.** The fade starts when an answer is
+  concluded by its stream: answered, passages, nothing found, refused. An
+  answer the user stopped with `ctrl+c` or `esc` gets no fade: the screen goes
+  still at once, as the scenario for a stopped answer asks.
+- **The answer's end restarts the ticker.** When the waiting indicator stops
+  the generation moves on even if the fade starts in the same update, so the
+  indicator's tick in flight is stale and the fade has a ticker of its own.
+- **One sync point.** `Update` wraps the old handler and then brings the
+  motion in step: outside the chat it stops; the indicator follows
+  `a.asking`; the ticker starts when something moves and is made stale when
+  nothing does. Screen changes are covered by this rule, not by a call in
+  each opener, so a new screen cannot forget it. Quitting from the chat stops
+  the motion explicitly as well.
+- **A jump under way is finished, not dropped.** A new jump, a new question,
+  or a screen change moves the rest of the current jump at once, so a series
+  of jumps ends where the same direct jumps would. Adding the two jumps into
+  one would differ at the top of the transcript, where a direct jump clamps.
+- **A reveal finishes the jump.** Found in review: `pgup` and then `tab`,
+  `[`, `]`, `j`, or `k` within the jump let the remaining steps scroll the
+  revealed answer away again. `App.reveal` now finishes a jump under way
+  before it moves the window; `TestPageJumpThenReveal` holds it.
+- **`motion` is written even when empty.** `Save` merges a section key by
+  key, so an omitted empty value would have kept an old `subtle` in the file.
+  The key has no `omitempty`; an absent section is still dropped.
+- **Each step waits for its tick.** A jump moves nothing on the key press;
+  three ticks move a third each, the last exact (240 ms in all).
+- **The test seam is a function.** `Env.Tick` replaces `tea.Tick`; the test
+  world counts the frames asked for and returns no command. One program-level
+  test runs the real ticker and sees every indicator frame on screen.
+- **The `config` row.** The text form gains `tui  motion <level>`, with
+  `(default)` when the file sets none, after the `mail` row. The README's
+  example and its test follow it.
+- **A refused value is quoted and shortened.** The `tui.motion` problem is
+  built with `strconv.Quote` of at most 40 characters, as `search.rerank`'s
+  is, so a control character or a long value in the file cannot reach the
+  terminal as it is.
+- **A value that was never normalized reads as `off`.** `Config.Motion`
+  returns `off` for an unknown value, so a configuration built in memory
+  without `Normalize` cannot turn motion on.
 
 ## Risks / Trade-offs
 

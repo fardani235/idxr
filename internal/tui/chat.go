@@ -59,12 +59,21 @@ func (a *App) filterLine() string {
 
 // frame is the transcript's drawing area and styling.
 func (a *App) frame() frame {
-	return frame{w: a.w, h: a.transcriptHeight(), focused: a.focus == focusTranscript, th: a.th, md: a.md}
+	f := frame{w: a.w, h: a.transcriptHeight(), focused: a.focus == focusTranscript, th: a.th, md: a.md}
+	if a.mo.fadeEx != nil {
+		f.fade, f.fadeStep = a.mo.fadeEx, a.mo.fade
+	}
+	return f
 }
 
 func (a *App) scroll(n int) { a.tr.scroll(n, a.frame()) }
 
-func (a *App) reveal(i int) { a.tr.reveal(i, a.frame()) }
+// reveal brings item i into view. A page jump under way is finished first,
+// so its remaining steps cannot move the window off what was revealed.
+func (a *App) reveal(i int) {
+	a.finishPage()
+	a.tr.reveal(i, a.frame())
+}
 
 func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 	key, isKey := msg.(tea.KeyPressMsg)
@@ -85,12 +94,13 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 			a.stop()
 			return nil
 		}
+		a.stopMotion()
 		return tea.Quit
 	case "pgup":
-		a.scroll(-page)
+		a.pageJump(-page)
 		return nil
 	case "pgdown":
-		a.scroll(page)
+		a.pageJump(page)
 		return nil
 	case "ctrl+s":
 		if !a.asking {
@@ -254,6 +264,9 @@ func (a *App) ask(question string) tea.Cmd {
 		}
 	}
 
+	// What moved for the last question stops: a page jump ends where it was
+	// going, and the marker of the last answer is drawn normal.
+	a.stopMotion()
 	// The filter line belongs to one question: it is cleared here and set
 	// again from the search result, so a refused question shows none.
 	a.filters = index.Filter{}
@@ -311,6 +324,9 @@ func (a *App) onStream(msg streamMsg) tea.Cmd {
 			a.onRetrieved(ex, *ev.retrieved)
 		case ev.outcome != nil:
 			a.conclude(ex, *ev.outcome)
+			// A finished answer is marked. One the user stopped is not:
+			// stop concludes it without passing here.
+			a.startFade(ex)
 		default:
 			ex.raw += ev.token
 			ex.touch()
@@ -615,7 +631,13 @@ func (a *App) hints() string {
 	case a.asking:
 		// ctrl+c is the key named: it stops the answer whichever part of the
 		// screen has the keyboard, and esc does so only from the field.
-		return waitingLine
+		// The indicator is never cut; when the row cannot hold it and the
+		// whole sentence, a shorter one keeps the key that stops in view.
+		ind := a.waitIndicator()
+		if width(panelIndent+ind+waitingLine) > a.w {
+			return ind + waitingShort
+		}
+		return ind + waitingLine
 	case a.focus == focusTranscript:
 		return "j/k source · [/] answer · y copy · w export · enter open · esc back"
 	case a.tr.selectedExchange() != nil:
@@ -626,8 +648,12 @@ func (a *App) hints() string {
 }
 
 // waitingLine is what the row under the input says while an answer is being
-// written.
+// written. With motion on, a moving indicator goes before it; at the start,
+// so a narrow row cuts the sentence and not the indicator.
 const waitingLine = "An answer is being written; ctrl+c stops it."
+
+// waitingShort is the waiting line on a row too narrow for waitingLine.
+const waitingShort = "Answering; ctrl+c stops it."
 
 // hintRow is the row under the input: the keys, the waiting line while an
 // answer is being written, or the flash while there is one. The flash is the

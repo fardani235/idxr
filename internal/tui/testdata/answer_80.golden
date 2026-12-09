@@ -1,4 +1,4 @@
-\e[1;38;5;75m▌\e[m \e[1;38;5;255mhealth check handler and rollback of a deploy\e[m
+\e[1;38;5;67m▌\e[m \e[1;38;5;255mhealth check handler and rollback of a deploy\e[m
 
   \e[38;5;252mThe health endpoint is a small handler \e[m\e[38;5;252;1m[\e[m\e[38;5;252;1m1]\e[m\e[38;5;252m.\e[m
   
