@@ -8,12 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 
@@ -78,6 +80,11 @@ type cmdEnv struct {
 	// beforeIndex is a test seam: when set, index and ask call it with the
 	// session and the indexer just before the indexing run starts.
 	beforeIndex func(*idxsession.Session, *index.Indexer)
+	// webTransport replaces the transport of the web command, which
+	// connects only to public addresses; nil means that one. webWait
+	// replaces the pause between two requests; nil sleeps.
+	webTransport http.RoundTripper
+	webWait      func(time.Duration)
 }
 
 // indexer is the session's indexer for a command. It writes the embedding
@@ -94,11 +101,11 @@ func (e *cmdEnv) indexer(sess *idxsession.Session, quiet bool) *index.Indexer {
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
 // like a command is given as ./index, ./ask, ./doctor, ./config, ./mail,
-// ./workspace, or ./sessions.
+// ./workspace, ./sessions, or ./web.
 func dispatch(args []string) (command string, rest []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "index", "ask", "doctor", "config", "mail", "workspace", "sessions":
+		case "index", "ask", "doctor", "config", "mail", "workspace", "sessions", "web":
 			return args[0], args[1:]
 		}
 	}
@@ -120,6 +127,8 @@ func runCommand(e *cmdEnv, command string, args []string) int {
 		return runWorkspace(e, args)
 	case "sessions":
 		return runSessions(e, args)
+	case "web":
+		return runWeb(e, args)
 	}
 	return runAsk(e, args)
 }

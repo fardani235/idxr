@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,6 +51,10 @@ type desk struct {
 	readPassword func() (string, error)
 	// beforeIndex runs just before the indexing run of index and ask.
 	beforeIndex func(*idxsession.Session, *index.Indexer)
+	// webTransport and webWait replace the guarded transport and the pause
+	// of the web command.
+	webTransport http.RoundTripper
+	webWait      func(time.Duration)
 }
 
 const (
@@ -161,6 +166,8 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		mailSource:      d.mailSource,
 		readPassword:    d.readPassword,
 		beforeIndex:     d.beforeIndex,
+		webTransport:    d.webTransport,
+		webWait:         d.webWait,
 	}
 	if e.stdin == nil {
 		e.stdin = strings.NewReader("")

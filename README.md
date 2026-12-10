@@ -58,7 +58,12 @@ see [Workspaces](#workspaces).
 - Brings a Gmail mailbox into a folder of Markdown and PDF files with
   `idxr mail`, read-only and incrementally, so mail can be indexed and cited
   like notes.
+- Keeps a readable local copy of the web pages you cite with `idxr web`, as
+  Markdown files in a `Web` folder inside the workspace, so a page can be
+  cited beside a note and its text stays when the site changes.
 - Writes its index outside the indexed folder and never modifies your notes.
+  The one place it writes inside a workspace is the `Web` folder of
+  `idxr web`, and only the files it made there.
 
 ## Requirements
 
@@ -229,9 +234,10 @@ source under its own number, with the passage quoted. It is the form the chat
 copies and exports; see [Copying and exporting](#copying-and-exporting). The
 rules of `--out`:
 
-- The file must be outside the indexed folder, because idxr writes nothing
-  there. A path that leads into the folder, through `..` or a symbolic link,
-  is refused with status 2, and the message names the folder.
+- The file must be outside the indexed folder, because `ask` writes nothing
+  there; only `idxr web` writes inside a workspace, in its `Web` folder. A
+  path that leads into the folder, through `..` or a symbolic link, is
+  refused with status 2, and the message names the folder.
 - A file that exists is refused with status 1. Give `--force` to replace it;
   the old file is replaced in one step, after the answer is complete. A
   symbolic link at that name is never written through: it counts as a file
@@ -413,16 +419,23 @@ Questions asked with `--no-index` are not held up.
 
 `ask` can continue a stored conversation with `--session`, and a third
 command, `idxr sessions`, lists, shows, exports, and deletes the stored
-conversations; see [Sessions](#sessions). Without `--session`, `ask` writes
+conversations; see [Sessions](#sessions). A fourth, `idxr web`, keeps local
+copies of web pages in the workspace; see [Web pages](#web-pages). Without `--session`, `ask` writes
 nothing to the session store.
 
-The safety rules of the chat apply. The commands write nothing inside the
-folder, refuse a folder that contains idxr's own cache, configuration, or
+The safety rules of the chat apply. `index` and `ask` write nothing inside
+the folder, refuse a folder that contains idxr's own cache, configuration, or
 state directory, and refuse a configuration that sends data off the machine unless
 it was confirmed in the setup screen on this machine for that folder; the
 message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
 index.
+
+One command is the exception to both rules, and only as far as it needs.
+`idxr web` writes inside the workspace's folder, in the `Web` folder it
+manages and nowhere else, and it runs under a configuration whose remote
+model was not confirmed, because it sends no note to a model and opens no
+index; see [Web pages](#web-pages).
 
 ## Mail
 
@@ -553,6 +566,223 @@ not connect. With `--json` the document has `version`, `command`, `action`
 | 2 | a usage error, or a sync of more than 20,000 messages without a terminal and without `--yes` |
 | 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
 
+## Web pages
+
+`idxr web` keeps a readable local copy of the web pages you cite. Each page
+becomes one Markdown file in a `Web` folder inside the workspace's folder, so
+`idxr index` reads it like any note, a question can cite the page beside a
+note, and the text stays when the site changes or disappears.
+
+```sh
+./idxr web add https://example.com/guide
+./idxr web sync
+./idxr index
+```
+
+```
+Added https://example.com/guide. 1 URL is in /home/you/notes/Web. Run idxr web sync to fetch it.
+Synced 1 URL into /home/you/notes/Web: 4 fetched, 0 unchanged, 4 written, 0 removed; 4 pages considered, 0 dropped by a cap.
+```
+
+`web sync` writes files and does not index; run `idxr index` after it, or let
+the next `idxr ask` do it.
+
+### The Web folder and its state
+
+`web add` records a URL and fetches nothing. The first `add` makes
+`<workspace folder>/Web`, mode `0700`, and a hidden state database in it,
+`.idxr-web.db`, mode `0600`. The state holds the list of added URLs, the
+pages that were written with their final URL, a hash of their text, and
+their file's size and time, and the links each added URL led to. The indexer
+skips hidden files, so the state, its journal, its lock, and a damaged copy
+are never indexed.
+
+**The list of added URLs lives only in that state.** Deleting the `Web`
+folder, or losing the state, loses the list: the next `web sync` says so and
+fetches nothing, and the URLs must be added again. The page files stay until
+you delete them. Three cases:
+
+- **The folder is gone.** `web sync` reports that there is nothing to sync
+  and that the added URLs went with the folder. It does not make the folder.
+- **The state is gone and the page files remain.** `web sync` makes a new
+  state and takes the page files back into it, each one whose header names a
+  URL and whose name is the name that title and URL give. It removes none.
+  An `add` that runs first also makes the new state, and it says that any
+  URLs added before are gone. A page whose URL you add again is found as it
+  is and not rewritten; a page whose URL you do not add again stays until you
+  delete its file.
+- **The state cannot be read** (it is damaged, or something changed its
+  tables). The next `add`, `remove`, or `sync` moves it to
+  `.idxr-web.db.damaged-<time>`, reports that, makes a new state, and says
+  the URLs must be added again. `web status` only reports it. A state
+  written by a newer idxr is refused by name and never changed. A state file
+  of zero bytes is treated the same way.
+- **A run was interrupted.** A `sync` or `add` killed in the middle leaves a
+  journal that a read-only `status` cannot roll back. `status` says the run
+  was interrupted and names `idxr web sync`; the next writing command
+  repairs the state in place, with its list intact.
+
+`web` is the one command that writes inside a folder idxr indexes, and it
+writes only there: the `Web` folder, the page files it made, and the hidden
+files above. A `Web` that is a symbolic link or a file is refused.
+
+### What a sync fetches
+
+A sync fetches each added URL, in the order they were added, and then the
+links it found: the links **in the main text** of an added page that stay on
+**the same host** as the page's final URL, **one level deep**. A link on a
+linked page is not followed, and a link to another host is written in the
+text and not fetched. Links to files that are not pages (`.pdf`, images,
+archives, and the like) are not fetched either.
+
+- **Redirects** are followed, at most five, and the page is recorded under
+  the URL it ends at. Two added URLs that end at one page share one file.
+- **`robots.txt`** is read once per host per run, and for every redirect
+  target. The group for `idxr` is used when there is one, otherwise the
+  group for `*`, and the longest matching `Allow` or `Disallow` decides. A
+  `robots.txt` that answers 404 allows everything. One that answers 401 or
+  403 is not permission: nothing is fetched from that host in the run. One
+  that answers 5xx or 429, or cannot be reached, skips the host for the run.
+  In each case the pages already held are kept.
+- **One request at a time**, with one second between two requests to a host,
+  or the host's `Crawl-delay` up to ten seconds. The user agent is
+  `idxr/<version> (+local archive)`.
+- **Public addresses only.** A connection is made only to a public address.
+  A URL, a redirect, or a host name that leads to this machine, to a private
+  or link-local network, or to a cloud metadata address is refused where the
+  connection is made, and `web add` refuses such a URL outright. No proxy is
+  used.
+- **Static HTML only.** A page is `text/html` or `application/xhtml+xml`, at
+  most 5 MiB as read, fetched within 30 seconds, and at most 200,000 nodes
+  when parsed. No JavaScript runs; a page whose text only appears with
+  JavaScript is reported as empty and not written. No cookie is kept, and
+  there is no login.
+- **Caps.** At most 50 links of one added URL, in the order they appear, and
+  at most 200 pages in one run; every added URL is fetched before any link.
+  What a cap left out is counted as `dropped` and reported.
+
+### The page file
+
+```markdown
+# The Guide
+
+Source: https://example.com/guide
+
+# Guide
+
+Read [the part](https://example.com/part).
+```
+
+The first heading is the page's title: its `title`, else its first heading,
+else its URL, on one line of at most 200 characters. The `Source` line is
+the final URL. The rest is the main text.
+
+The reader takes the page's one `article`, else its `main`, else an element
+with `role=main`, else the deepest block that still holds two thirds of the
+text that is not link text. Scripts, styles, navigation, forms, frames, and
+elements a browser would not show (`hidden`, `aria-hidden`, `display:none`)
+are dropped first. Headings, paragraphs, lists, quotes, code, tables, links,
+emphasis, line breaks, and images are written as Markdown; an image is its
+alt text and its address, and an image with no alt text is left out. Links
+are made absolute; a link that is not `http` or `https` is written as its
+text. The character set the page declares is decoded to UTF-8.
+
+The name is `<slug>-<eight hex digits>.md`. The slug is the title with
+accents folded to ASCII, in lower-case letters, digits, and hyphens, at most
+60 characters: `Café` gives `cafe-…`, and a title with no ASCII letter or
+digit gives `page-…`. The digits are from a hash of the final URL, so two
+pages with one title have two names. The file is written through a hidden
+temporary file and renamed into place, mode `0600`.
+
+### Updates and removals
+
+| What the sync finds | What it does |
+| --- | --- |
+| The same text, the same title, and the file as it wrote it | nothing: the file keeps its modification time |
+| New text | writes the file again |
+| A new title | writes the file under its new name and removes the old one |
+| A file you edited or deleted | writes it again |
+| 404 or 410 | removes the file and its record |
+| A page that no added URL keeps any more: its URL was removed, or the page that linked to it no longer does | removes the file and its record |
+| 401, 403, 429, 5xx, a timeout, a page past a limit, a page `robots.txt` disallows | keeps the file, records the error, reports it, and goes on |
+
+An added URL that fails keeps the links found for it before, so the pages
+only it links to are not removed because it failed once.
+
+Only files the state records are replaced or removed, and only while their
+header still names the page: a file whose `# title` and `Source` lines were
+taken out is no longer the sync's, and it is left alone and reported. Any
+other entry in `Web`, such as a note of your own, is left alone and named in
+the report of each sync. A page whose name is already taken by a file the state does not
+record is reported and not written.
+
+`web remove <url>` takes the URL off the list. Its page, and the linked
+pages only it kept, are removed by the next `web sync`.
+
+`web sync --dry-run` fetches and reads the pages as a sync does and reports
+what would be added, updated, and removed. It writes no file, no record, no
+folder, and no lock.
+
+### Status and output
+
+```sh
+./idxr web status
+```
+
+```
+folder      /home/you/notes/Web
+urls        1
+pages       4
+last sync   2026-12-10 09:05:12 +0000
+  https://example.com/guide
+```
+
+`last error` is shown when the last sync had a problem: the first problem
+and how many there were, or that the run was interrupted. `status` reads the
+state without changing it: it makes no folder, no state, and no lock.
+
+The summary goes to standard output; progress and one line per problem go to
+standard error. With `--json`, standard output is one document:
+
+```json
+{"version":1,"command":"web","action":"sync","ok":true,"folder":"/home/you/notes/Web","fetched":4,"unchanged":0,"written":4,"removed":0,"considered":4,"dropped":0,"dry_run":false,"problems":[],"error":""}
+```
+
+```json
+{"version":1,"command":"web","action":"status","ok":true,"folder":"/home/you/notes/Web","seeds":[{"url":"https://example.com/guide","page":"https://example.com/guide","last_fetch":"2026-12-10T09:05:10Z","error":""}],"pages":4,"last_sync":"2026-12-10T09:05:12Z","last_error":"","problems":[],"error":""}
+```
+
+```json
+{"version":1,"command":"web","action":"add","ok":true,"folder":"/home/you/notes/Web","seeds":[{"url":"https://example.com/guide","page":"","last_fetch":"","error":""}],"pages":0,"problems":[],"error":""}
+```
+
+`considered` counts every added URL and every same-host link the run looked
+at, and `dropped` the ones a cap left out. `seeds` is the list of added
+URLs: `page` is the final URL of its page once it was fetched, and `error`
+why its last fetch failed. `problems` holds one line per page or file the
+run could not handle; `error` is set only when the command itself failed.
+`remove` writes the same keys as `add`.
+
+| Flag | Meaning |
+| --- | --- |
+| `--workspace NAME` | use this workspace for the run instead of the active one; `IDXR_WORKSPACE` does the same |
+| `--dry-run` | with `sync`: report what would change and write nothing |
+| `--json` | write one JSON document to standard output |
+
+`web` has no `--folder` and ignores `IDXR_FOLDER`: a folder given for one run
+is not a workspace and has no `Web` folder. It needs a saved configuration
+with a workspace, opens no index, and builds no model client. `idxr web
+--help` shows all of this in the terminal.
+
+### Exit status of web
+
+| Status | Meaning |
+|---|---|
+| 0 | the command completed, also when a page failed; a URL that was already added |
+| 1 | the configuration, workspace, folder, state, or lock cannot be used: no configuration, no workspace, an unknown workspace, a state from a newer idxr, a full list of 1000 URLs, another `web` command writing; or the URL to remove is not on the list |
+| 2 | a usage error: an unknown subcommand or flag, `--folder`, an extra argument, a URL that is not `http` or `https`, that names this machine, or that is longer than 2048 bytes |
+| 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
+
 ## Configuration
 
 The setup screen is the guided way to configure idxr. `config` is the way
@@ -616,7 +846,7 @@ their flags. A variable that is empty is not set.
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
 | `IDXR_WORKSPACE` | `--workspace` | selects one of `workspaces` | a workspace name; the file's `active` stays as it is |
-| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace |
+| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web` and `sessions`, which refuse it |
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
@@ -707,8 +937,8 @@ Nothing is written, and the status is 1, when:
 
 - a value is not valid;
 - the folder does not exist, is not a folder, or contains idxr's own cache,
-  configuration, or state directory, because idxr never writes inside the
-  folder it indexes;
+  configuration, or state directory, because idxr keeps its own files
+  outside the folder it indexes;
 - the folder is another workspace's folder;
 - the workspace named does not exist;
 - the file is not valid, or was written by a newer idxr.
@@ -1394,6 +1624,16 @@ certificate, sends it only the address and the app password, and sends no
 message anywhere. Mail is indexed like notes, so it leaves the machine only
 under the same confirmed configuration as notes would.
 
+`idxr web sync` connects to the sites of the URLs you added, and to a site
+one of them redirects to. Each request carries the URL, a user agent that
+names idxr and its version, and, for a page it already holds, the `ETag` and
+`Last-Modified` values that site sent before. It sends no note, no question,
+no cookie, no key, and no address of the page it came from. The site sees
+your network address, as it does when you open the page. `web` does not ask
+for the confirmation above, because nothing of yours is sent; the pages it
+writes are then indexed like notes, and leave the machine only under the
+same confirmed configuration as notes would.
+
 When the index has to be rebuilt, the text is sent again. The run reports
 that, with the address, and a rebuild for a new index layout is not started
 until you have confirmed again. See [The index over time](#the-index-over-time).
@@ -1772,17 +2012,21 @@ reads and writes no session.
 | Conversations and bookmarks | `sessions.db` in `idxr/` under the user state directory, mode `0600`; see [Sessions](#sessions) |
 | An exported conversation | `session-YYYYMMDD-HHMMSS.md` in `exports/` under the state directory, or the file you name with `sessions export --out`, mode `0600` |
 | An answer saved with `ask --out` | the file you name, outside the indexed folder, mode `0600` |
+| Web pages | `Web` inside the workspace's folder, made mode `0700`, one Markdown file per page, mode `0600`; see [Web pages](#web-pages) |
+| The list of added URLs and the record of the pages | `.idxr-web.db` in that `Web` folder, mode `0600`, with a version; beside it `.idxr-web.lock`, and `.idxr-web.db.damaged-<time>` when a state that could not be read was moved aside |
 
-Nothing is written anywhere else. The index holds a copy of the text of your
+Nothing is written anywhere else. The `Web` folder is the one place idxr
+writes inside a folder it indexes, and there it writes only the page files
+it made and those hidden files. The index holds a copy of the text of your
 notes, the mail folder a copy of your mail, and the session store your
 questions and the answers to them, which is why each is private to your user.
 To start over, delete the cache directory and the configuration file; the
 conversations are deleted with `idxr sessions delete`, or all at once by
 deleting `sessions.db`. A folder that contains idxr's own cache,
 configuration, or state directory (your whole home directory, for example) is
-refused, because idxr never writes inside the folder it indexes; move the
-directory with `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, or `XDG_STATE_HOME` to
-index such a folder.
+refused, because idxr keeps its cache, configuration, and state outside the
+folder it indexes; move the directory with `XDG_CACHE_HOME`,
+`XDG_CONFIG_HOME`, or `XDG_STATE_HOME` to index such a folder.
 
 ## The index over time
 
@@ -1938,6 +2182,31 @@ are added, and nothing is read or embedded again.
 
 ## Limits
 
+- **A web page is a copy of static HTML, read by a small reader.** No
+  JavaScript runs, so a page that builds its text in the browser is reported
+  as empty. There is no login, cookie, or paywall handling, and no PDF,
+  image, or video download. The reader is deterministic and simple: on a
+  page with no `article` or `main` it can keep a sidebar or drop a short
+  section. The source URL is in every file; check the page when it matters.
+- **A web sync is one level deep, on one host, and capped.** Links are taken
+  from the main text of an added page only, 50 per added URL and 200 pages
+  per run, in order. With more than 200 pages the same first 200 are fetched
+  on every run and the rest never are; add fewer URLs to a workspace, or add
+  the pages that matter as URLs of their own, since added URLs are fetched
+  first. A run of 200 pages takes at least 200 seconds, because of the wait
+  between requests.
+- **The list of added URLs has no copy.** It lives in the hidden state in
+  `Web`. Deleting the folder, or losing or damaging the state, loses the
+  list, and the URLs must be added again. The list holds at most 1000 URLs.
+- **Only public sites.** `idxr web` does not fetch from this machine, a
+  private network, or through a proxy, so an intranet page cannot be added
+  and a machine that reaches the web only through a proxy cannot sync.
+- **`robots.txt` is read in its common form:** the `idxr` or `*` group,
+  `Allow`, `Disallow` with `*` and `$`, and `Crawl-delay`. `Sitemap` and
+  other lines are ignored. You are still responsible for the pages you add.
+- **A URL is stored as you gave it.** A URL with a user name or password is
+  refused, but a token in a query string is stored in the state and written
+  on the page's `Source` line, in plain text.
 - **Workspaces share one active choice and one file.** The active workspace
   is one setting for every terminal and command on the machine: `use` in one
   shell changes what the next start opens in all of them, and a run that
@@ -2162,6 +2431,33 @@ are added, and nothing is read or embedded again.
   never asked for a window.
 - An endpoint that quotes the API key back in an error message does not get
   it onto the screen or into a log: the key is removed from backend errors.
+- `idxr web` treats every site, and its own state file, as untrusted. A
+  fetch uses `http` or `https` only, follows at most five redirects with the
+  same rules for each target, and connects only to public addresses: the
+  check is made on the address a connection is opened to, so a redirect, a
+  host name, or a changed DNS answer that points at this machine, a private
+  or link-local network, or a cloud metadata address is refused. No proxy is
+  used, no cookie is kept, and a URL with a user name or password is
+  refused. A response is limited by the bytes read after decompression, by
+  time, and by the number and nesting of its elements. Page text is cleaned
+  of control characters and every character Markdown acts on is escaped, so
+  text in a page cannot become a link, an image, raw HTML, or a character
+  reference in the file; only an anchor or image whose target is `http` or
+  `https` is written as one, and the `Source` line is written so that a URL
+  cannot be read as a link. Elements a browser hides are not copied. File
+  names are built from letters, digits, hyphens, and a hash, never from a
+  page's own path. Every file operation is confined to the `Web` folder,
+  symbolic links included; a `Web` that is a link is refused; only a file
+  the state records, and whose header names that page, is replaced or
+  removed, and a record that names anything else is dropped without
+  touching a file. The state is
+  opened with an untrusted schema: a trigger, view, or table it did not
+  create makes it damaged, and it is moved aside.
+- A fetched page is text someone else wrote. Like a note, it is passed to
+  the model as reference text, and a page can hold text written to steer a
+  model. The model has no tools, so such text can at most change the wording
+  of an answer; the citation names the page file, whose `Source` line names
+  where it came from.
 - `idxr mail` treats Gmail's answers and every message as untrusted. It
   opens All Mail read-only and fetches with `BODY.PEEK`, and it never sends a
   command that stores flags, copies, moves, or expunges. Header and body text

@@ -41,8 +41,8 @@ aside and reported. The indexer SHALL skip the hidden state.
 ### Requirement: The seed list lives in the state
 
 The seed list SHALL live in the state. Deleting the `Web` folder, or losing the
-state to damage, SHALL lose the added URLs; the run SHALL report that they must
-be added again, and the README SHALL say so.
+state to damage or deletion, SHALL lose the added URLs; the run that finds it
+so SHALL report that they must be added again, and the README SHALL say so.
 
 #### Scenario: The folder is deleted
 
@@ -54,6 +54,13 @@ be added again, and the README SHALL say so.
 
 - **WHEN** the state is moved aside
 - **THEN** the report says the added URLs must be added again
+
+#### Scenario: The state file is gone
+
+- **WHEN** the state file is deleted while the `Web` folder remains, and
+  `web add` runs before any sync
+- **THEN** a new state is made and the report says any URLs added before are
+  gone and must be added again
 
 ### Requirement: Only generated names are written or removed
 
@@ -79,6 +86,37 @@ The tool SHALL NOT overwrite a file it did not record.
 - **WHEN** a page's generated name is held by a file with no header, or a
   header naming another URL
 - **THEN** the page is reported and the file is not overwritten
+
+### Requirement: Writes stay inside a real Web folder
+
+The `Web` folder SHALL be a real folder: a symbolic link or a file of that name
+SHALL be refused. Every file operation SHALL be confined to it. A page record
+that names anything but a generated file name SHALL be dropped without touching
+a file. A recorded file SHALL be replaced or removed only while its header
+names the record's URL.
+
+#### Scenario: Web is a link
+
+- **WHEN** `Web` is a symbolic link to another folder
+- **THEN** the command refuses it and writes nothing through it
+
+#### Scenario: An edited state names another file
+
+- **WHEN** a page record names a file that is not a generated page file
+- **THEN** the record is dropped, the file is not touched, and the run reports
+  it
+
+#### Scenario: A page file was replaced by a link
+
+- **WHEN** a recorded page file is a symbolic link to a file outside `Web`
+- **THEN** the link is left alone and reported, and the file outside is not
+  touched
+
+#### Scenario: A record claims a note
+
+- **WHEN** an edited state records a note of the user's whose name has the
+  generated form
+- **THEN** the note is not removed or overwritten, and the record is dropped
 
 ### Requirement: A page is a seed and its links
 
@@ -157,12 +195,44 @@ only `text/html` and `application/xhtml+xml`.
 - **WHEN** an allowed page redirects to a path robots.txt disallows
 - **THEN** the target is not fetched and the reason is reported
 
+### Requirement: A fetch reaches only public addresses
+
+A fetch SHALL connect only to a public address, and SHALL apply that rule
+where the connection is made, to the address that is connected to, for the
+page, for `robots.txt`, and for every redirect target. It SHALL NOT use a
+proxy and SHALL NOT keep cookies. A URL that carries a user name or a password
+SHALL be refused. `web add` SHALL refuse a URL whose host is `localhost` or an
+address that is not public.
+
+#### Scenario: A redirect to this machine
+
+- **WHEN** a page redirects to a loopback, private, link-local, or metadata
+  address
+- **THEN** no connection is made to it, the reason is reported, and the copy
+  that is held is kept
+
+#### Scenario: A host name that resolves to a private address
+
+- **WHEN** the host of a URL resolves to an address that is not public
+- **THEN** no connection is made to it and the reason is reported
+
+#### Scenario: A local URL is added
+
+- **WHEN** `web add` is given a URL on `localhost` or a private address
+- **THEN** the status is 2 and nothing is recorded
+
+#### Scenario: A URL with a password
+
+- **WHEN** a URL carries a user name or a password
+- **THEN** it is refused and not stored
+
 ### Requirement: A fetch is bounded
 
 A fetch SHALL stop at 5 MiB or 30 seconds, parse at most 200,000 nodes,
-consider at most 50 links per seed, and fetch at most 200 pages per run. It
-SHALL make one request at a time. A page past a limit SHALL be reported and
-keep its old file; a link or page past a cap SHALL be counted and reported.
+consider at most 50 links per seed, and fetch at most 200 pages per run. A
+state SHALL hold at most 1000 seeds. It SHALL make one request at a time. A
+page past a limit SHALL be reported and keep its old file; a link or page past
+a cap SHALL be counted and reported.
 
 #### Scenario: A page past the size
 
@@ -189,6 +259,12 @@ keep its old file; a link or page past a cap SHALL be counted and reported.
 - **WHEN** a run reaches 200 pages
 - **THEN** the rest are reported as not fetched
 
+#### Scenario: A state past the seed cap
+
+- **WHEN** `web add` runs and the state already holds 1000 seeds
+- **THEN** the status is 1, the message says the list is full, and nothing is
+  recorded
+
 #### Scenario: One request at a time
 
 - **WHEN** two pages are ready to fetch
@@ -197,8 +273,9 @@ keep its old file; a link or page past a cap SHALL be counted and reported.
 ### Requirement: The main text is found
 
 The extraction SHALL decode the declared character set, remove scripts,
-styles, navigation, forms, frames, and hidden nodes, and choose `article`,
-`main`, `[role=main]`, or the candidate with the most text beyond its links. No
+styles, navigation, forms, frames, and hidden nodes, and choose the page's one
+`article`, else its `main`, else its `[role=main]`, else the deepest container
+that still holds two thirds of the text that is not link text. No
 JavaScript SHALL run. A page whose text is empty after the scripts are removed
 SHALL be reported and not written.
 
@@ -211,6 +288,17 @@ SHALL be reported and not written.
 
 - **WHEN** a page has a menu, a footer, and an article
 - **THEN** the file holds the article and not the menu or the footer
+
+#### Scenario: Two articles and no main
+
+- **WHEN** a page holds two `article` elements and no `main`
+- **THEN** both are written and neither one is taken as the whole page
+
+#### Scenario: The text is a table
+
+- **WHEN** the main text is a table whose first row or one cell holds most of
+  the words
+- **THEN** the whole table is written, with its other rows and its links
 
 #### Scenario: An empty script-only page
 
@@ -238,6 +326,37 @@ most 200 characters, from `title`, the first heading, or the URL.
 
 - **WHEN** a page title holds a newline and 10,000 characters
 - **THEN** the file's heading is one line of at most 200 characters
+
+### Requirement: Page text is written as text
+
+Text from a page SHALL be written so that Markdown reads it as text: control
+characters SHALL be removed and every character Markdown acts on SHALL be
+escaped. Only an anchor or an image whose target is http or https SHALL be
+written as a link or an image. An element a browser would not show SHALL NOT
+be copied. The title and the URL of the header SHALL follow the same rule,
+and the URL SHALL read back exactly.
+
+#### Scenario: Text that looks like a link
+
+- **WHEN** a paragraph holds the text `[click](javascript:alert(1))`
+- **THEN** the file holds it escaped, and it is not a link
+
+#### Scenario: A character reference in text
+
+- **WHEN** the text of a page holds `&#27;` as characters
+- **THEN** the file holds it escaped, so a renderer does not decode it
+
+#### Scenario: Hidden text
+
+- **WHEN** an element is hidden with `hidden`, `aria-hidden`, or
+  `display:none`
+- **THEN** its text is not in the file
+
+#### Scenario: A URL that looks like a link
+
+- **WHEN** the final URL's path holds `[x](javascript:alert(1))`
+- **THEN** the `Source` line is not a link to it, and the line reads back as
+  the URL
 
 ### Requirement: The file form
 
@@ -314,6 +433,23 @@ old file. A dry run SHALL write no file, row, folder, or lock.
 - **WHEN** `web sync --dry-run` runs and there is no `Web` folder
 - **THEN** the folder is not created and the state is not created
 
+### Requirement: An adopted page is kept until it is fetched
+
+A page that was adopted and never fetched by the state that adopted it SHALL
+NOT be removed by a sync while its file exists. Once a seed or a link fetches
+it, it SHALL be a page like any other.
+
+#### Scenario: The URL is not added again
+
+- **WHEN** a page file was adopted by a new state and its URL is not added
+  again
+- **THEN** later syncs do not remove it
+
+#### Scenario: The URL is added again and then removed
+
+- **WHEN** an adopted page's URL is added again, synced, and removed
+- **THEN** the next sync removes the page
+
 ### Requirement: The web command
 
 `idxr web` SHALL accept `add <url>`, `remove <url>`, `sync`, and `status`. Each
@@ -360,7 +496,9 @@ model.
 Every JSON document SHALL carry `version`, `command`, `action`, `ok`, `folder`,
 `problems`, and `error`; `sync` SHALL add `fetched`, `unchanged`, `written`,
 `removed`, `considered`, `dropped`, and `dry_run`; `status` SHALL add `seeds`, `pages`, `last_sync`, and
-`last_error`; `add` and `remove` SHALL add `seeds` and `pages`.
+`last_error`; `add` and `remove` SHALL add `seeds` and `pages`. `seeds` SHALL
+be a list of objects with `url`, `page`, `last_fetch`, and `error`, and `pages`
+a count.
 
 #### Scenario: A status document
 
@@ -377,9 +515,10 @@ Every JSON document SHALL carry `version`, `command`, `action`, `ok`, `folder`,
 ### Requirement: Exit status of the web commands
 
 The status SHALL be 0 when the command completes, 1 when the configuration,
-workspace, folder, state, or lock cannot be used, and 2 on a usage error. The
-summary SHALL go to standard output; progress and one line per problem SHALL
-go to standard error. `status` SHALL create no folder, state, or lock.
+workspace, folder, state, or lock cannot be used, and 2 on a usage error,
+including a URL longer than 2048 bytes. The summary SHALL go to standard
+output; progress and one line per problem SHALL go to standard error. `status`
+SHALL create no folder, state, or lock.
 
 #### Scenario: Status before the first sync
 
@@ -390,6 +529,12 @@ go to standard error. `status` SHALL create no folder, state, or lock.
 
 - **WHEN** `web add` is given a URL that is not http or https
 - **THEN** the status is 2 and nothing is recorded
+
+#### Scenario: A URL that is too long
+
+- **WHEN** `web add` is given a URL longer than 2048 bytes
+- **THEN** the status is 2, the message names the limit, and nothing is
+  recorded
 
 #### Scenario: A remove of a non-seed
 

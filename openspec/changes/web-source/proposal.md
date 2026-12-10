@@ -22,12 +22,21 @@ text when the site changes.
 - Fetching follows redirects, reads `robots.txt`, makes one request at a
   time with the site's delay, sends a clear user agent, and stops at size and
   time limits. Pages are static HTML; no JavaScript is run.
+- A fetch reaches only public addresses: a connection to a loopback, private,
+  link-local, or metadata address is refused for the page, for `robots.txt`,
+  and for every redirect target. No proxy and no cookies are used, and a URL
+  that carries a user name or a password is refused.
 - A built-in reader finds the main text, drops navigation and scripts, keeps
   the common Markdown structure, and rewrites relative links to absolute ones.
+  Page text is escaped so Markdown reads it as text, and a page cannot forge
+  its header or a link in the file.
 - A page that is unchanged is not rewritten. A page that is gone is removed
   with its record. A page that fails temporarily keeps its file and records
-  the error; the run continues.
+  the error; the run continues. A page file adopted after a lost state is
+  kept until its URL is fetched.
 - `sync --dry-run` reports what would change and writes nothing.
+- The list holds at most 1000 URLs, a URL is at most 2048 bytes, and one run
+  writes at most 200 pages.
 
 ## Capabilities
 
