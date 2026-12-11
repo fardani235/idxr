@@ -41,13 +41,13 @@ configuration and SHALL open no search index, workspace, or model.
 
 Every 32-hex directory in the cache SHALL be an entry, whether or not it holds
 an index. Each entry SHALL give its id, the size of the directory, the time of
-its last use, and whether a run holds it. A directory that holds no index SHALL
+its last change, and whether a run holds it. A directory that holds no index SHALL
 still be an entry, with no folder.
 
 #### Scenario: A normal entry
 
 - **WHEN** an index was built for a folder
-- **THEN** its entry names its id, that folder, its size, its last use, and
+- **THEN** its entry names its id, that folder, its size, its last change, and
   whether a run holds it
 
 #### Scenario: An empty directory
@@ -58,9 +58,10 @@ still be an entry, with no folder.
 ### Requirement: The folder is read without the schema gate
 
 The tool SHALL read the indexed folder from the index's metadata without the
-schema-version gate. An index of an older schema, one with a pending journal,
-one with no recorded folder, or a damaged one SHALL be listed, with its folder
-unknown and its id, size, and lock state reported.
+schema-version gate. An index of an older schema, or one with a pending
+journal, SHALL have its folder read and named. An index with no recorded
+folder, or a damaged one, SHALL be listed with its folder unknown and its id,
+size, and lock state reported.
 
 #### Scenario: An older schema or a pending journal
 
@@ -96,7 +97,9 @@ inside the entry SHALL count for each name.
 entry a run holds, and an argument that names no entry, with the argument
 named, nothing changed, and status 1. A run holds an index while it opens it
 or writes it, through the index's lock files; a session that keeps an index
-open after opening holds no lock, and the command does not detect it.
+open after opening holds no lock, and the command does not detect it. On a
+system without advisory file locks, no entry SHALL be reported held, and a
+removal of an entry in use SHALL be refused.
 
 #### Scenario: A run holds the index
 
@@ -130,6 +133,12 @@ open after opening holds no lock, and the command does not detect it.
 - **WHEN** `cache remove` names the id of an index whose folder cannot be read
 - **THEN** the entry is removed and the status is 0
 
+#### Scenario: A system without advisory locks
+
+- **WHEN** the system has no advisory file lock
+- **THEN** no entry is reported held, and a removal of an entry in use is
+  refused
+
 ### Requirement: Removal touches only the cache
 
 `cache remove` SHALL remove the entry's directory only. It SHALL NOT touch the
@@ -153,7 +162,7 @@ followed.
 With `--json`, every `cache` command SHALL write one document with `version`,
 `command` (`cache`), `action` (`list`, `size`, or `remove`), `ok`, `caches`,
 and `error`. `caches` SHALL be the list of entries with `id`, `folder` (empty
-when unknown), `size`, `last_use` (empty when unknown), and `held`.
+when unknown), `size`, `last_change` (empty when unknown), and `held`.
 
 #### Scenario: A list document
 

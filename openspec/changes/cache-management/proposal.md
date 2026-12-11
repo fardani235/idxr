@@ -4,7 +4,7 @@
 
 idxr keeps one index per indexed folder in the user cache directory, in a
 directory named by a hash. There is no way to see which folders have an index,
-how much disk each takes, when it was last used, or to remove one index
+how much disk each takes, when it last changed, or to remove one index
 without deleting every index and the configuration. On this machine the cache
 holds 11 indexes and 238 MB, one of them 197 MB, and the README's only advice
 for a full reset is to delete the whole cache directory.
@@ -17,7 +17,7 @@ its lock files exist, and a size walk is cheap. The missing piece is a command.
 - Add `idxr cache list`, `idxr cache size`, and `idxr cache remove <folder-or-id>`,
   each with `--json`.
 - `cache list` reports, for every 32-hex directory in the cache, the folder it
-  was built from when that is readable, its size, when it was last used, and
+  was built from when that is readable, its size, when it last changed, and
   whether a run holds it. A directory whose folder cannot be read still has an
   id a person can remove.
 - `cache size` reports the total size and the number of entries.
@@ -50,8 +50,10 @@ its lock files exist, and a size walk is cheap. The missing piece is a command.
 - `cmd/idxr/cache.go`, the dispatch, the help, and the folder rule for a
   directory named `cache`.
 - `internal/index`: a way to enumerate the cache directories, read the recorded
-  folder without the schema-version gate, walk the size and the last use, and
-  test a lock without writing.
+  folder without the schema-version gate, walk the size and the last change, and
+  test a lock without writing. The lock is re-checked after it is taken, and a
+  cache removal holds the locks while it renames and deletes the entry; that
+  touches `internal/index/lock_flock.go` and `store.go`.
 - The README's cache section, the command list, and the help.
 - No new dependency. The index files are read as they are; a damaged, empty, or
   older-schema index is reported and can still be removed.

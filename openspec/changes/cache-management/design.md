@@ -53,7 +53,7 @@ folder and an empty value; the id still names the entry. A journal that is
 pending can make the query fail; the folder is then unknown, and a `cache list`
 during a write may show it so.
 
-### The size and the last use
+### The size and the last change
 
 The size is the sum of the regular files under the directory, found by a walk
 that does not follow symbolic links; a link counts as its own length. Hard
@@ -61,19 +61,23 @@ links are counted by name, so the value is an upper bound on the reclaimable
 space. The real files are `index.sqlite`, its write-ahead log and shared-memory
 file, and the two lock files.
 
-The last use is the newest modification time among the files, excluding
-`open.lock` and `write.lock`. A read-only question can update the log and the
-shared-memory file, so the value is the last use as well as the last write; the
-field is `last_use`, and the report says "last use".
+The last change is the newest modification time among the index files, without
+`open.lock`, `write.lock`, the shared-memory file, and an empty write-ahead log.
+A read-only question creates the shared-memory file and an empty log and removes
+them again, so it does not move the value; a pending write does. The field is
+`last_change`, and the report says "last change".
 
 ### Held means a lock is held
 
-The removal probes `write.lock` and `open.lock` without blocking, through
-`os.Root` and without `O_CREATE`: a missing lock file means not held, and the
-probe creates nothing. A run holds an index while it opens or writes it. A
-session that keeps an index open after opening holds no lock; the command does
-not detect it. On Linux the open index keeps working from the unlinked file; on
-Windows the removal fails. The proposal and the spec state this limit.
+The list probes `write.lock` and `open.lock` with a shared, non-blocking lock,
+through `os.Root` and without `O_CREATE`: a missing lock file means not held,
+the probe creates nothing, and two lists do not exclude each other. The removal
+takes both locks exclusively and holds them until the entry is gone. A run
+holds an index while it opens or writes it. A session that keeps an index open
+after opening holds no lock; the command does not detect it. On Linux the open
+index keeps working from the unlinked file; on Windows the removal fails. On a
+system without advisory file locks, no entry is reported held and a removal of
+an entry in use is refused. The proposal and the spec state these limits.
 
 ### Removal by folder or by id
 
@@ -86,9 +90,11 @@ treated as a folder when that folder exists, and as an id otherwise.
 
 The recorded folder is compared with the resolved folder only when the index is
 readable; a mismatch is refused. A damaged index is removed by its id, where no
-comparison is possible. The cache base is opened with `os.Root` and the removal
-is `Root.RemoveAll(id)`, so a crafted id cannot leave the cache. The folder,
-the notes, and the configuration are never touched.
+comparison is possible. The cache base is opened with `os.Root`; the entry is
+renamed inside it to `.removing-<id>-<random>`, then removed with
+`Root.RemoveAll`, so a crafted id cannot leave the cache and a read-only base
+fails before anything is half deleted. The folder, the notes, and the
+configuration are never touched.
 
 ### The commands and the document
 
@@ -105,7 +111,7 @@ output; problems go to standard error as one line.
 The JSON document uses `version`, `command` (`cache`), `action` (`list`,
 `size`, or `remove`), `ok`, `caches`, and `error`. `caches` holds the entries
 for `list`, and the entries it summed for `size`, with `id`, `folder` (empty
-when unknown), `size` in bytes, `last_use` as RFC 3339 (empty when unknown),
+when unknown), `size` in bytes, `last_change` as RFC 3339 (empty when unknown),
 and `held`. `size` adds top-level `total` and `count`; `remove` adds top-level
 `removed` as the id. A usage error with `--json` still writes a document with
 `ok` false.
@@ -121,18 +127,75 @@ and `size` work, because the probe creates no file; `remove` exits 1.
 A temporary cache base holds a normal index, an older-schema index, an index
 with a pending log, a damaged index, an empty hash directory, a 32-hex regular
 file, and a symbolic link. The tests check the list, the folder read, the size
-(the log and shared-memory files, a link, a hard link), the last use, the JSON,
+(the log and shared-memory files, a link, a hard link), the last change, the JSON,
 the removal by folder and by id, a missing id, a 32-hex file, the refusal while
 a writer holds the lock, an open-idle index, a folder that is gone, a read-only
 cache, a missing cache, and a `cache list` while a writer runs. A command test
 runs with no configuration.
 
+## Decisions Made During Implementation
+
+Choices the design left open, decided while applying the change:
+
+- **Where the reader lives.** `internal/index/cache.go`, beside the lock
+  names and `MetaRootPath`, with the lock probe in `probe_flock.go` and
+  `probe_other.go`; no new package.
+- **The folder read and a pending journal.** The folder is read first as an
+  immutable file, which writes nothing. An indexing run records `root_path`
+  in a write-ahead-log transaction, so that read misses it while a journal is
+  pending; only then is the file read again in SQLite's read-only mode, which
+  reads the log and may update the shared-memory file. This keeps the spec's
+  "a pending journal: the folder is still named"; both reads set
+  `trusted_schema(0)` and `query_only(1)`.
+- **The probe takes a shared lock.** `cache list` tests each lock with a
+  shared, non-blocking `flock` and releases it at once; a run's exclusive
+  lock excludes it, and two lists do not exclude each other.
+- **The removal holds the locks.** `cache remove` takes both lock files
+  exclusively without waiting and keeps them until the entry is gone, so no
+  run starts on the entry between the check and the removal. A run that
+  starts meanwhile waits for the lock and then builds a new index.
+- **The removal renames first.** The entry is renamed inside the cache base
+  to `.removing-<id>-<random>`, then removed with `Root.RemoveAll`. The rename
+  takes the entry out of the cache in one step, so a read-only cache base is
+  refused with nothing changed, never half deleted. A name that is not 32 hex
+  is not an entry; if the deletion fails after the rename, the command exits
+  1 and names that directory.
+- **The last change counts the index files only.** The lock files, the
+  shared-memory file, and an empty write-ahead log are left out; a non-empty
+  log is a pending change. A symbolic link's time is the time it was made.
+- **The list order.** Largest first, then by id: the list is read to find
+  what to reclaim. `ListCache` itself returns the entries by id.
+- **A folder that is gone.** Its path is made absolute, with `~` expanded; if
+  no entry has that id, the path with the links in its existing part
+  resolved is tried, which is how the index was keyed.
+- **An existing folder named like an id.** It is a folder, as the spec says;
+  when it has no index, the refusal says it was taken as a folder and how to
+  name the id.
+- **`IDXR_FOLDER` and `IDXR_WORKSPACE`.** Ignored by `cache`, which reads no
+  workspace; they are not a usage error.
+- **The document.** `caches` is always present (`[]` on a usage error); for
+  `remove` it holds the removed entry. `total` and `count` are present for
+  every `size` document and `removed` for every `remove` document, `""` when
+  nothing was removed.
+- **A run waiting on a lock during a removal.** Found in the security
+  review: a run that waited on `open.lock` or `write.lock` while the entry was
+  removed would take the lock on the deleted file, which no other run sees,
+  and a writer would index into deleted files. `lockFile` now checks, once it
+  holds the lock, that the file is still the one at the path and not deleted,
+  and opens it again when it is not. A waiter on `open.lock` makes the
+  directory again and takes the live lock; a waiter on `write.lock`, whose
+  index is gone, fails with status 1.
+- **The open-idle limit, observed.** When an index open in a session is
+  removed, that session's next update cannot create its write lock in the
+  removed directory, fails with status 1, and does not recreate the entry.
+  A test records this.
+
 ## Risks / Trade-offs
 
 - **An open but idle session is not detected.** → The spec states it; the lock
   is the only record the command can see.
-- **The last use is approximate.** → A read-only question can update the log
-  and shared-memory file; the field says "last use".
+- **A pending write is the last change.** → The field is the last change to
+  the index files; a question that only reads does not move it.
 - **A damaged or empty entry has no folder.** → The id is the removal path.
 - **Hard links count twice.** → The size is an upper bound.
 - **A list during a write may show no folder.** → The id is still present; the

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -250,14 +251,20 @@ const (
 // the index is opened, never while it is used.
 func lockOpen(path string) (unlock func(), err error) {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create index directory: %w", err)
+	// The directory can be removed under a run waiting for the lock, by idxr
+	// cache remove; the run then makes it again, as for a first index.
+	for attempt := 0; ; attempt++ {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create index directory: %w", err)
+		}
+		unlock, err = lockFile(context.Background(), filepath.Join(dir, openLockName))
+		if err == nil {
+			return unlock, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || attempt >= 3 {
+			return nil, fmt.Errorf("lock the index: %w", err)
+		}
 	}
-	unlock, err = lockFile(context.Background(), filepath.Join(dir, openLockName))
-	if err != nil {
-		return nil, fmt.Errorf("lock the index: %w", err)
-	}
-	return unlock, nil
 }
 
 // lockWrite takes the lock a run holds while it writes the index. It waits for

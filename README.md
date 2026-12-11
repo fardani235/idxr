@@ -425,7 +425,8 @@ Questions asked with `--no-index` are not held up.
 command, `idxr sessions`, lists, shows, exports, and deletes the stored
 conversations; see [Sessions](#sessions). A fourth, `idxr web`, keeps local
 copies of web pages in the workspace; see [Web pages](#web-pages). Without `--session`, `ask` writes
-nothing to the session store.
+nothing to the session store. A fifth, `idxr cache`, lists the indexes in
+the cache and removes one; see [The index cache](#the-index-cache).
 
 The safety rules of the chat apply. `index` and `ask` write nothing inside
 the folder, refuse a folder that contains idxr's own cache, configuration, or
@@ -440,6 +441,11 @@ One command is the exception to both rules, and only as far as it needs.
 manages and nowhere else, and it runs under a configuration whose remote
 model was not confirmed, because it sends no note to a model and opens no
 index; see [Web pages](#web-pages).
+
+`idxr cache` reads no configuration at all and applies no folder rule,
+because it names an index and not a folder to read: the folder may be gone.
+It writes only when it removes an entry, and then only in the cache; see
+[The index cache](#the-index-cache).
 
 ## Mail
 
@@ -2150,13 +2156,118 @@ writes inside a folder it indexes, and there it writes only the page files
 it made and those hidden files. The index holds a copy of the text of your
 notes, the mail folder a copy of your mail, and the session store your
 questions and the answers to them, which is why each is private to your user.
-To start over, delete the cache directory and the configuration file; the
+To start over, delete the cache directory and the configuration file; to
+reclaim the space of one index, use `idxr cache remove`, see
+[The index cache](#the-index-cache). The
 conversations are deleted with `idxr sessions delete`, or all at once by
 deleting `sessions.db`. A folder that contains idxr's own cache,
 configuration, or state directory (your whole home directory, for example) is
 refused, because idxr keeps its cache, configuration, and state outside the
 folder it indexes; move the directory with `XDG_CACHE_HOME`,
 `XDG_CONFIG_HOME`, or `XDG_STATE_HOME` to index such a folder.
+
+## The index cache
+
+The cache holds one directory per indexed folder in `idxr/` under the user
+cache directory (`~/.cache/idxr/` on Linux; `XDG_CACHE_HOME` moves it). The
+directory is named by the folder's id, 32 lowercase hex characters made from
+the folder path, so the folder name does not appear in the cache. It holds
+`index.sqlite`, its write-ahead log and shared-memory files, and the
+`open.lock` and `write.lock` files. Three commands show it and reclaim one
+index:
+
+```text
+idxr cache list [--json]
+idxr cache size [--json]
+idxr cache remove FOLDER|ID [--json]
+```
+
+```sh
+./idxr cache list
+```
+
+```text
+3f0c9a1d5b7e2468ace013579bdf2468   197.3 MiB  2026-12-10 14:02  -     /home/you/notes
+9b1e0d4c7a2f5e8136b0c9d2e4f6a8b1     2.1 MiB  2026-11-02 09:40  held  /home/you/work
+d41d8cd98f00b204e9800998ecf8427e      4.0 KiB  2026-10-01 08:15  -     (unknown)
+```
+
+`list` prints one line per entry, largest first: the id, the size, the time
+of its last change, `held` when a run is opening or writing that index, and the
+folder it was built from. Every directory with a 32-hex name is an entry,
+whatever it holds; a stray file or another name is not. The folder is read
+from the index whatever version of the layout it records, and is `(unknown)`
+for a damaged index, an empty directory, or an index that never recorded a
+folder: such an entry is removed by its id. The size counts every file of the
+entry, the write-ahead log too; a link counts as its own length and is not
+followed, and a hard link counts once per name, so the size is an upper bound
+on what a removal frees. The last change is the newest time of the index
+files, without the lock files, the shared-memory file, and an empty
+write-ahead log: a question that only reads does not move it. A `list` or
+`size` writes nothing, unless an index has a non-empty write-ahead log
+pending, when reading its folder may update the shared-memory file next to it.
+
+`size` prints the total and the number of entries:
+
+```text
+199.4 MiB (209087283 bytes) in 3 entries
+```
+
+`remove` removes one entry and nothing else: not the folder, not its notes,
+not the configuration, and not another entry. Give the folder the index was
+built for, or the id `list` shows. A folder that is gone is given by the path
+`list` shows; an existing folder is always taken as a folder, even when its
+name looks like an id. The next `idxr index` or `ask` for that folder builds
+the index again.
+
+```sh
+./idxr cache remove ~/old-project
+```
+
+```text
+Removed 3f0c9a1d5b7e2468ace013579bdf2468, 197.3 MiB, the index of /home/you/old-project. The folder and the configuration are unchanged.
+```
+
+`remove` refuses, with status 1 and nothing changed:
+
+- an entry a run holds: an `index`, an `ask` that updates the index, or a
+  chat that is opening or updating it. Try again when it ends;
+- an index that records another folder than the one given, as a cache copied
+  from another machine can hold;
+- an id with no entry, a folder with no index, and an entry that is a file or
+  a link;
+- a cache directory that is missing or cannot be written.
+
+The locks are the only record of a run the command can see. A terminal chat
+that has an index open and is idle holds no lock, so that index is removed
+under it: on Linux and macOS the chat keeps answering from the removed files
+until it is closed, and its next update fails and says so; on Windows the
+removal fails. On a system without advisory file locks, no entry is reported
+held, and a removal of an entry in use fails at the rename. Close the chat
+first.
+
+The command needs no configuration and reads none, takes no `--workspace` or
+`--folder`, ignores `IDXR_WORKSPACE` and `IDXR_FOLDER`, and opens no model
+and no index for a search. The list, the total, and the removal go to
+standard output, and problems to standard error. A missing cache directory is
+an empty cache for `list` and `size`, and a failure for `remove`. To start
+over completely, delete the whole cache directory and the configuration file;
+`remove` takes one index only.
+
+With `--json` each command writes one document with `version`, `command`
+(`cache`), `action` (`list`, `size`, or `remove`), `ok`, `caches`, and
+`error`. `caches` holds one object per entry: `id`, `folder` (empty when
+unknown), `size` in bytes, `last_change` in RFC 3339, UTC (empty when unknown),
+and `held`. For `list` and `size` it holds every entry; for `remove`, the one
+removed. `size` adds `total` and `count`, and `remove` adds `removed`, the id,
+which is empty when nothing was removed. A usage error with `--json` still
+writes a document, with `ok` false.
+
+| Status | Meaning of `idxr cache` |
+|---|---|
+| 0 | done |
+| 1 | the entry is held, absent, not a directory, or records another folder; or the cache directory cannot be used |
+| 2 | a usage error: no or an unknown subcommand, an extra or missing argument, or a flag other than `--json` |
 
 ## The index over time
 
