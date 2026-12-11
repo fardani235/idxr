@@ -347,7 +347,14 @@ func wouldRebuild(file string) bool {
 func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 	s.Config = cfg
 	s.Chat, s.Embedder, s.Notes = nil, nil, nil
-	s.Engine = &search.Engine{Store: s.Store, Options: search.DefaultOptions()}
+	// The relevance floor: the setting when it is above zero, and otherwise
+	// automatic. The engine then chooses the floor for the embedding model
+	// the index records, when a question is asked, because those are the
+	// vectors it scores; an index that is re-embedded during the session is
+	// so searched with its new model's floor.
+	opts := search.DefaultOptions()
+	opts.MinCosine = float32(cfg.Search.MinCosine)
+	s.Engine = &search.Engine{Store: s.Store, Options: opts}
 
 	identity := cfg.EgressIdentity()
 	if confirmed {
@@ -406,6 +413,15 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 	}
 	s.Engine.Embedder = s.Embedder
 	return nil
+}
+
+// Floor is the relevance floor meaning-based search runs with, the embedding
+// model it was chosen for, and where it came from: the setting, the table of
+// calibrated models, or the default. The model is the one the index records,
+// and the configured one before the first indexing run. The name can come
+// from an index file, so it is escaped before it is shown.
+func (s *Session) Floor() (floor float32, model string, source search.FloorSource, err error) {
+	return s.Engine.Floor()
 }
 
 // Indexer returns an indexer that brings this session's index up to date

@@ -177,7 +177,7 @@ func TestBuildIgnoresANumberWithNoSource(t *testing.T) {
 }
 
 func TestConversation(t *testing.T) {
-	if h, p := Conversation(nil); h != nil || p != "" {
+	if h, p := Conversation(nil); h != nil || p != nil {
 		t.Fatalf("%v, %q", h, p)
 	}
 	exs := []Exchange{
@@ -191,8 +191,16 @@ func TestConversation(t *testing.T) {
 	}
 	history, previous := Conversation(exs)
 	want := []llm.Exchange{{Question: "q1", Answer: "a1"}, {Question: "q2", Answer: NothingAnswer}, {Question: "q6", Answer: "half"}}
-	if !reflect.DeepEqual(history, want) || previous != "and why?" {
+	// The last two questions asked, newest first, whatever they ended as.
+	if !reflect.DeepEqual(history, want) || !reflect.DeepEqual(previous, []string{"and why?", "q6"}) {
 		t.Fatalf("history %+v, previous %q", history, previous)
+	}
+	// One stored question gives one; an empty one is not a question.
+	if _, p := Conversation(exs[:1]); !reflect.DeepEqual(p, []string{"q1"}) {
+		t.Fatalf("previous %q", p)
+	}
+	if _, p := Conversation([]Exchange{{Question: "first"}, {Question: " \t"}, {Question: "third"}, {Question: ""}}); !reflect.DeepEqual(p, []string{"third", "first"}) {
+		t.Fatalf("previous %q", p)
 	}
 	// Only the last eight exchanges are looked at, whatever they are.
 	var long []Exchange
@@ -201,7 +209,7 @@ func TestConversation(t *testing.T) {
 	}
 	long = append(long, Exchange{Question: "refused", Body: Refused})
 	history, previous = Conversation(long)
-	if len(history) != HistoryTurns-1 || history[0].Question != "n" || previous != "refused" {
+	if len(history) != HistoryTurns-1 || history[0].Question != "n" || !reflect.DeepEqual(previous, []string{"refused", "t"}) {
 		t.Fatalf("history %+v, previous %q", history, previous)
 	}
 }

@@ -1,6 +1,7 @@
 // Package ask answers one question over the index: it composes the retrieval
-// query, searches, optionally has the model order the passages, offers each
-// passage's section to the prompt, fits the prompt to the model's context
+// query, searches, optionally has the model order the candidate passages
+// before the section and file caps choose the sources, offers each source's
+// section to the prompt, fits the prompt to the model's context
 // window, streams the model's answer, and checks the answer's citation
 // markers. It also decides
 // what a question ends as when there is no passage, no model, no room for a
@@ -45,9 +46,9 @@ type Expander interface {
 
 // Options are the optional stages of a service.
 type Options struct {
-	// Rerank has the chat model order the retrieved passages against the
-	// question, in one bounded call, before the prompt is built. It does
-	// nothing without a chat model.
+	// Rerank has the chat model order the candidate passages against the
+	// question, in one bounded call, before the section and file caps choose
+	// the sources. It does nothing without a chat model.
 	Rerank bool
 	// Expander, when set, is asked for the section of each passage.
 	Expander Expander
@@ -98,11 +99,12 @@ type Request struct {
 	// Question is the question as typed. Its filters are taken out and
 	// applied; no model sees them.
 	Question string
-	// Previous is the question asked just before this one, whatever it ended
-	// as. It is joined to the retrieval query so a follow-up that leaves out
-	// its subject still finds the right passages. It may differ from the last
-	// question in History.
-	Previous string
+	// Previous are the questions asked before this one, newest first,
+	// whatever they ended as. The first llm.MaxPreviousQuestions of them are
+	// joined to the retrieval query, once each, so a follow-up that leaves
+	// out its subject still finds the right passages, and so does the
+	// follow-up after it. They may differ from the questions in History.
+	Previous []string
 	// History holds the earlier exchanges that go into the prompt, oldest
 	// first, as the caller selected them.
 	History []llm.Exchange
@@ -124,10 +126,18 @@ type Event struct {
 	Kind EventKind
 	// Result is set for Retrieved. When a model is about to answer, its Hits
 	// are the passages in the prompt, in prompt order: source n is Hits[n-1].
-	// Without a model they are every passage found. Its Dropped are the
-	// passages the search set aside under its section and file caps, as the
-	// search returned them; they are not moved into Dropped below.
+	// Without a model they are the passages the search returned as sources,
+	// capped and at most its TopK. Its Dropped are the passages set aside
+	// under the section and file caps: as the search returned them, or, when
+	// a re-ranking call ordered the candidates, the candidates the caps set
+	// aside in that order. They are not moved into Dropped below. Its
+	// Candidates are not set; see Candidates.
 	Result search.Result
+	// Candidates is set for Retrieved: the merged passages before the caps,
+	// in the order the search fused them and before any re-ranking. They
+	// are a stage of the pipeline and not sources: a caller shows Result.Hits.
+	// They are here for a caller that measures retrieval.
+	Candidates []search.Hit
 	// Dropped is set for Retrieved: the lower-ranked passages the search
 	// found and the token budget left out of the prompt. They have no number
 	// and are not sources of the answer. A passage is here for the budget
@@ -220,6 +230,12 @@ func New(searcher Searcher, chat llm.Chat, opts Options) *Service {
 	return &Service{searcher: searcher, chat: chat, opts: opts, rerankLimit: rerankLimit}
 }
 
+// topK is the most sources a re-ranked order gives. The candidates are at
+// most llm.MaxRerankPassages, so it is never more than that.
+func (s *Service) topK() int {
+	return min(search.DefaultOptions().TopK, llm.MaxRerankPassages)
+}
+
 // errNoSearcher is the search error of a service built without a searcher.
 var errNoSearcher = errors.New("ask: no searcher")
 
@@ -252,7 +268,15 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	if err != nil {
 		return Outcome{Kind: SearchFailed, Err: err}
 	}
-	previous := search.CleanQuestion(req.Previous)
+	previous := make([]string, 0, llm.MaxPreviousQuestions)
+	for _, p := range req.Previous {
+		if len(previous) == llm.MaxPreviousQuestions {
+			break
+		}
+		if p = strings.TrimSpace(search.CleanQuestion(p)); p != "" {
+			previous = append(previous, p)
+		}
+	}
 	history := cleanHistory(req.History)
 	// filtered adds the filter to an outcome, whatever it ends as.
 	filtered := func(out Outcome) Outcome {
@@ -260,7 +284,7 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 		return out
 	}
 
-	res, err := s.searcher.SearchQuery(ctx, search.Query{Text: llm.RetrievalQuery(question, previous), Filter: filter})
+	res, err := s.searcher.SearchQuery(ctx, search.Query{Text: llm.RetrievalQuery(question, previous...), Filter: filter})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return filtered(Interrupted("", 0))
@@ -271,13 +295,20 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 		return filtered(ended(err, SearchFailed, 0))
 	}
 	res.Filters = filter
+	// The candidates are what a re-ranking call orders. They are a stage of
+	// this pipeline: the result that leaves here holds the sources and what
+	// was set aside, and the candidates travel beside it.
+	candidates := res.Candidates
+	res.Candidates = nil
+	fused := candidates
 	switch {
 	case len(res.Hits) == 0:
-		emit(Event{Kind: Retrieved, Result: res})
+		emit(Event{Kind: Retrieved, Result: res, Candidates: fused})
 		return filtered(Outcome{Kind: NoPassages})
 	case s.chat == nil:
-		// No prompt is built, so nothing is dropped: every passage is shown.
-		emit(Event{Kind: Retrieved, Result: res})
+		// No prompt is built, so the budget drops nothing: the sources the
+		// search chose, capped, are shown.
+		emit(Event{Kind: Retrieved, Result: res, Candidates: fused})
 		return filtered(Outcome{Kind: NoModel})
 	}
 
@@ -290,14 +321,36 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 		return filtered(ended(err, ModelFailed, 0))
 	}
 
-	// The optional order from the model, over what the search returned. It
-	// changes which passages come first, and so which fit; it adds none.
+	// The optional order from the model, over the candidates: the merged
+	// passages before the caps. The caps then apply to the model's order, so
+	// a passage the fused order would have capped can be a source, and the
+	// sources are the first passages that pass the caps, in that order. When
+	// the call does not return an order, the sources stay the ones the
+	// search chose: the fused order, capped.
 	var reranked bool
 	var notice string
 	if s.opts.Rerank {
-		res.Hits, reranked, notice = s.rerank(ctx, question, res.Hits, budget)
+		// A searcher that names no candidates has chosen its sources
+		// already: they are ordered as they are, and no cap is applied a
+		// second time.
+		capped := len(candidates) > 0
+		if !capped {
+			candidates = res.Hits
+		} else {
+			candidates = withSources(candidates, res.Hits)
+		}
+		var ordered []search.Hit
+		ordered, reranked, notice = s.rerank(ctx, question, candidates, budget)
 		if err := ctx.Err(); err != nil {
 			return filtered(ended(err, ModelFailed, 0))
+		}
+		switch {
+		case reranked && capped:
+			kept, dropped := search.Cap(ordered)
+			n := min(len(kept), s.topK())
+			res.Hits, res.Dropped = kept[:n:n], dropped
+		case reranked:
+			res.Hits = ordered
 		}
 	}
 	// Every outcome from here on says what the re-ranking call did.
@@ -314,7 +367,7 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	n := len(prompt.Sources)
 	dropped := res.Hits[n:]
 	res.Hits = res.Hits[:n:n]
-	emit(Event{Kind: Retrieved, Result: res, Dropped: dropped, Cost: prompt.Cost, Reranked: reranked, RerankNotice: notice})
+	emit(Event{Kind: Retrieved, Result: res, Candidates: fused, Dropped: dropped, Cost: prompt.Cost, Reranked: reranked, RerankNotice: notice})
 	if n == 0 {
 		return done(Outcome{Kind: NoRoom, Cost: prompt.Cost})
 	}
@@ -351,6 +404,27 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	return done(out)
 }
 
+// withSources is the candidates followed by the sources the search chose
+// that are not among them, in the search's order. A search draws its sources
+// from more passages than it returns as candidates: when one long file fills
+// the candidates, the caps reach past them for the passages of other files.
+// Those stay behind the candidates, where the call leaves what it does not
+// order, so a re-ranked question never has fewer files to draw on than the
+// search gave it. Neither slice is changed.
+func withSources(candidates, sources []search.Hit) []search.Hit {
+	seen := make(map[int64]bool, len(candidates))
+	for _, h := range candidates {
+		seen[h.ChunkID] = true
+	}
+	out := candidates[:len(candidates):len(candidates)]
+	for _, h := range sources {
+		if !seen[h.ChunkID] {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // cleanHistory is history with the filters taken out of each question, so a
 // filter typed in an earlier turn never reaches the model. A question that
 // does not parse is kept as typed. The caller's slice is not changed.
@@ -371,12 +445,13 @@ func cleanHistory(history []llm.Exchange) []llm.Exchange {
 // back as they were with the reason as a code. Fewer than two passages have
 // no order to find, and no call is made.
 //
-// Only the first llm.MaxRerankPassages are ordered; any beyond them stay
-// behind, in place. The reply is read up to llm.MaxRankingBytes and no
-// further, whatever the backend sends. A request that does not fit the
-// model's window is not sent, and is reported as failed: a backend that cut
-// it would order what it kept. An ended ctx returns hits unchanged; the
-// caller checks ctx.
+// Only the first llm.MaxRerankPassages are ordered, and of those only as many
+// as fit the model's window with the rules, the question, and room for the
+// reply; any beyond them stay behind, in place. When fewer than two fit, no
+// call is made, and that is reported as failed: a request that does not fit
+// is never sent, because a backend that cut it would order what it kept. The
+// reply is read up to llm.MaxRankingBytes and no further, whatever the
+// backend sends. An ended ctx returns hits unchanged; the caller checks ctx.
 func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit, budget llm.Budget) (out []search.Hit, ran bool, notice string) {
 	n := min(len(hits), llm.MaxRerankPassages)
 	if n < 2 {
@@ -386,8 +461,15 @@ func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit
 	for i, h := range hits[:n] {
 		passages[i] = llm.RerankPassage{Heading: h.HeadingPath, Text: h.Text}
 	}
-	messages := llm.RerankMessages(question, passages)
-	if !llm.RerankFits(messages, budget) {
+	// The request for the first n passages grows with n, so the passages
+	// that fit are a prefix: the best of the fused order.
+	var messages []llm.Message
+	for ; n >= 2; n-- {
+		if messages = llm.RerankMessages(question, passages[:n]); llm.RerankFits(messages, budget) {
+			break
+		}
+	}
+	if n < 2 {
 		return hits, false, RerankFailed
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.rerankLimit)

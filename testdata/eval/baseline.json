@@ -1,7 +1,7 @@
 {
   "deterministic": {
     "metrics": {
-      "citation_precision": 0.30635,
+      "citation_precision": 0.451667,
       "mrr": 0.890556,
       "recall_at_20": 1,
       "recall_at_6": 0.95,

@@ -35,7 +35,7 @@ func TestFiltersAreParsedBeforeTheSearch(t *testing.T) {
 	rec := &recorder{}
 	req := ask.Request{
 		Question: "folder:secret-folder kind:md what is the price",
-		Previous: "heading:x after:2026-01-01 the pricing floor",
+		Previous: []string{"heading:x after:2026-01-01 the pricing floor"},
 		History: []llm.Exchange{
 			{Question: "before:2026-02-01 folder:secret-folder who decided", Answer: "Ana did [1]."},
 			{Question: "kind:doc what about this", Answer: "Nothing."},
@@ -97,7 +97,7 @@ func TestFiltersAreParsedBeforeTheSearch(t *testing.T) {
 func TestAPreviousQuestionThatDoesNotParse(t *testing.T) {
 	s := found(1)
 	out, _ := run(context.Background(), s, &fakeChat{tokens: []string{"Yes [1]."}},
-		ask.Request{Question: "folder:notes and the floor", Previous: "kind:doc pricing"})
+		ask.Request{Question: "folder:notes and the floor", Previous: []string{"kind:doc pricing"}})
 	wantKind(t, out, ask.Answered)
 	if want := []string{"and the floor kind:doc pricing"}; !reflect.DeepEqual(s.queries, want) {
 		t.Fatalf("queries %q", s.queries)

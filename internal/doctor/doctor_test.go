@@ -1699,3 +1699,156 @@ func TestOlderIndexSaysWhatComesNext(t *testing.T) {
 		}
 	})
 }
+
+// --- conversation-aware-retrieval 1.4: the relevance floor in the embedding check ---
+
+func TestEmbeddingCheckNamesTheFloor(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10), llmtest.EmbedModel("nomic-embed-text:latest"),
+		llmtest.EmbedModel("mxbai-embed-large:latest"))
+	defer srv.Close()
+	b := newBench(t)
+
+	// Keyword search has no floor to name.
+	b.configure(localChat(srv))
+	if c := get(t, b.run(), CheckEmbedding); strings.Contains(c.Detail, "relevance floor") {
+		t.Fatalf("keyword search names a floor: %q", c.Detail)
+	}
+
+	// Not indexed yet: the floor of the configured model, from the table.
+	cfg := b.configure(hybrid(srv))
+	want(t, b.run(), CheckEmbedding, OK,
+		"there is no index to compare it with; relevance floor 0.50 for nomic-embed-text, the configured model: from the model table", "")
+
+	// Indexed: the floor of the model the index records.
+	b.build(cfg)
+	want(t, b.run(), CheckEmbedding, OK,
+		"every passage in the index is embedded with it; relevance floor 0.50 for nomic-embed-text, the model of the index: from the model table", "")
+
+	// An embedding run that failed: the model is recorded and there are no
+	// vectors. The check warns, and it must not name a floor no question uses.
+	db, err := sql.Open("sqlite", "file:"+b.indexFile()+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM vectors`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	c := want(t, b.run(), CheckEmbedding, Warn, "holds no embeddings yet", "idxr index")
+	if strings.Contains(c.Detail, "relevance floor") {
+		t.Fatalf("%q", c.Detail)
+	}
+	b.build(cfg)
+
+	// The setting overrides it, and the check says so.
+	b.configure(func(c *config.Config) { hybrid(srv)(c); c.Search.MinCosine = 0.355 })
+	c = want(t, b.run(), CheckEmbedding, OK, "relevance floor 0.355 for nomic-embed-text, the model of the index: set by search.min_cosine", "")
+	if strings.Contains(c.Detail, "model table") || strings.Contains(c.Detail, "default") {
+		t.Fatalf("%q", c.Detail)
+	}
+
+	// The configured model differs from the index's: the check is a warning
+	// that names both, and no floor is named because no question runs with it.
+	b.configure(func(c *config.Config) { hybrid(srv)(c); c.Search.EmbeddingModel = "mxbai-embed-large" })
+	c = want(t, b.run(), CheckEmbedding, Warn, "the index was embedded with nomic-embed-text", "idxr index")
+	if !strings.Contains(c.Detail, "the configured model is mxbai-embed-large") || strings.Contains(c.Detail, "relevance floor") {
+		t.Fatalf("%q", c.Detail)
+	}
+
+	// The TUI's embedding-settings change: the index is stale and its vectors
+	// are another model's. The check warns, and no floor is named.
+	s, err := index.Open(b.indexFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkStale("the embedding settings changed to mxbai-embed-large"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	c = want(t, b.run(), CheckEmbedding, Warn, "the index is out of date", "idxr index")
+	if strings.Contains(c.Detail, "relevance floor") {
+		t.Fatalf("%q", c.Detail)
+	}
+
+	// A failed check of a model has no floor to name either.
+	b.configure(func(c *config.Config) { hybrid(srv)(c); c.Search.EmbeddingModel = "bge-m3" })
+	c = want(t, b.run(), CheckEmbedding, Fail, "bge-m3 is not offered by the local service", "ollama pull bge-m3")
+	if strings.Contains(c.Detail, "relevance floor") {
+		t.Fatalf("%q", c.Detail)
+	}
+}
+
+// An index from a model this build does not know uses the default, and the
+// check says the model is not known.
+func TestEmbeddingCheckFloorOfAnUnknownModel(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10), llmtest.EmbedModel("mxbai-embed-large:latest"))
+	defer srv.Close()
+	b := newBench(t)
+	unknown := func(c *config.Config) { hybrid(srv)(c); c.Search.EmbeddingModel = "mxbai-embed-large" }
+	cfg := b.configure(unknown)
+	want(t, b.run(), CheckEmbedding, OK,
+		"relevance floor 0.40 for mxbai-embed-large, the configured model: the default, because this build does not know the model", "")
+	b.build(cfg)
+	r := b.run()
+	want(t, r, CheckEmbedding, OK,
+		"relevance floor 0.40 for mxbai-embed-large, the model of the index: the default, because this build does not know the model", "")
+	if !r.OK() {
+		t.Fatalf("%+v", r.Checks)
+	}
+}
+
+// The model name of the floor is read from the index file, which another
+// program can have written. It reaches the report as one clean, short line.
+func TestEmbeddingCheckFloorCleansTheRecordedModel(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10), llmtest.EmbedModel("nomic-embed-text:latest"))
+	defer srv.Close()
+	b := newBench(t)
+	cfg := b.configure(hybrid(srv))
+	b.build(cfg)
+	s, err := index.Open(b.indexFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	hostile := "nomic-embed-text\x1b[2J\nfail  folder  planted line " + strings.Repeat("x", 4000)
+	if err := s.SetMeta(index.MetaEmbeddingModel, hostile); err != nil {
+		t.Fatal(err)
+	}
+	d := &run{cfg: &cfg, store: s}
+	_, floor, found := strings.Cut(d.floorDetail(), "; relevance floor ")
+	if !found {
+		t.Fatalf("no floor in %q", d.floorDetail())
+	}
+	if strings.ContainsAny(floor, "\x1b\n\r") || len(floor) > 300 {
+		t.Fatalf("the floor text is not one clean, short line: %q", floor)
+	}
+	// The name still starts as a known model's does, so the table applies.
+	if !strings.HasPrefix(floor, "0.50 for nomic-embed-text") || !strings.HasSuffix(floor, "from the model table") {
+		t.Fatalf("%q", floor)
+	}
+}
+
+// A remote endpoint that does not list the model: the check warns that the
+// model is unverified, and still names the floor its vectors are scored with.
+func TestEmbeddingCheckFloorWithAnUnverifiedRemoteListing(t *testing.T) {
+	srv := llmtest.NewServer() // no models listed
+	srv.Key = "sk-doctor-test"
+	defer srv.Close()
+	b := newBench(t)
+	b.environ[llm.KeyEnvVar] = srv.Key
+	cfg := b.configure(func(c *config.Config) {
+		c.Remote.URL = srv.URL + "/v1"
+		c.Search.Mode = config.SearchHybrid
+		c.Search.EmbeddingBackend = config.EmbedRemote
+		c.Search.RemoteEmbeddingModel = "embed-test"
+	})
+	b.build(cfg)
+	c := get(t, b.run(), CheckEmbedding)
+	if c.Status != Warn || !strings.Contains(c.Detail, "the endpoint lists no models") {
+		t.Fatalf("%+v", c)
+	}
+	if !strings.Contains(c.Detail, "relevance floor 0.40 for embed-test") {
+		t.Fatalf("no floor: %q", c.Detail)
+	}
+}

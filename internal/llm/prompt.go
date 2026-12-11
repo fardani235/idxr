@@ -219,14 +219,46 @@ func BuildPrompt(history []Exchange, hits []Source, question string, budget Budg
 	}
 }
 
-// RetrievalQuery is the text searched for a question: the question itself
-// joined with the previous question, so a follow-up that leaves out its
-// subject ("and why?") still finds the passages the conversation is about.
-func RetrievalQuery(question, previous string) string {
-	if strings.TrimSpace(previous) == "" {
-		return question
+// MaxPreviousQuestions is how many earlier questions a retrieval query
+// carries: the questions of the two exchanges the prompt carries.
+const MaxPreviousQuestions = 2
+
+// RetrievalQuery is the text searched for a question: the question itself,
+// then the earlier questions, newest first, so a follow-up that leaves out
+// its subject ("and why?") still finds the passages the conversation is
+// about, and a second follow-up still does. At most MaxPreviousQuestions
+// earlier questions are used. Each question appears once: an earlier one that
+// repeats the question, or another earlier one, is left out, as is an empty
+// one. Two questions are the same when they differ only in letter case or in
+// white space.
+//
+// The current question leads the text, so it is what survives when a search
+// cuts a long query. The text is not cut here.
+func RetrievalQuery(question string, previous ...string) string {
+	seen := map[string]bool{questionKey(question): true}
+	var b strings.Builder
+	b.WriteString(question)
+	used := 0
+	for _, p := range previous {
+		if used == MaxPreviousQuestions {
+			break
+		}
+		key := questionKey(p)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		used++
+		b.WriteByte(' ')
+		b.WriteString(strings.TrimSpace(p))
 	}
-	return question + " " + previous
+	return b.String()
+}
+
+// questionKey is a question as RetrievalQuery compares it: lower case, with
+// runs of white space as one space.
+func questionKey(q string) string {
+	return strings.ToLower(strings.Join(strings.Fields(q), " "))
 }
 
 // guardSource keeps a passage from imitating the wrapper around it. A

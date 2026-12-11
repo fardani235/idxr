@@ -142,8 +142,8 @@ func score(q judgment, o observation, mode string) questionResult {
 		r.Refused = &ok
 		return r
 	}
-	r6, r20 := recallAt(q.Paths, o.Retrieved, 6), recallAt(q.Paths, o.Retrieved, evalOptions.TopK)
-	rr := reciprocalRank(q.Paths, o.Retrieved, evalOptions.TopK)
+	r6, r20 := recallAt(q.Paths, o.Retrieved, 6), recallAt(q.Paths, o.Retrieved, recallDepth)
+	rr := reciprocalRank(q.Paths, o.Retrieved, recallDepth)
 	cp := citationPrecision(q.Paths, o.Cited)
 	r.RecallAt6, r.RecallAt20, r.ReciprocalRank, r.CitationPrecision = &r6, &r20, &rr, &cp
 	return r
@@ -295,9 +295,12 @@ type asked struct {
 	Outcome ask.Outcome
 	// Hits are the passages in the prompt, in prompt order: source n is
 	// Hits[n-1]. Dropped are the ones the token budget left out. Together
-	// they are what the search returned, in rank order.
+	// they are the capped sources the search chose, at most six.
 	Hits, Dropped []search.Hit
-	Mode          search.Mode
+	// Candidates are the first passages the search found, in fused order,
+	// before the caps: what recall and the reciprocal rank are measured on.
+	Candidates []search.Hit
+	Mode       search.Mode
 }
 
 // askOne asks one question through the real service, as the program wires
@@ -314,6 +317,7 @@ func askOne(ctx context.Context, c *corpus, chat llm.Chat, question string, limi
 		if e.Kind == ask.Retrieved {
 			retrieved = true
 			a.Hits, a.Dropped, a.Mode = e.Result.Hits, e.Dropped, e.Result.Mode
+			a.Candidates = e.Candidates
 		}
 	})
 	out := a.Outcome
@@ -330,7 +334,11 @@ func askOne(ctx context.Context, c *corpus, chat llm.Chat, question string, limi
 	case !retrieved:
 		return a, errors.New("no search result was reported")
 	case len(a.Hits)+len(a.Dropped) > evalOptions.TopK:
-		return a, fmt.Errorf("%d passages were returned; the limit is %d", len(a.Hits)+len(a.Dropped), evalOptions.TopK)
+		return a, fmt.Errorf("%d sources were returned; the limit is %d", len(a.Hits)+len(a.Dropped), evalOptions.TopK)
+	case len(a.Candidates) > recallDepth:
+		return a, fmt.Errorf("%d candidates were returned; the limit is %d", len(a.Candidates), recallDepth)
+	case len(a.Candidates) < len(a.Hits)+len(a.Dropped):
+		return a, fmt.Errorf("%d sources were chosen from %d candidates", len(a.Hits)+len(a.Dropped), len(a.Candidates))
 	}
 	for _, n := range out.Citations.Cited {
 		if n < 1 || n > len(a.Hits) {
@@ -343,10 +351,7 @@ func askOne(ctx context.Context, c *corpus, chat llm.Chat, question string, limi
 // observe turns an answered question into what the metrics read.
 func (a asked) observe() observation {
 	o := observation{Answered: strings.TrimSpace(a.Outcome.Text) != ""}
-	for _, h := range a.Hits {
-		o.Retrieved = append(o.Retrieved, h.Path)
-	}
-	for _, h := range a.Dropped {
+	for _, h := range a.Candidates {
 		o.Retrieved = append(o.Retrieved, h.Path)
 	}
 	for _, n := range a.Outcome.Citations.Cited {

@@ -49,8 +49,11 @@ prompt are cited. A line on standard error says what the prompt cost.
 
 At most 2 passages of one section and 3 of one file are sources of an answer.
 With search.rerank on (IDXR_RERANK=on for one run, or idxr config set
---rerank on) the chat model orders the passages before it answers; when that
-call fails, the order of the search is used and a warning says so.
+--rerank on) the chat model orders the candidate passages before those caps
+choose the sources; when that call fails, the sources the search chose are
+used and a warning says so. A passage is found by meaning only when its
+cosine reaches the relevance floor, which follows the embedding model of the
+index unless search.min_cosine sets it; idxr doctor names the floor in use.
 
 A question can be narrowed with filters, written anywhere in it:
 folder:projects/alpha (a path prefix), kind:md or kind:pdf, heading:pricing
@@ -75,8 +78,9 @@ printed and the status is 1.
 
 With --session ID the question continues a stored conversation of the
 workspace: the model is given the conversation's last answered exchanges, as
-the terminal chat gives them, the last stored question is used when the new
-one names no subject, and the finished exchange is added to the conversation,
+the terminal chat gives them, the last two stored questions are searched
+together with the new one, so a question that names no subject still finds
+it, and the finished exchange is added to the conversation,
 whatever it ended as. idxr sessions list shows the ids. The id must belong to
 the workspace the run uses, and --folder, or IDXR_FOLDER, is refused with it:
 a folder given for one run is not a workspace. When the answer is written but

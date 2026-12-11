@@ -124,6 +124,12 @@ type Search struct {
 	// that embedding is free: an estimate then shows no cost. It changes
 	// nothing that is stored or sent; it only prices the estimate.
 	EmbeddingPricePerMillion float64 `json:"embedding_price_per_million"`
+	// MinCosine is the relevance floor of meaning-based search: a passage
+	// whose cosine to the question is below it is not returned. 0 means
+	// automatic: the floor follows the embedding model that produced the
+	// vectors in the index. A value above 0, up to 1, is the floor whatever
+	// the model.
+	MinCosine float64 `json:"min_cosine"`
 }
 
 // MaxEmbeddingPricePerMillion is the largest embedding price accepted: a
@@ -292,6 +298,13 @@ func (c *Config) Normalize() error {
 	}
 	if c.Search.EmbeddingPricePerMillion == 0 {
 		c.Search.EmbeddingPricePerMillion = 0 // negative zero is written as 0
+	}
+	// Written like the price check, so that NaN is refused with the rest.
+	if m := c.Search.MinCosine; !(m >= 0 && m <= 1) {
+		return fmt.Errorf("search.min_cosine %s is not a number from 0 to 1; 0 means automatic", FormatPrice(m))
+	}
+	if c.Search.MinCosine == 0 {
+		c.Search.MinCosine = 0 // negative zero is written as 0
 	}
 	// Only the canonical name is kept. The value is parsed here once, and
 	// nothing later builds anything from the text of the setting.

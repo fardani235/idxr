@@ -37,24 +37,6 @@ choice when it is above zero.
 - **THEN** no passage is a source, and the reply says that nothing relevant was
   found
 
-### Requirement: A question is embedded for retrieval
-
-When the embedding model documents a retrieval instruction, the tool SHALL
-embed each question with that instruction and SHALL embed documents without
-it. A model that documents none SHALL receive the question and the document as
-they are.
-
-#### Scenario: A model with an instruction
-
-- **WHEN** the model is a qwen3 embedding model
-- **THEN** a question's request carries the instruction and an index run's
-  request does not
-
-#### Scenario: A model without one
-
-- **WHEN** the model documents no retrieval instruction
-- **THEN** the question and the document use the same form
-
 ## MODIFIED Requirements
 
 ### Requirement: Follow-up questions use recent turns
@@ -91,8 +73,8 @@ When `search.rerank` is `on` and a chat model is configured, the tool SHALL
 re-order the candidate passages with one bounded call before the per-file and
 per-section caps. The caps SHALL apply to the re-ranked order, and the sources
 SHALL be the first passages that pass them, in that order. On a timeout, a
-failure, or an unreadable answer the fused order SHALL be capped instead. The
-call SHALL be bounded by the candidate count and a timeout.
+failure, or an unreadable answer the search's capped order SHALL be used
+instead. The call SHALL be bounded by the candidate count and a timeout.
 
 #### Scenario: The call re-orders
 
@@ -111,7 +93,13 @@ call SHALL be bounded by the candidate count and a timeout.
 - **THEN** the call uses the passages that fit, and the rest keep the fused
   order
 
+#### Scenario: The search's deeper sources fill the room
+
+- **WHEN** the caps leave room after the re-ranked candidates
+- **THEN** the search's own sources beyond them follow and fill it
+
 #### Scenario: The call falls back
 
 - **WHEN** the call times out, fails, or returns unreadable output
-- **THEN** the fused order is capped, and the document carries the reason code
+- **THEN** the search's capped order is used, and the document carries the reason
+  code

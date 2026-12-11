@@ -145,13 +145,18 @@ func Turn(body Body, question, answer string) (llm.Exchange, bool) {
 }
 
 // Conversation is what the stored exchanges, oldest first, give the next
-// question: the turns of the last HistoryTurns of them, and the last
-// question asked, whatever it ended as, for retrieval.
-func Conversation(exs []Exchange) (history []llm.Exchange, previous string) {
+// question: the turns of the last HistoryTurns of them, and for retrieval
+// the last llm.MaxPreviousQuestions questions asked, newest first, whatever
+// they ended as. A stored question that is empty is not one.
+func Conversation(exs []Exchange) (history []llm.Exchange, previous []string) {
 	if len(exs) == 0 {
-		return nil, ""
+		return nil, nil
 	}
-	previous = exs[len(exs)-1].Question
+	for i := len(exs) - 1; i >= 0 && len(previous) < llm.MaxPreviousQuestions; i-- {
+		if q := strings.TrimSpace(exs[i].Question); q != "" {
+			previous = append(previous, q)
+		}
+	}
 	recent := exs
 	if len(recent) > HistoryTurns {
 		recent = recent[len(recent)-HistoryTurns:]
@@ -161,5 +166,5 @@ func Conversation(exs []Exchange) (history []llm.Exchange, previous string) {
 			history = append(history, turn)
 		}
 	}
-	return history, strings.TrimSpace(previous)
+	return history, previous
 }

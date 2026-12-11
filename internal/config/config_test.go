@@ -562,3 +562,107 @@ func TestRerankSetting(t *testing.T) {
 		}
 	}
 }
+
+// conversation-aware-retrieval 1.2: search.min_cosine is a number from 0 to
+// 1, 0 is the default and means automatic, and anything else is refused with
+// the setting and the range named.
+func TestMinCosine(t *testing.T) {
+	if m := Default().Search.MinCosine; m != 0 {
+		t.Fatalf("the default is %v", m)
+	}
+	for _, good := range []float64{0, 0.01, 0.3, 0.35, 0.5, 1} {
+		c := Default()
+		c.Search.MinCosine = good
+		if err := c.Normalize(); err != nil || c.Search.MinCosine != good {
+			t.Errorf("floor %v: %v, %v", good, c.Search.MinCosine, err)
+		}
+	}
+	c := Default()
+	c.Search.MinCosine = math.Copysign(0, -1)
+	if err := c.Normalize(); err != nil || math.Signbit(c.Search.MinCosine) {
+		t.Errorf("negative zero: %v, %v", c.Search.MinCosine, err)
+	}
+	for _, bad := range []float64{-0.01, -1, 1.0000001, 1.5, 100, math.NaN(), math.Inf(1), math.Inf(-1), math.MaxFloat64} {
+		c := Default()
+		c.Search.MinCosine = bad
+		err := c.Normalize()
+		if err == nil {
+			t.Errorf("floor %v was accepted", bad)
+			continue
+		}
+		if msg := err.Error(); !strings.HasPrefix(msg, "search.min_cosine ") || !strings.Contains(msg, "from 0 to 1") || len(msg) > 200 {
+			t.Errorf("floor %v: %q", bad, msg)
+		}
+	}
+
+	// The file keeps the number, and a file without it reads as automatic.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	saved := Default()
+	saved.Workspaces, saved.Active = []Workspace{{Name: "default", Folder: "/notes"}}, "default"
+	saved.Search.MinCosine = 0.35
+	if err := Save(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), `"min_cosine": 0.35`) {
+		t.Fatalf("the file: %s", data)
+	}
+	if got, _, err := Load(path); err != nil || got.Search.MinCosine != 0.35 {
+		t.Fatalf("%v, %v", got.Search.MinCosine, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version": 2, "workspaces": [{"name": "default", "folder": "/notes"}], "active": "default"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := Load(path); err != nil || got.Search.MinCosine != 0 {
+		t.Fatalf("%v, %v", got.Search.MinCosine, err)
+	}
+	// A value in the file that is not a floor stops the load, by name.
+	for _, value := range []string{"-0.1", "1.5", `"0.3"`, "1e999", "true"} {
+		content := `{"version": 2, "workspaces": [{"name": "default", "folder": "/notes"}], "active": "default", "search": {"min_cosine": ` + value + `}}`
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "min_cosine") {
+			t.Errorf("%s in the file: %v", value, err)
+		}
+	}
+}
+
+// The flag and the variable give the floor as text; text that is not a plain
+// number is refused with its source, and a number out of range with the range.
+func TestApplyMinCosine(t *testing.T) {
+	got, err := Apply(base(), env(map[string]string{"IDXR_MIN_COSINE": "0.3"}), Overrides{MinCosine: str("0.45")})
+	if err != nil || got.Search.MinCosine != 0.45 {
+		t.Fatalf("the flag over the variable: %v, %v", got.Search.MinCosine, err)
+	}
+	got, err = Apply(base(), nil, Overrides{MinCosine: str("-0")})
+	if err != nil || got.Search.MinCosine != 0 || math.Signbit(got.Search.MinCosine) {
+		t.Fatalf("-0: %v, %v", got.Search.MinCosine, err)
+	}
+	for _, bad := range []string{"high", "NaN", "Inf", "1e-1", "0x1", "+0.3", ".3", "0,3", "0.3 0.4", "\x1b[2J0.3", strings.Repeat("9", 400)} {
+		for name, run := range map[string]func() (Config, error){
+			"--min-cosine": func() (Config, error) { return Apply(base(), nil, Overrides{MinCosine: str(bad)}) },
+			"IDXR_MIN_COSINE": func() (Config, error) {
+				return Apply(base(), env(map[string]string{"IDXR_MIN_COSINE": bad}), Overrides{})
+			},
+		} {
+			_, err := run()
+			if err == nil {
+				t.Errorf("%q from %s was accepted", bad, name)
+				continue
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, "search.min_cosine") || !strings.Contains(msg, name) || len(msg) > 200 || strings.ContainsRune(msg, 0x1b) {
+				t.Errorf("%q from %s: %q", bad, name, msg)
+			}
+		}
+	}
+	for _, bad := range []string{"-0.2", "1.01", "2"} {
+		_, err := Apply(base(), nil, Overrides{MinCosine: str(bad)})
+		if err == nil || !strings.HasPrefix(err.Error(), "search.min_cosine") || !strings.Contains(err.Error(), "from 0 to 1") ||
+			!strings.Contains(err.Error(), "--min-cosine") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}

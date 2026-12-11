@@ -193,7 +193,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		"workspaces     default  " + d.notes + "  (active)",
 		"folder         " + d.notes,
 		"chat           none, context window automatic (0)",
-		"search         keyword, tokenizer english, embedding price not set (0), re-ranking off",
+		"search         keyword, tokenizer english, embedding price not set (0), re-ranking off, relevance floor automatic (0)",
 		"local          http://localhost:11434",
 		"remote         https://api.openai.com/v1",
 		"credential     keyring idxr, account api-key, env IDXR_API_KEY",
@@ -226,7 +226,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 	r = d.run("config", "--chat", "local", "--local-model", "llama3.2", "--search", "hybrid")
 	wantStatus(t, r, exitOK)
 	for _, line := range []string{
-		"chat           local, model llama3.2, context window automatic (0)\n", "search         hybrid, tokenizer english, embeddings local, model nomic-embed-text, embedding price not set (0), re-ranking off\n",
+		"chat           local, model llama3.2, context window automatic (0)\n", "search         hybrid, tokenizer english, embeddings local, model nomic-embed-text, embedding price not set (0), re-ranking off, relevance floor automatic (0)\n",
 		"overrides      --chat, --local-model, --search\n",
 	} {
 		if !strings.Contains(r.stdout, line) {

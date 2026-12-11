@@ -27,6 +27,14 @@ name anywhere. A remote endpoint is asked for its model list only, and only
 when sending to it was confirmed in the setup screen for the folder; the
 configured model names are compared with that list.
 
+With meaning-based search configured and available, the embedding model line
+ends with the relevance floor a question runs with, the embedding model it
+belongs to (the model of the index, or the configured model before the folder
+is indexed), and where it came from: the model table, the setting
+search.min_cosine, or the default of a model this build does not know. When
+meaning-based search cannot run (no embeddings yet, a model mismatch, or a
+model that cannot be checked), the line says why and names no floor.
+
 The report goes to standard output. A warning does not change the status.
 
 Exit status: 0 no check failed, 1 a check failed, 2 usage error, 130 or 143

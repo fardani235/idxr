@@ -40,9 +40,15 @@ const (
 )
 
 // evalOptions are the retrieval options of every evaluation run: the
-// defaults, with 20 passages returned so recall at 6 and at 20 come from one
-// search.
-var evalOptions = search.Options{TopK: 20, Candidates: 60, MinCosine: 0.5, RRFK: 60}
+// program's own. The sources are capped and at most six, as in the chat, and
+// the relevance floor is the one of the embedding model that produced the
+// vectors, as the session chooses it; nothing here names a floor.
+var evalOptions = search.DefaultOptions()
+
+// recallDepth is how many passages recall and the reciprocal rank look at:
+// the candidates of a search, which are its first passages in fused order,
+// before the caps choose the sources.
+const recallDepth = search.MaxCandidates
 
 // idRE is what a question id may be. An id is written to the result file and
 // to the test log.
@@ -323,7 +329,7 @@ func checkUnanswerable(ctx context.Context, c *corpus, js judgments) error {
 		if err != nil {
 			return fmt.Errorf("judgments.json: %s: %w", q.ID, err)
 		}
-		if hits := append(res.Hits[:len(res.Hits):len(res.Hits)], res.Dropped...); len(hits) > 0 {
+		if hits := append(res.Candidates[:len(res.Candidates):len(res.Candidates)], res.Hits...); len(hits) > 0 {
 			return fmt.Errorf("judgments.json: %s is unanswerable, and keyword search finds its words in %s; use words that do not occur in the corpus", q.ID, shown(hits[0].Path))
 		}
 	}

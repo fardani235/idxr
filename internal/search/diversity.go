@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 
 	"idxr/internal/vec"
 )
@@ -16,10 +17,22 @@ const (
 	// RelevanceWeight is the share of relevance in the diversity order; the
 	// rest is the penalty for being close to a passage already chosen.
 	RelevanceWeight = 0.7
+	// MaxCandidates is the most merged passages a search returns as
+	// Result.Candidates, before the caps: as many as one re-ranking call
+	// orders (llm.MaxRerankPassages).
+	MaxCandidates = 20
 	// SectionRunes is the most characters of a section offered in place of
 	// one of its passages. A longer section is not cut: the passage is used.
 	SectionRunes = 2000
 )
+
+// vectorReader reads the stored vectors of passages. *index.Store is one.
+type vectorReader interface {
+	VectorsByID(ctx context.Context, ids []int64) (*vec.Set, error)
+}
+
+// errNoVectors: there is no store to read vectors from.
+var errNoVectors = errors.New("search: no vector store")
 
 // Cap walks the merged candidates in rank order and keeps at most
 // MaxPerSection from one section and MaxPerFile from one file. A candidate
@@ -141,6 +154,45 @@ func MMR(hits []Hit, vectors *vec.Set, k int) []Hit {
 // does not fail: the order is a refinement, and the passages are sound
 // without it. The one error returned is an ended ctx.
 func (e *Engine) diversify(ctx context.Context, fused []Hit, k int) (hits, dropped []Hit, err error) {
+	return e.Select(ctx, fused, k)
+}
+
+// Select applies the caps and then the diversity order to passages given
+// best first, and returns the first k: the stage a search runs over its fused
+// order, for a caller that holds a list of its own. kept are the sources;
+// dropped are the passages a cap set aside, in the order given. hits is not
+// changed.
+//
+// This form reads no stored vectors, so the diversity order is the order of
+// the scores; Engine.Select compares the passages' vectors as a search does.
+// The relevance traded is each hit's Score, so the list is to be in the order
+// of its scores. An order that is not, such as the one a re-ranking call
+// returns, is not passed here: its caller applies Cap and keeps the order.
+//
+// The one error is an ended ctx.
+func Select(ctx context.Context, hits []Hit, k int) (kept, dropped []Hit, err error) {
+	return selectFrom(ctx, nil, hits, k)
+}
+
+// Select is the package's Select with the diversity order computed over the
+// stored vectors of the passages, as SearchQuery computes it.
+func (e *Engine) Select(ctx context.Context, hits []Hit, k int) (kept, dropped []Hit, err error) {
+	if e.Store == nil {
+		return selectFrom(ctx, nil, hits, k)
+	}
+	return selectFrom(ctx, e.Store, hits, k)
+}
+
+// selectFrom is the caps, the diversity order over the vectors store holds
+// for what the caps kept, and the cut to k. A k that is not positive is the
+// default TopK. A nil store has no vectors.
+func selectFrom(ctx context.Context, store vectorReader, fused []Hit, k int) (hits, dropped []Hit, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if k <= 0 {
+		k = DefaultOptions().TopK
+	}
 	kept, dropped := Cap(fused)
 	if len(kept) <= 1 {
 		return kept, dropped, nil
@@ -149,7 +201,11 @@ func (e *Engine) diversify(ctx context.Context, fused []Hit, k int) (hits, dropp
 	for i, h := range kept {
 		ids[i] = h.ChunkID
 	}
-	vectors, verr := e.Store.VectorsByID(ctx, ids)
+	var vectors *vec.Set
+	verr := errNoVectors
+	if store != nil {
+		vectors, verr = store.VectorsByID(ctx, ids)
+	}
 	if verr != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err

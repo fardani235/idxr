@@ -54,6 +54,36 @@ Question: and why?`},
 	if q := llm.RetrievalQuery("first question", ""); q != "first question" {
 		t.Fatalf("retrieval query %q", q)
 	}
+	// conversation-aware-retrieval 5.1: the current question and the two
+	// before it, newest first, once each.
+	for _, c := range []struct {
+		question string
+		previous []string
+		want     string
+	}{
+		// One, two, and three turns.
+		{"what is ikagai?", nil, "what is ikagai?"},
+		{"who is the chairman?", []string{"what is ikagai?"}, "who is the chairman? what is ikagai?"},
+		{"and the secretary?", []string{"who is the chairman?", "what is ikagai?"}, "and the secretary? who is the chairman? what is ikagai?"},
+		// Only two earlier questions are used.
+		{"d", []string{"c", "b", "a"}, "d c b"},
+		// A repeated question appears once, whichever turn repeats it; the
+		// next older one takes its place.
+		{"who is the chairman?", []string{"who is the chairman?", "what is ikagai?"}, "who is the chairman? what is ikagai?"},
+		{"and the secretary?", []string{"what is ikagai?", "what is ikagai?", "where is it?"}, "and the secretary? what is ikagai? where is it?"},
+		{"Who is  the Chairman?", []string{" who is the chairman? ", "WHO IS THE CHAIRMAN?"}, "Who is  the Chairman?"},
+		// An empty earlier question is not a turn.
+		{"q", []string{"", "  \t", "a", "b"}, "q a b"},
+		// Earlier questions are joined without their surrounding space.
+		{"q", []string{"  a  ", "\nb\n"}, "q a b"},
+	} {
+		if got := llm.RetrievalQuery(c.question, c.previous...); got != c.want {
+			t.Errorf("RetrievalQuery(%q, %q) = %q, want %q", c.question, c.previous, got, c.want)
+		}
+	}
+	if llm.MaxPreviousQuestions != llm.HistoryTurns {
+		t.Errorf("the retrieval query carries %d questions and the prompt %d exchanges", llm.MaxPreviousQuestions, llm.HistoryTurns)
+	}
 	// A first question has no history turns.
 	if first := llm.BuildMessages(nil, sources, "q"); len(first) != 2 {
 		t.Fatalf("first question has %d messages", len(first))

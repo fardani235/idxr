@@ -77,6 +77,7 @@ Flags, each with the environment variable that sets the same value:
     --tokenizer name            IDXR_TOKENIZER           keyword tokenizer: english, unicode, or trigram
     --rerank off|on             IDXR_RERANK              order the passages with the chat model before answering
     --embed-price number        IDXR_EMBED_PRICE         US dollars per million embedding tokens; 0 is not set
+    --min-cosine number         IDXR_MIN_COSINE          relevance floor of meaning-based search, 0 to 1; 0 is automatic
   Services
     --local-url url             IDXR_LOCAL_URL           the local model service, on this machine
     --remote-url url            IDXR_REMOTE_URL          the API endpoint, https
@@ -103,6 +104,13 @@ against the question before the answer is written. The call is given two
 minutes; when it fails, takes longer, or returns something that is not an
 order, the passages keep the order the search gave them and the answer says
 so. Without a chat model nothing is re-ranked.
+
+The relevance floor is the lowest cosine between a question and a passage
+at which meaning-based search returns the passage. At 0, the default, it
+follows the embedding model that produced the vectors in the index: 0.50 for
+nomic-embed-text, 0.37 for qwen3-embedding, and 0.40 for a model this build
+does not know. A value above 0, up to 1, is the floor whatever the model.
+idxr doctor names the floor in use and where it came from.
 
 The embedding price is what the API endpoint charges for embeddings. It is
 used only to estimate the cost of an embedding run before it starts, and it
@@ -134,6 +142,7 @@ var configFlags = []configFlag{
 	{"tokenizer", false, func(o *config.Overrides) **string { return &o.Tokenizer }},
 	{"rerank", false, func(o *config.Overrides) **string { return &o.Rerank }},
 	{"embed-price", false, func(o *config.Overrides) **string { return &o.EmbeddingPrice }},
+	{"min-cosine", false, func(o *config.Overrides) **string { return &o.MinCosine }},
 	{"mail-address", true, func(o *config.Overrides) **string { return &o.MailAddress }},
 	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
 }
@@ -460,6 +469,12 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		search += ", embedding price $" + config.FormatPrice(cfg.Search.EmbeddingPricePerMillion) + " per million tokens"
 	}
 	search += ", re-ranking " + orNone(cfg.Search.Rerank)
+	// The floor is shown whatever the search mode, like the price.
+	if cfg.Search.MinCosine == 0 {
+		search += ", relevance floor automatic (0)"
+	} else {
+		search += ", relevance floor " + config.FormatPrice(cfg.Search.MinCosine)
+	}
 	rows := [][2]string{{"configuration", file}}
 	rows = append(rows, workspaceRows(cfg)...)
 	rows = append(rows, [][2]string{

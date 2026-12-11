@@ -27,6 +27,9 @@ type stagedChat struct {
 	hang bool
 	// duringRank runs inside the re-ranking call, before it replies.
 	duringRank func()
+	// reverse makes the reply the passages of the request in reverse order,
+	// however many the request holds, in place of ranking.
+	reverse bool
 
 	rankCalls    int
 	rankMessages []llm.Message
@@ -49,7 +52,15 @@ func (c *stagedChat) Stream(ctx context.Context, messages []llm.Message, onToken
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	for _, tok := range c.ranking {
+	ranking := c.ranking
+	if c.reverse {
+		var order []string
+		for i := strings.Count(messages[1].Content, "<passage number="); i >= 1; i-- {
+			order = append(order, fmt.Sprint(i))
+		}
+		ranking = []string{"[" + strings.Join(order, ",") + "]"}
+	}
+	for _, tok := range ranking {
 		onToken(tok)
 	}
 	return c.rankErr
@@ -729,25 +740,62 @@ func TestSectionIsOfferedOnce(t *testing.T) {
 	}
 }
 
-// A re-ranking request that does not fit the model's window is not sent. A
-// backend that cut it would order the passages it kept, and the reply would
-// still read as an order of all of them.
-func TestRerankIsNotSentPastTheWindow(t *testing.T) {
-	chat := &stagedChat{ranking: []string{"[6,5,4,3,2,1]"}}
+// A re-ranking request is never sent past the model's window: a backend that
+// cut it would order the passages it kept, and the reply would still read as
+// an order of all of them. The call uses the passages that fit, and the rest
+// keep the order the search gave them. When fewer than two fit there is no
+// order to ask for, and no call is made.
+func TestRerankUsesThePassagesThatFitTheWindow(t *testing.T) {
+	chat := &stagedChat{reverse: true}
 	chat.tokens, chat.window = []string{"Fine [1]."}, 1100
 	rec := &recorder{}
-	// Five passages of 600 characters and the rules are more than 1100
-	// tokens by the estimate; the short first passage still fits the answer.
+	// Six passages of 600 characters and the rules are more than 1100
+	// tokens by the estimate, and two of them are fewer.
 	hits := sized(6, 600)
-	hits[0].Text = "short passage\n"
 	out := rerank(&fakeSearcher{res: search.Result{Hits: hits}}, chat, nil).Answer(context.Background(), question("q"), rec.emit)
+	if chat.rankCalls != 1 || !out.Reranked || out.RerankNotice != "" {
+		t.Fatalf("%d calls, reranked %v, notice %q (outcome kind %d)", chat.rankCalls, out.Reranked, out.RerankNotice, out.Kind)
+	}
+	sent := strings.Count(chat.rankMessages[1].Content, "<passage number=")
+	if sent < 2 || sent >= len(hits) {
+		t.Fatalf("%d of %d passages were sent", sent, len(hits))
+	}
+	if !llm.RerankFits(chat.rankMessages, chat.Budget()) {
+		t.Fatal("the request that was sent does not fit the window")
+	}
+	// The passages that were sent are in the model's order; the rest follow
+	// in the order the search gave them.
+	got := append(append([]search.Hit(nil), rec.events[0].Result.Hits...), rec.events[0].Dropped...)
+	if len(got) != len(hits) {
+		t.Fatalf("%d passages after the call", len(got))
+	}
+	for i, h := range got {
+		want := int64(i + 1)
+		if i < sent {
+			want = int64(sent - i)
+		}
+		if h.ChunkID != want {
+			t.Fatalf("position %d holds passage %d, want %d (sent %d)", i, h.ChunkID, want, sent)
+		}
+	}
+
+	// A window that holds the rules and fewer than two passages: no call,
+	// reported as failed, and the order is the search's.
+	chat = &stagedChat{reverse: true}
+	chat.tokens, chat.window = []string{"Fine [1]."}, 420
+	rec = &recorder{}
+	out = rerank(&fakeSearcher{res: search.Result{Hits: hits}}, chat, nil).Answer(context.Background(), question("q"), rec.emit)
 	if chat.rankCalls != 0 || out.Reranked || out.RerankNotice != ask.RerankFailed {
 		t.Fatalf("%d calls, reranked %v, notice %q (outcome kind %d)", chat.rankCalls, out.Reranked, out.RerankNotice, out.Kind)
 	}
-	if got := rec.events[0].Result.Hits; len(got) == 0 || got[0].ChunkID != 1 {
+	if two := llm.RerankMessages("q", []llm.RerankPassage{{Text: hits[0].Text}, {Text: hits[1].Text}}); llm.RerankFits(two, chat.Budget()) {
+		t.Fatal("the test's window holds two passages; it checks nothing")
+	}
+	if got := append(append([]search.Hit(nil), rec.events[0].Result.Hits...), rec.events[0].Dropped...); len(got) != len(hits) || got[0].ChunkID != 1 || got[5].ChunkID != 6 {
 		t.Fatalf("the order changed: %+v", got)
 	}
-	// The same passages in a window that holds the request are ordered.
+
+	// The same passages in a window that holds the request are all ordered.
 	chat = &stagedChat{ranking: []string{"[6,5,4,3,2,1]"}}
 	chat.tokens, chat.window = []string{"Fine [1]."}, 8192
 	out = rerank(&fakeSearcher{res: search.Result{Hits: hits}}, chat, nil).Answer(context.Background(), question("q"), nil)

@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -844,10 +846,11 @@ func TestAskContinuesASession(t *testing.T) {
 	}
 }
 
-// A follow-up that names no subject is searched with the last stored
-// question, so it finds the passages the conversation is about.
+// A follow-up that names no subject is searched with the last two stored
+// questions, so it finds the passages the conversation is about, and the
+// follow-up after it still does.
 func TestAskFollowUpWithoutASubject(t *testing.T) {
-	d, _, id := talkDesk(t)
+	d, srv, id := talkDesk(t)
 	// On its own the question finds nothing.
 	r := d.run("ask", "--no-index", "--json", "why exactly")
 	wantStatus(t, r, exitNoPassage)
@@ -859,17 +862,40 @@ func TestAskFollowUpWithoutASubject(t *testing.T) {
 	if len(cites) != 1 || cites[0].(map[string]any)["path"] != "pricing.md" {
 		t.Fatalf("citations %v", cites)
 	}
-	// The last stored question is the previous one, whatever it ended as:
-	// here it is the follow-up itself, which names nothing, so the next one
-	// has no subject to borrow.
+	// sourceFiles are the files of the sources in the last prompt.
+	sourceFiles := func() string {
+		reqs := chatRequests(srv)
+		found := map[string]bool{}
+		for _, m := range regexp.MustCompile(`source number=\\?"[0-9]+\\?" file=\\?"([^"\\]+)`).FindAllStringSubmatch(reqs[len(reqs)-1].Body, -1) {
+			found[m[1]] = true
+		}
+		var out []string
+		for f := range found {
+			out = append(out, f)
+		}
+		sort.Strings(out)
+		return strings.Join(out, " ")
+	}
+	// The last two stored questions are used, whatever they ended as: a
+	// second follow-up still finds the note the conversation began with,
+	// next to the one the last question was about.
 	s := d.store()
 	refused := d.seed(s, d.notes, "default", sessionStart.Add(time.Hour), pricingExchange(), conversation.Exchange{Question: "tomatoes and sun", Body: conversation.Refused})
+	// And only the last two: after two questions about something else the
+	// first one no longer reaches the search.
+	moved := d.seed(s, d.notes, "default", sessionStart.Add(2*time.Hour), pricingExchange(),
+		conversation.Exchange{Question: "tomatoes and sun", Body: conversation.Refused},
+		conversation.Exchange{Question: "why exactly", Body: conversation.Refused})
 	s.Close()
 	r = d.run("ask", "--no-index", "--json", "--session", refused, "why exactly")
 	wantStatus(t, r, exitOK)
-	doc, _ = document(t, r.stdout)
-	if cites := doc["citations"].([]any); len(cites) != 1 || cites[0].(map[string]any)["path"] != "garden.md" {
-		t.Fatalf("the previous question was not the last stored one: %v", cites)
+	if got := sourceFiles(); got != "garden.md pricing.md" {
+		t.Fatalf("the previous questions were not the last two stored: %q", got)
+	}
+	r = d.run("ask", "--no-index", "--json", "--session", moved, "and how so")
+	wantStatus(t, r, exitOK)
+	if got := sourceFiles(); got != "garden.md" {
+		t.Fatalf("a question older than the last two reached the search: %q", got)
 	}
 }
 
@@ -1033,7 +1059,9 @@ func TestAskSessionStoresEveryOutcome(t *testing.T) {
 	if e := exs[1]; e.Body != conversation.Nothing || e.Answer != "" || len(e.Citations) != 0 || e.Question != "kind:pdf zeppelin maintenance schedule" {
 		t.Fatalf("nothing found: %+v", e)
 	}
-	if e := exs[2]; e.Body != conversation.Passages || e.Answer != "" || e.Model != "" || len(e.Citations) != 1 || e.Citations[0].Path != "garden.md" ||
+	// The passages are the ones of the question and of the two before it.
+	if e := exs[2]; e.Body != conversation.Passages || e.Answer != "" || e.Model != "" || len(e.Citations) != 2 ||
+		e.Citations[0].Path != "pricing.md" || e.Citations[1].Path != "garden.md" ||
 		e.Note != "The chat model returned no text." {
 		t.Fatalf("model empty: %+v", e)
 	}

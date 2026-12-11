@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "language": "en",
+      "note": "en/rent.md",
+      "paraphrase": "what penalty applies when someone living there pays too slowly",
+      "unrelated": "how deep is the Mariana Trench"
+    },
+    {
+      "language": "en",
+      "note": "en/backups.md",
+      "paraphrase": "for what period do we keep snapshots until they get deleted",
+      "unrelated": "which planet has the most moons"
+    },
+    {
+      "language": "en",
+      "note": "en/first-week.md",
+      "paraphrase": "when can recent hires touch live systems",
+      "unrelated": "how do bees make honey"
+    },
+    {
+      "language": "en",
+      "note": "en/kitchen.md",
+      "paraphrase": "where does our coffee originate",
+      "unrelated": "who painted the ceiling of the Sistine Chapel"
+    },
+    {
+      "language": "id",
+      "note": "id/cuti.md",
+      "paraphrase": "berapa lama pegawai boleh libur dalam setahun",
+      "unrelated": "bagaimana cara memasak rendang yang empuk"
+    },
+    {
+      "language": "id",
+      "note": "id/pengurus.md",
+      "paraphrase": "siapa yang memimpin perkumpulan ini",
+      "unrelated": "berapa tinggi gunung Semeru",
+      "cross": "who is the chairman?"
+    },
+    {
+      "language": "id",
+      "note": "id/parkir.md",
+      "paraphrase": "ke mana pengunjung menaruh mobil",
+      "unrelated": "kapan Indonesia merdeka",
+      "cross": "where do visitors leave their cars?"
+    },
+    {
+      "language": "id",
+      "note": "id/rapat.md",
+      "paraphrase": "jam berapa tim berkumpul tiap awal pekan",
+      "unrelated": "apa ibu kota Australia"
+    },
+    {
+      "language": "zh",
+      "note": "zh/baoxiao.md",
+      "paraphrase": "旅行花的钱怎么拿回来",
+      "unrelated": "长城有多长",
+      "cross": "how do I get my travel costs paid back?"
+    },
+    {
+      "language": "zh",
+      "note": "zh/zhiban.md",
+      "paraphrase": "星期六谁负责看着服务器",
+      "unrelated": "熊猫吃什么"
+    },
+    {
+      "language": "zh",
+      "note": "zh/menjin.md",
+      "paraphrase": "外面的人来公司要办什么手续",
+      "unrelated": "谁发明了造纸术"
+    },
+    {
+      "language": "zh",
+      "note": "zh/shitang.md",
+      "paraphrase": "中午几点可以吃饭",
+      "unrelated": "珠穆朗玛峰有多高",
+      "cross": "what time is lunch served?"
+    }
+  ]
+}

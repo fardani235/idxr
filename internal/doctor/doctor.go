@@ -1102,6 +1102,9 @@ func (d *run) resolveKey() (key, source string) {
 	}
 }
 
+// embeddingModel is the embedding check. When the check can run meaning-based
+// search, its detail ends with the relevance floor a question runs with; see
+// floorDetail.
 func (d *run) embeddingModel() Check {
 	if d.cfg == nil {
 		return skip(CheckEmbedding, noConfiguration)
@@ -1109,62 +1112,121 @@ func (d *run) embeddingModel() Check {
 	if d.cfg.Search.Mode != config.SearchHybrid {
 		return skip(CheckEmbedding, "keyword search is configured")
 	}
+	c, usable := d.embeddingModelState()
+	if usable {
+		c.Detail = strings.TrimSuffix(c.Detail, ".") + d.floorDetail()
+	}
+	return c
+}
+
+// floorDetail is the part of the embedding detail that names the relevance
+// floor of meaning-based search: the value, the embedding model it belongs
+// to, and where it came from, which is the search.min_cosine setting, the
+// table of calibrated models, or the default of a model this build does not
+// know.
+//
+// The model is the one the index records, because a question is scored
+// against the index's vectors. When there is no index, or its record cannot
+// be read or names no model, it is the configured model. It is empty when no
+// model is named at all. The model name can come from an index file, so it
+// is cleaned and shortened.
+func (d *run) floorDetail() string {
+	model, from := d.cfg.ActiveEmbeddingModel(), "the configured model"
+	if d.store != nil {
+		if st, err := d.store.Embedding(); err == nil && st.Model != "" {
+			model, from = st.Model, "the model of the index"
+		}
+	}
+	if strings.TrimSpace(model) == "" {
+		return ""
+	}
+	floor, source := search.EffectiveFloor(d.cfg.Search.MinCosine, model)
+	name := safetext.Truncate(safetext.Line(model), 80)
+	value := strconv.FormatFloat(float64(floor), 'f', 2, 32)
+	if source == search.FloorFromSetting {
+		// The setting is shown as it was written, not rounded.
+		value = config.FormatPrice(d.cfg.Search.MinCosine)
+	}
+	text := fmt.Sprintf("; relevance floor %s for %s, %s", value, name, from)
+	switch source {
+	case search.FloorFromSetting:
+		return text + ": set by search.min_cosine"
+	case search.FloorFromTable:
+		return text + ": from the model table"
+	}
+	return text + ": the default, because this build does not know the model"
+}
+
+// embeddingModelState is the embedding check without the floor. usable says
+// whether meaning-based search can run, so the floor it names is the one a
+// question would use.
+func (d *run) embeddingModelState() (Check, bool) {
 
 	var embedder index.Embedder
 	var label string
 	if d.cfg.Search.EmbeddingBackend == config.EmbedRemote {
 		model := d.cfg.Search.RemoteEmbeddingModel
 		if model == "" {
-			return fail(CheckEmbedding, "the API backend is chosen for embeddings without a model", hintSetup)
+			return fail(CheckEmbedding, "the API backend is chosen for embeddings without a model", hintSetup), false
 		}
 		remote, failure := d.remoteEndpoint()
 		if remote == nil {
-			return fail(CheckEmbedding, failure.Detail, failure.Hint)
+			return fail(CheckEmbedding, failure.Detail, failure.Hint), false
 		}
 		label = model + " at " + remote.Host()
+		embedder = remote.Embedder(model)
+		// The listing is a hint, not a verdict: the endpoint may serve a
+		// model it does not list. The floor is named only when the vectors
+		// in the index are the embedder's, or before the first index.
+		usable := d.store == nil && !d.indexUnread
+		if d.store != nil {
+			if u, _, err := search.VectorState(d.store, embedder); err == nil {
+				usable = u
+			}
+		}
 		switch {
 		case len(d.remoteList) == 0:
-			return warn(CheckEmbedding, label+"; the endpoint lists no models, so it was not verified", "")
+			return warn(CheckEmbedding, label+"; the endpoint lists no models, so it was not verified", ""), usable
 		case !listed(d.remoteList, model):
-			return warn(CheckEmbedding, model+" is not among the "+plural(len(d.remoteList), "model", "models")+" the endpoint lists; it may still work", hintSetup)
+			return warn(CheckEmbedding, model+" is not among the "+plural(len(d.remoteList), "model", "models")+" the endpoint lists; it may still work", hintSetup), usable
 		}
 		label += ", listed by the endpoint"
-		embedder = remote.Embedder(model)
 	} else {
 		model := d.cfg.Search.EmbeddingModel
 		models, err := d.localModels()
 		if err != nil {
-			return warn(CheckEmbedding, model+" cannot be checked: the local service does not answer; keyword search still works", hintServe)
+			return warn(CheckEmbedding, model+" cannot be checked: the local service does not answer; keyword search still works", hintServe), false
 		}
 		found, present := findModel(models, model)
 		switch {
 		case !present:
-			return fail(CheckEmbedding, model+" is not offered by the local service", pullHint(model))
+			return fail(CheckEmbedding, model+" is not offered by the local service", pullHint(model)), false
 		case !found.Embedding:
-			return fail(CheckEmbedding, model+" is offered by the local service, but not as an embedding model", hintSetup)
+			return fail(CheckEmbedding, model+" is offered by the local service, but not as an embedding model", hintSetup), false
 		}
 		local, err := llm.NewLocal(d.cfg.Local.URL)
 		if err != nil {
-			return fail(CheckEmbedding, reason(err), hintSetup)
+			return fail(CheckEmbedding, reason(err), hintSetup), false
 		}
 		embedder, label = local.Embedder(model), model+" (local)"
 	}
 
 	if d.store == nil {
 		if d.indexUnread {
-			return skip(CheckEmbedding, label+"; the index could not be read, so it was not compared")
+			return skip(CheckEmbedding, label+"; the index could not be read, so it was not compared"), false
 		}
-		return ok(CheckEmbedding, label+"; there is no index to compare it with")
+		return ok(CheckEmbedding, label+"; there is no index to compare it with"), true
 	}
 	if stale, err := d.store.Stale(); err == nil && stale != "" {
-		return warn(CheckEmbedding, label+"; the index is out of date: "+safetext.Truncate(safetext.Line(stale), 200), hintIndex)
+		usable, _, _ := search.VectorState(d.store, embedder)
+		return warn(CheckEmbedding, label+"; the index is out of date: "+safetext.Truncate(safetext.Line(stale), 200), hintIndex), usable
 	}
-	_, why, err := search.VectorState(d.store, embedder)
+	usable, why, err := search.VectorState(d.store, embedder)
 	switch {
 	case err != nil:
-		return warn(CheckEmbedding, label+"; the embeddings in the index cannot be read: "+reason(err), hintIndex)
+		return warn(CheckEmbedding, label+"; the embeddings in the index cannot be read: "+reason(err), hintIndex), false
 	case why != "":
-		return warn(CheckEmbedding, label+". "+why, hintIndex)
+		return warn(CheckEmbedding, label+". "+why, hintIndex), usable
 	}
-	return ok(CheckEmbedding, label+", every passage in the index is embedded with it")
+	return ok(CheckEmbedding, label+", every passage in the index is embedded with it"), true
 }

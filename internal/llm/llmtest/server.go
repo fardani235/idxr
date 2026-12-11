@@ -81,6 +81,10 @@ type Server struct {
 	// SplitAt is the size of the pieces an event stream is written in, to
 	// split events across reads. Zero writes whole events.
 	SplitAt int
+	// Vectors, when set, is the embedding of a text in place of Embed: a test
+	// scripts the cosines a question and its passages have. Every vector it
+	// returns must have the same length.
+	Vectors func(text string) []float32
 	// MaxEmbedBatch, when positive, makes the embedding routes answer HTTP
 	// 413 to a request with more inputs than that. Zero accepts any batch; a
 	// negative value rejects every batch, even one input.
@@ -500,6 +504,17 @@ func (s *Server) embedFails(w http.ResponseWriter) bool {
 	return fail
 }
 
+// vector is the embedding of a text: the scripted one when Vectors is set.
+func (s *Server) vector(text string) []float32 {
+	s.mu.Lock()
+	vectors := s.Vectors
+	s.mu.Unlock()
+	if vectors != nil {
+		return vectors(text)
+	}
+	return Embed(text)
+}
+
 func (s *Server) ollamaEmbed(w http.ResponseWriter, r *http.Request) {
 	body := s.record(r)
 	if s.embedWaits(r) || s.embedFails(w) {
@@ -528,7 +543,7 @@ func (s *Server) ollamaEmbed(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([][]float32, len(req.Input))
 	for i, t := range req.Input {
-		out[i] = Embed(t)
+		out[i] = s.vector(t)
 	}
 	json.NewEncoder(w).Encode(map[string]any{"embeddings": out})
 }
@@ -548,7 +563,7 @@ func (s *Server) openaiEmbed(w http.ResponseWriter, r *http.Request) {
 	// Answer in reverse order with explicit positions, as the protocol allows.
 	data := make([]map[string]any, 0, len(req.Input))
 	for i := len(req.Input) - 1; i >= 0; i-- {
-		data = append(data, map[string]any{"index": i, "embedding": Embed(req.Input[i])})
+		data = append(data, map[string]any{"index": i, "embedding": s.vector(req.Input[i])})
 	}
 	json.NewEncoder(w).Encode(map[string]any{"data": data})
 }

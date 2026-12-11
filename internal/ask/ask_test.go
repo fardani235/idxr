@@ -409,7 +409,7 @@ func TestQueryUsesPreviousAndHistoryReachesThePrompt(t *testing.T) {
 		{Question: "what is the base price?", Answer: "It is 10 [1]."},
 		{Question: "is there a discount?", Answer: "The notes do not cover that."},
 	}
-	req := ask.Request{Question: "and why?", Previous: "how is deploy done?", History: history}
+	req := ask.Request{Question: "and why?", Previous: []string{"how is deploy done?"}, History: history}
 	s := found(2)
 	chat := &fakeChat{tokens: []string{"Because [1]."}}
 	run(context.Background(), s, chat, req)
@@ -444,7 +444,7 @@ func TestQueryUsesPreviousAndHistoryReachesThePrompt(t *testing.T) {
 
 func TestQueryWithoutPrevious(t *testing.T) {
 	s := found(1)
-	run(context.Background(), s, nil, ask.Request{Question: "first question", Previous: "  "})
+	run(context.Background(), s, nil, ask.Request{Question: "first question", Previous: []string{"  ", ""}})
 	if want := []string{"first question"}; !reflect.DeepEqual(s.queries, want) {
 		t.Fatalf("queries = %q, want %q", s.queries, want)
 	}

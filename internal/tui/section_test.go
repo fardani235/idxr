@@ -285,21 +285,26 @@ func TestRerankFallbackNote(t *testing.T) {
 	needPdftotext(t)
 	const note = "The passages keep the order the search gave them."
 	cases := []struct {
-		name   string
-		on     bool
-		rank   []string
-		fail   bool
-		limit  bool
-		want   string
-		first  string // the file of source 1
-		ranked bool
+		name string
+		on   bool
+		// rank is the reply as written. swap and keep build one from the
+		// request instead: an order of every candidate the call was shown,
+		// which is more than the sources, with the first two exchanged or
+		// as they came.
+		rank       []string
+		swap, keep bool
+		fail       bool
+		limit      bool
+		want       string
+		first      string // the file of source 1
+		ranked     bool
 	}{
-		{name: "off", rank: []string{"[2,1,3]"}},
-		{name: "ran", on: true, rank: []string{"[2,1,3]"}, ranked: true},
-		{name: "ran unchanged", on: true, rank: []string{"[1,2,3]"}},
+		{name: "off", swap: true},
+		{name: "ran", on: true, swap: true, ranked: true},
+		{name: "ran unchanged", on: true, keep: true},
 		{name: "unreadable", on: true, rank: []string{"I prefer the second one. \x1b[2J<script>"}, want: "Re-ranking returned no usable order. " + note},
 		{name: "failed", on: true, fail: true, want: "Re-ranking failed. " + note},
-		{name: "timeout", on: true, limit: true, rank: []string{"[2,1,3]"}, want: "Re-ranking took longer than its time limit. " + note},
+		{name: "timeout", on: true, limit: true, swap: true, want: "Re-ranking took longer than its time limit. " + note},
 	}
 	var fused []string
 	for _, c := range cases {
@@ -312,6 +317,17 @@ func TestRerankFallbackNote(t *testing.T) {
 					if c.limit {
 						// Longer than the limit the test sets below.
 						time.Sleep(700 * time.Millisecond)
+					}
+					if c.swap || c.keep {
+						n := strings.Count(messages[len(messages)-1].Content, "<passage number=")
+						order := make([]string, n)
+						for i := range order {
+							order[i] = fmt.Sprint(i + 1)
+						}
+						if c.swap && n > 1 {
+							order[0], order[1] = order[1], order[0]
+						}
+						return []string{"[" + strings.Join(order, ",") + "]"}
 					}
 					return c.rank
 				}

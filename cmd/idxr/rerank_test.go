@@ -337,13 +337,13 @@ func TestConfigRerank(t *testing.T) {
 	}
 	r := d.run("config")
 	wantStatus(t, r, exitOK)
-	if !strings.Contains(r.stdout, "search         hybrid, tokenizer unicode, embeddings local, model embed-x, embedding price $0.02 per million tokens, re-ranking off\n") {
+	if !strings.Contains(r.stdout, "search         hybrid, tokenizer unicode, embeddings local, model embed-x, embedding price $0.02 per million tokens, re-ranking off, relevance floor automatic (0)\n") {
 		t.Fatalf("the default is not shown as off:\n%s", r.stdout)
 	}
 
 	r = d.run("config", "set", "--rerank", "on")
 	wantStatus(t, r, exitOK)
-	if !strings.Contains(r.stdout, ", re-ranking on\n") || !strings.HasSuffix(r.stdout, "\nwritten\n") {
+	if !strings.Contains(r.stdout, ", re-ranking on, relevance floor automatic (0)\n") || !strings.HasSuffix(r.stdout, "\nwritten\n") {
 		t.Fatalf("%q", r.stdout)
 	}
 	if raw := d.rawConfig(); raw["search"].(map[string]any)["rerank"] != "on" {
@@ -368,16 +368,16 @@ func TestConfigRerank(t *testing.T) {
 	}
 	// The flag and the variable lay over the file for one run, the flag last.
 	r = d.run("config", "--rerank", "off")
-	if wantStatus(t, r, exitOK); !strings.Contains(r.stdout, ", re-ranking off\n") || !strings.Contains(r.stdout, "overrides      --rerank\n") {
+	if wantStatus(t, r, exitOK); !strings.Contains(r.stdout, ", re-ranking off, relevance floor automatic (0)\n") || !strings.Contains(r.stdout, "overrides      --rerank\n") {
 		t.Fatalf("%q", r.stdout)
 	}
 	d.environ["IDXR_RERANK"] = "off"
 	r = d.run("config")
-	if wantStatus(t, r, exitOK); !strings.Contains(r.stdout, ", re-ranking off\n") || !strings.Contains(r.stdout, "overrides      IDXR_RERANK\n") {
+	if wantStatus(t, r, exitOK); !strings.Contains(r.stdout, ", re-ranking off, relevance floor automatic (0)\n") || !strings.Contains(r.stdout, "overrides      IDXR_RERANK\n") {
 		t.Fatalf("%q", r.stdout)
 	}
 	r = d.run("config", "--rerank", "on")
-	if wantStatus(t, r, exitOK); !strings.Contains(r.stdout, ", re-ranking on\n") {
+	if wantStatus(t, r, exitOK); !strings.Contains(r.stdout, ", re-ranking on, relevance floor automatic (0)\n") {
 		t.Fatalf("%q", r.stdout)
 	}
 	d.environ = map[string]string{}

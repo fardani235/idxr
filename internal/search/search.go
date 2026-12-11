@@ -31,16 +31,37 @@ type Options struct {
 	// have other files to draw from when one file leads both rankings.
 	Candidates int
 	// MinCosine is the relevance floor for meaning-based results. A chunk
-	// below it is not returned even when it is the closest one.
+	// below it is not returned even when it is the closest one. 0 means
+	// automatic: the floor follows the embedding model that produced the
+	// vectors in the index, read when the question is asked; see FloorFor.
+	// A value above 0 is the floor whatever the model.
 	MinCosine float32
 	// RRFK is the reciprocal rank fusion constant.
 	RRFK int
 }
 
 // DefaultOptions returns the starting values. The keyword floor is a match on
-// at least one question word that is not a stop word.
+// at least one question word that is not a stop word; the meaning-based floor
+// follows the embedding model.
 func DefaultOptions() Options {
-	return Options{TopK: 6, Candidates: 60, MinCosine: 0.5, RRFK: 60}
+	return Options{TopK: 6, Candidates: 60, MinCosine: 0, RRFK: 60}
+}
+
+// normalizedOptions fills the fields that were not set from the defaults. A
+// zero MinCosine is meaningful (the floor follows the model) and is kept.
+func (e *Engine) normalizedOptions() Options {
+	opts := e.Options
+	d := DefaultOptions()
+	if opts.TopK <= 0 {
+		opts.TopK = d.TopK
+	}
+	if opts.Candidates <= 0 {
+		opts.Candidates = d.Candidates
+	}
+	if opts.RRFK <= 0 {
+		opts.RRFK = d.RRFK
+	}
+	return opts
 }
 
 // Hit is a retrieved chunk and how it was found.
@@ -58,6 +79,12 @@ type Result struct {
 	// one section and MaxPerFile from one file, in the diversity order, and
 	// at most TopK of them.
 	Hits []Hit
+	// Candidates are the merged passages before the caps and the diversity
+	// order: the fused order, best first, and at most MaxCandidates of them.
+	// A caller that re-orders passages orders these and then calls Select;
+	// one that does not uses Hits. Every hit is among the candidates when
+	// there are no more than MaxCandidates passages in all.
+	Candidates []Hit
 	// Dropped are the candidates set aside because their section or their
 	// file already had its share, in rank order. They are not sources.
 	Dropped []Hit
@@ -119,23 +146,92 @@ func (e *Engine) VectorIndex() vecindex.Kind {
 // index, and if not, a sentence saying why. It names the recorded model when
 // the configured one differs.
 func VectorState(store *index.Store, e index.Embedder) (usable bool, why string, err error) {
+	_, usable, why, err = vectorState(store, e)
+	return usable, why, err
+}
+
+// vectorState is VectorState, and the embedding record it was decided from.
+// When usable is true the record's model is the embedder's: the vectors a
+// question is scored against are that model's, and the floor is chosen for
+// it.
+func vectorState(store *index.Store, e index.Embedder) (st index.EmbeddingState, usable bool, why string, err error) {
 	if e == nil {
-		return false, "", nil
+		return st, false, "", nil
 	}
-	st, err := store.Embedding()
+	st, err = store.Embedding()
 	if err != nil {
-		return false, "", err
+		return st, false, "", err
 	}
 	switch {
 	case st.Model == "" || st.Vectors == 0:
-		return false, "Meaning-based search is unavailable: the index holds no embeddings yet. Re-index to compute them.", nil
+		return st, false, "Meaning-based search is unavailable: the index holds no embeddings yet. Re-index to compute them.", nil
 	case st.Model != e.Model() || st.Backend != e.Backend():
-		return false, fmt.Sprintf("Meaning-based search is unavailable: the index was embedded with %s (%s) and the configured model is %s (%s). Re-index to re-embed.",
+		return st, false, fmt.Sprintf("Meaning-based search is unavailable: the index was embedded with %s (%s) and the configured model is %s (%s). Re-index to re-embed.",
 			safetext.Line(st.Model), safetext.Line(st.Backend), safetext.Line(e.Model()), safetext.Line(e.Backend())), nil
 	case st.Vectors < st.Chunks:
-		return true, fmt.Sprintf("Meaning-based search covers %d of %d chunks. Re-index to embed the rest.", st.Vectors, st.Chunks), nil
+		return st, true, fmt.Sprintf("Meaning-based search covers %d of %d chunks. Re-index to embed the rest.", st.Vectors, st.Chunks), nil
 	}
-	return true, "", nil
+	return st, true, "", nil
+}
+
+// floorOf is the relevance floor for vectors of the given model under opts:
+// the option when it is above zero, else the model's floor.
+func floorOf(opts Options, model string) (float32, FloorSource) {
+	if opts.MinCosine > 0 {
+		return opts.MinCosine, FloorFromSetting
+	}
+	return EffectiveFloor(0, model)
+}
+
+// Floor is the relevance floor the next meaning-based question runs with,
+// the embedding model it was chosen for, and where it came from. The model
+// is the one the index records, because its vectors are the ones scored;
+// before the first indexing run it is the configured model, and "" for
+// keyword search. The model name can come from an index file: a caller that
+// shows it cleans it first.
+func (e *Engine) Floor() (floor float32, model string, source FloorSource, err error) {
+	if e.Embedder == nil {
+		floor, source = floorOf(e.normalizedOptions(), "")
+		return floor, "", source, nil
+	}
+	if e.Store != nil {
+		st, err := e.Store.Embedding()
+		if err != nil {
+			return 0, "", "", err
+		}
+		model = st.Model
+	}
+	if model == "" && e.Embedder != nil {
+		model = e.Embedder.Model()
+	}
+	opts := e.normalizedOptions()
+	floor, source = floorOf(opts, model)
+	return floor, model, source, nil
+}
+
+// EmbedQuestion embeds one question as a search embeds it, cut to
+// MaxQueryRunes. It is what the calibration measures a floor with.
+func EmbedQuestion(ctx context.Context, e index.Embedder, question string) ([]float32, error) {
+	vectors, err := embedQuery(ctx, e, question)
+	if err != nil {
+		return nil, err
+	}
+	if len(vectors) != 1 {
+		return nil, fmt.Errorf("the backend returned %d embeddings for one question", len(vectors))
+	}
+	return vectors[0], nil
+}
+
+// embedQuery embeds a question as a document is embedded.
+//
+// The text is cut to MaxQueryRunes first. A retrieval query carries earlier
+// questions after the current one, and a stored question can be long; the
+// current question leads the text, so it is what is kept. Without the bound a
+// long conversation could send a backend more than it accepts, and a refused
+// request turns meaning-based search off for the run.
+func embedQuery(ctx context.Context, e index.Embedder, question string) ([][]float32, error) {
+	question = cutRunes(question, MaxQueryRunes)
+	return e.Embed(ctx, []string{question})
 }
 
 // Search retrieves the chunks for a question. The filters in the question
@@ -155,10 +251,7 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 // cannot apply it. Fusion and the diversity order then see only what matched.
 // A filtered query with no word to search for is a *FilterError.
 func (e *Engine) SearchQuery(ctx context.Context, q Query) (Result, error) {
-	opts := e.Options
-	if opts.TopK <= 0 {
-		opts = DefaultOptions()
-	}
+	opts := e.normalizedOptions()
 	res := Result{Mode: ModeKeyword}
 	filtered := !q.Filter.Empty()
 	if filtered && len(words(q.Text)) == 0 {
@@ -205,10 +298,12 @@ func (e *Engine) SearchQuery(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	res.Hits, res.Dropped, err = e.diversify(ctx, Fuse(keyword, vector, opts.RRFK), opts.TopK)
+	fused := Fuse(keyword, vector, opts.RRFK)
+	res.Hits, res.Dropped, err = e.diversify(ctx, fused, opts.TopK)
 	if err != nil {
 		return Result{Mode: res.Mode}, err
 	}
+	res.Candidates = fused[:min(len(fused), MaxCandidates):min(len(fused), MaxCandidates)]
 	res.Filters = q.Filter
 	return res, nil
 }
@@ -245,26 +340,28 @@ func (e *Engine) vectorSearch(ctx context.Context, question string, f index.Filt
 	if !f.Empty() {
 		return e.filteredVectorSearch(ctx, question, f, opts)
 	}
-	usable, why, err := VectorState(e.Store, e.Embedder)
+	st, usable, why, err := vectorState(e.Store, e.Embedder)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if !usable {
 		return nil, why, false, nil
 	}
+	// The vectors are the recorded model's, so the floor is that model's.
+	floor, _ := floorOf(opts, st.Model)
 	disable := func(what string, err error) ([]vec.Scored, string, bool, error) { return e.disable(ctx, what, err) }
 	idx, err := e.openIndex()
 	if err != nil {
 		return disable("The vector index", err)
 	}
-	vectors, err := e.Embedder.Embed(ctx, []string{question})
+	vectors, err := embedQuery(ctx, e.Embedder, question)
 	if err == nil && (len(vectors) != 1 || vec.Validate(vectors[0], idx.Dims()) != nil) {
 		err = fmt.Errorf("the backend returned an unusable embedding")
 	}
 	if err != nil {
 		return disable("Embedding backend "+safetext.Line(e.Embedder.Address()), err)
 	}
-	scored, err = idx.TopK(ctx, vectors[0], opts.Candidates, opts.MinCosine)
+	scored, err = idx.TopK(ctx, vectors[0], opts.Candidates, floor)
 	if err != nil {
 		return disable("The vector index", err)
 	}
@@ -276,26 +373,23 @@ func (e *Engine) vectorSearch(ctx context.Context, question string, f index.Filt
 // are scanned exactly. A failure turns meaning-based search off for the run,
 // as it does on the unfiltered path.
 func (e *Engine) filteredVectorSearch(ctx context.Context, question string, f index.Filter, opts Options) (scored []vec.Scored, notice string, ran bool, err error) {
-	usable, why, err := VectorState(e.Store, e.Embedder)
+	st, usable, why, err := vectorState(e.Store, e.Embedder)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if !usable {
 		return nil, why, false, nil
 	}
+	floor, _ := floorOf(opts, st.Model)
 	disable := func(what string, err error) ([]vec.Scored, string, bool, error) { return e.disable(ctx, what, err) }
-	st, err := e.Store.Embedding()
-	if err != nil {
-		return disable("The vector scan", err)
-	}
-	vectors, err := e.Embedder.Embed(ctx, []string{question})
+	vectors, err := embedQuery(ctx, e.Embedder, question)
 	if err == nil && (len(vectors) != 1 || vec.Validate(vectors[0], st.Dims) != nil) {
 		err = fmt.Errorf("the backend returned an unusable embedding")
 	}
 	if err != nil {
 		return disable("Embedding backend "+safetext.Line(e.Embedder.Address()), err)
 	}
-	scored, err = e.Store.ScoreFilteredVectors(ctx, f, vectors[0], opts.Candidates, opts.MinCosine)
+	scored, err = e.Store.ScoreFilteredVectors(ctx, f, vectors[0], opts.Candidates, floor)
 	if err != nil {
 		return disable("The vector scan", err)
 	}
@@ -332,6 +426,27 @@ func (e *Engine) openIndex() (vecindex.Index, error) {
 	}
 	e.vindex = idx
 	return idx, nil
+}
+
+// MaxQueryRunes is the most characters of a retrieval query that are embedded:
+// three questions of the length a command accepts. A longer text is cut at a
+// character boundary.
+const MaxQueryRunes = 6000
+
+// cutRunes is s cut to at most n characters. Bytes that are not valid text
+// count as one character each.
+func cutRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == n {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 // Fuse merges two rankings with reciprocal rank fusion: each list adds

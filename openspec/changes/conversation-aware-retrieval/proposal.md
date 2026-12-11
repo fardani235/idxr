@@ -26,8 +26,6 @@ the prompt.
   still become a source.
 - A question's retrieval uses the previous two questions, the same two
   exchanges the prompt carries, so a chain of follow-ups keeps its subject.
-- An embedding model that documents a query instruction uses it for questions,
-  and not for documents.
 - The evaluation suite uses the same floor and cap contract as the chat, and its
   baseline is refreshed for the change.
 - A regression test reproduces the two-turn dialogue over a fixture, and a
@@ -50,9 +48,8 @@ None.
 ## Impact
 
 - `internal/search` (the floor, the candidate contract, the live floor test),
-  `internal/ask` (the pipeline and the no-model path), `internal/llm` (the query
-  instruction), `internal/index` (the optional query form of the embedder),
-  `internal/config` (the setting), `internal/session` (the effective floor),
+  `internal/ask` (the pipeline and the no-model path), `internal/llm` (the
+  two-question retrieval query), `internal/config` (the setting), `internal/session` (the effective floor),
   `internal/doctor` (the floor line), `internal/conversation` (the stored
   previous questions), `internal/eval` (the floor, the cap contract, and the
   baseline), `internal/tui` and `cmd/idxr` (the follow-up query and the setting

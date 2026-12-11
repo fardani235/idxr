@@ -21,12 +21,16 @@ see [Workspaces](#workspaces).
   and no network. The keyword tokenizer is a setting: English stemming, whole
   words of any language, or substrings.
 - Optionally searches by meaning with a local Ollama embedding model or a remote
-  embedding endpoint, and merges both result lists.
+  embedding endpoint, and merges both result lists. The relevance floor of
+  that search follows the embedding model, and is a setting.
 - Keeps one long section or one file from filling an answer: at most 2
   passages of a section and 3 of a file, with near-duplicates moved behind
   different material.
-- Optionally has the chat model order the passages against the question
-  before it answers, and falls back to the search's order when that fails.
+- Optionally has the chat model order the candidate passages against the
+  question before the caps choose the sources, and falls back to the
+  search's order when that fails.
+- Searches a follow-up question together with the two questions before it,
+  so a question that leaves out its subject still finds it.
 - Shows the model the whole section a passage sits in when the section is
   short enough, while the citation still names the passage.
 - Answers through a local Ollama chat model or an OpenAI-compatible endpoint.
@@ -366,7 +370,7 @@ from the search's. `rerank_notice` is empty then, and also when re-ranking
 is off, when there is no chat model, and when fewer than two passages were
 found. Otherwise it is the reason the call did not order the passages, one
 of three codes: `timeout`, `failed`, or `unreadable`. The answer is then
-written from the passages in the order the search gave them, the status is
+written from the sources the search chose, in its order, the status is
 whatever the answer earns, and `warnings` holds one sentence about it. Both
 keys are in every `ask` document.
 
@@ -797,7 +801,7 @@ configuration  /home/you/.config/idxr/config.json, version 2
 workspaces     default  /home/you/notes  (active)
 folder         /home/you/notes
 chat           none, context window automatic (0)
-search         keyword, tokenizer english, embedding price not set (0), re-ranking off
+search         keyword, tokenizer english, embedding price not set (0), re-ranking off, relevance floor automatic (0)
 local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
@@ -817,7 +821,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0,"min_cosine":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -860,6 +864,7 @@ their flags. A variable that is empty is not set.
 | `IDXR_TOKENIZER` | `--tokenizer` | `search.tokenizer` | `english`, `unicode`, `trigram`; see [The keyword tokenizer](#the-keyword-tokenizer) |
 | `IDXR_RERANK` | `--rerank` | `search.rerank` | `off`, `on`; `off` is the default; see [How passages are chosen](#how-passages-are-chosen) |
 | `IDXR_EMBED_PRICE` | `--embed-price` | `search.embedding_price_per_million` | US dollars per million embedding tokens, 0 to 1000000; 0 means not set; see [The embedding estimate](#the-embedding-estimate) |
+| `IDXR_MIN_COSINE` | `--min-cosine` | `search.min_cosine` | the relevance floor of meaning-based search, 0 to 1; 0 is automatic: the floor follows the embedding model; see [The relevance floor](#the-relevance-floor) |
 | `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
 
@@ -1143,9 +1148,10 @@ refuses any index of a newer layout; it would otherwise search a `unicode` or
 
 A search finds candidates: up to 60 by keyword and, with meaning-based
 search, up to 60 by meaning, merged into one ranking by reciprocal rank
-fusion. Before any of them becomes a source of an answer, three things
-happen. The first always does; the second is a setting; the third depends on
-the size of the section.
+fusion. A passage is found by meaning only when its cosine to the question
+reaches [the relevance floor](#the-relevance-floor). Before any candidate
+becomes a source of an answer, three things happen. The first always does;
+the second is a setting; the third depends on the size of the section.
 
 **One section and one file cannot fill the answer.** The merged ranking is
 walked best first, and at most 2 passages are kept from one section and at
@@ -1175,24 +1181,34 @@ and the question is answered as usual.
 ```
 
 With `search.rerank` on and a chat model configured, idxr makes one extra
-request to that chat model before the answer: the question and the passages,
-each cut to 600 characters, with the instruction to return their numbers in
-order of usefulness. The passages then go into the prompt in that order.
+request to that chat model before the answer: the question and the candidate
+passages, each cut to 600 characters, with the instruction to return their
+numbers in order of usefulness. The candidates are the first 20 passages of
+the merged ranking, before the section and file caps. The caps then apply to
+the order the model returned, and the sources are the first 6 passages of
+that order that pass them, in that order; the diversity order above is not
+applied to it. So a passage the merged ranking put fourth in its file, which
+the file cap would have set aside, is a source when the model ranks it above
+one of the three, and that one is set aside in its place.
 The request goes where the answer's request goes and to no other place, and
-it can only reorder the passages the search returned; it adds none.
+it can only reorder passages the search found; it adds none. When the caps
+leave room, the search's own sources beyond the twenty follow and fill it.
 
 The call is bounded. It orders at most 20 passages, it is given 2 minutes,
 which a local model that is not loaded yet may need, and its reply is read
-up to 16 KiB. The reply counts as an order only when it names every passage
-exactly once. When the call fails, takes longer, or returns anything else,
-the passages keep the order the search gave them and the question is
-answered all the same. The chat then shows a note, and `ask` writes a
-warning and one of three codes in `rerank_notice`:
+up to 16 KiB. A request is never sent past the model's context window: when
+the 20 do not all fit, the call orders the first ones that do, and the rest
+keep their place in the merged ranking behind them. The reply counts as an
+order only when it names every passage it was shown exactly once. When the
+call fails, takes longer, or returns anything else, the sources are the ones
+the search chose, the merged ranking with the caps and the diversity order,
+and the question is answered all the same. The chat then shows a note, and
+`ask` writes a warning and one of three codes in `rerank_notice`:
 
 | Code | The call |
 | --- | --- |
 | `timeout` | did not finish within 2 minutes |
-| `failed` | was refused or broke off, after the usual retries, or was larger than the model's context window and was not sent |
+| `failed` | was refused or broke off, after the usual retries, or the model's context window holds fewer than two of the passages, and nothing was sent |
 | `unreadable` | returned something that is not an order of exactly these passages |
 
 The note and the code are fixed words. Nothing the model or the endpoint
@@ -1217,6 +1233,97 @@ of sources, and the `citations` of `ask --json` are the passage that was
 found, with its own lines and text. The source view opens the file at the
 section and marks the passage in it, so what the model read and what you
 check are on one screen.
+
+### The relevance floor
+
+Meaning-based search returns a passage only when its cosine to the question
+reaches a floor. A passage below it is not found by meaning, even when it is
+the closest one, so a question about nothing in the notes finds nothing
+instead of the nearest passage. A keyword match is not held to the floor.
+
+Embedding models put their scores on different scales, so the floor follows
+the model that produced the vectors in the index:
+
+| Embedding model, by the start of its name | Floor |
+| --- | --- |
+| `nomic-embed-text` | 0.50 |
+| `qwen3-embedding`, `qwen/qwen3-embedding` | 0.37 |
+| any other | 0.40 |
+
+The name is compared without regard to case, and the longest matching start
+decides. The model is the one the index records, not the one the
+configuration names: after the embedding model is changed and before the
+next `idxr index`, the index still holds the old model's vectors, and those
+are not scored at all; see [The index over time](#the-index-over-time).
+
+To set the floor yourself, for a model that is not in the table or a corpus
+that needs another value:
+
+```sh
+./idxr config set --min-cosine 0.35
+```
+
+The setting is `search.min_cosine`, also `IDXR_MIN_COSINE`: a number from 0
+to 1. Above 0 it is the floor whatever the model; `--min-cosine 0`, the
+default, makes it follow the model again. `idxr doctor` names the floor in
+use, the model it belongs to, and whether it came from the setting, the
+table, or the default; see [Checking the machine](#checking-the-machine).
+
+**How the table was measured.** `testdata/calibration` holds twelve short
+notes in English, Indonesian, and Chinese. Each has a paraphrase that shares
+no word with it, so only its meaning can find it, and a question about
+nothing in the corpus. A floor sits above the highest score of an unrelated
+question and below the lowest score of a paraphrase, by 0.02 at least:
+
+| Model | Lowest paraphrase | Highest unrelated | Floor | Measured |
+| --- | --- | --- | --- | --- |
+| `nomic-embed-text`, English | 0.578 | 0.466 | 0.50 | 2026-12-11 |
+| `qwen/qwen3-embedding-8b`, all three languages | 0.437 | 0.312 | 0.37 | 2026-12-11 |
+
+The records are in `internal/search/calibration.go`, and a unit test fails
+when a floor is moved outside them. `make live` measures the local models
+again, and `IDXR_LIVE_REMOTE=1 go test ./internal/search -run
+TestLiveCalibration` the embedding model of the configured API endpoint; it
+sends the calibration corpus and its questions there and nothing else.
+
+Two limits were found and are recorded, not hidden:
+
+- **`nomic-embed-text` does not separate Indonesian or Chinese.** It was
+  trained on English. In those languages a question about nothing in the
+  notes scores up to 0.77 against a passage of the same language, above real
+  paraphrases at 0.61, so no floor fits: unrelated questions find passages,
+  and the 0.50 floor is the one that separates English. For notes in other
+  languages use a multilingual embedding model.
+- **The 0.40 default is not measured.** It is a middle value for a model
+  whose scale is not known. If such a model returns passages for questions
+  the notes do not cover, raise `search.min_cosine`; if it misses passages
+  that say the answer in other words, lower it.
+
+### Follow-up questions
+
+A question is searched together with the two questions before it, newest
+first and each once, so "who is the chairman?" after "what is ikagai?" is
+searched as "who is the chairman? what is ikagai?", and "and the secretary?"
+after both still names the organisation. They are the questions of the same
+two exchanges the prompt carries. The chat uses the last two questions of
+the transcript, whatever they ended as, and `idxr ask --session` the last two
+of the stored conversation. Filters are taken from the current question
+only. The text that is embedded is cut at 6000 characters, and the current
+question comes first, so it is what is kept.
+
+Whether a follow-up finds its answer still depends on the ranking. In the
+case this was built for, the name of the chairman is a row of a table, the
+question says "chairman" and the table says "Ketua", and the merged ranking
+puts three other passages of the same page ahead of the table. The file cap
+then sets the table aside. **With re-ranking on, the model sees the table
+among the candidates, ranks it first, and the answer cites it. With
+re-ranking off, the answer says the notes do not name a chairman.** That is
+a known limit: a follow-up whose answer the merged ranking puts past a cap
+needs `search.rerank` on.
+
+Earlier questions can also pull in passages about what was asked before.
+Only two are used, and the model is told to answer the current question from
+its sources.
 
 ## Narrowing a question
 
@@ -1508,6 +1615,25 @@ local service`, `from the table of known models`, or `the fallback`, which
 means the window is not known and 8192 is used; see
 [The token budget](#the-token-budget).
 
+With meaning-based search configured, the embedding model line ends with the
+relevance floor a question runs with, the embedding model it belongs to, and
+where it came from:
+
+```text
+ok    embedding model  nomic-embed-text (local), every passage in the index is embedded with it; relevance floor 0.50 for nomic-embed-text, the model of the index: from the model table
+```
+
+The model is `the model of the index` once the folder is indexed, because a
+question is scored against the index's vectors, and `the configured model`
+before that. The source is one of `from the model table`, `set by
+search.min_cosine`, or `the default, because this build does not know the
+model`; see [The relevance floor](#the-relevance-floor). When the configured
+model is not the one the index was embedded with, the check is a warning
+that names both, and it names no floor, because no question runs with one.
+The same is true when the index holds no embeddings yet or the model cannot
+be checked; the line then says why. The line is part of the check's detail:
+the report has the fields it had.
+
 `doctor` examines the settings the commands run with: the file under the
 `IDXR_` variables of [Configuration](#configuration). When a variable is
 set, the configuration check names it.
@@ -1603,9 +1729,13 @@ search. The setup screen states the two cases where text is sent out:
 - **API key chat backend:** each question and the passages retrieved for it go
   to the endpoint. A passage can be sent as the whole section it sits in, up
   to 2000 characters of the same file. With `search.rerank` on, the question
-  and the first 600 characters of each passage are sent to the same endpoint
-  once more, before the answer.
-- **Remote embeddings:** the text of every indexed file goes to the endpoint.
+  and the first 600 characters of each candidate passage, up to 20 of them,
+  are sent to the same endpoint once more, before the answer. That is more
+  passages than the answer's prompt holds: the candidates are the passages
+  the sources are then chosen from.
+- **Remote embeddings:** the text of every indexed file goes to the endpoint,
+  and so does each question when it is asked, together with the two
+  questions before it in the conversation.
 
 idxr only sends data out under a configuration you confirmed in the setup
 screen on this machine. If the configuration file is edited by hand, copied
@@ -2339,6 +2469,17 @@ are added, and nothing is read or embedded again.
   better than the search's, or nothing usable, which falls back. A local
   model that takes more than 2 minutes to load times out on the first
   question and is usually loaded for the next.
+- **A follow-up can need re-ranking.** A question is searched with the two
+  before it, but the caps apply to the merged ranking unless a re-ranking
+  call orders the candidates first. An answer that the merged ranking puts
+  past the file cap, such as a table row in a long page that the question
+  names in another language, is found only with `search.rerank` on; see
+  [Follow-up questions](#follow-up-questions).
+- **The relevance floor is per embedding model, and measured for two.**
+  `nomic-embed-text` separates English and does not separate Indonesian or
+  Chinese; an unlisted model runs with an unmeasured default of 0.40; see
+  [The relevance floor](#the-relevance-floor). A question on its own whose
+  best passage is below the floor still finds nothing.
 - **The diversity order needs stored embeddings.** With keyword search only,
   near-duplicates are not recognised and stay next to each other; the caps
   are all that applies.
@@ -2405,9 +2546,21 @@ are added, and nothing is read or embedded again.
   reply is read as a list of passage numbers and as nothing else: it is
   accepted only when it names every passage exactly once, it is read up to a
   fixed size, and none of its text is shown, stored, or passed on. A note
-  that contains instructions can therefore at most change the order of
-  passages that were retrieved anyway, or make the call fall back. A passage
-  cannot close its own wrapper in that request or open another one.
+  that contains instructions can therefore at most change the order of the
+  candidate passages, and with it which of them the section and file caps
+  keep as sources, or make the call fall back. Every candidate is a passage
+  the search found for the question, at most 20 of them; the call can bring
+  none in from outside them, and the caps and the limit of 6 sources apply
+  to whatever order it returns. A passage cannot close its own wrapper in
+  that request or open another one.
+- The relevance floor of an embedding model is chosen from the model's name
+  by a fixed table in the program. The name is read from the index or the
+  configuration and is only compared; it is never made part of a request,
+  and nothing from a note, a question, or a backend can change a floor. `search.min_cosine` is checked as a
+  number from 0 to 1 wherever it comes from, and a value that is not one
+  stops the command. The text embedded for a question is cut at 6000
+  characters, so a long stored conversation cannot grow a request without
+  bound.
 - A section offered to the model is rebuilt from the passages in the index,
   not read from the folder again, and only when the passages join exactly
   from the section's first character to its last. An index that was damaged
@@ -2595,8 +2748,13 @@ comes back. The reserved words are listed in the `comment` field of
 
 **What is measured.** The run indexes a temporary copy of the notes, so the
 index in your cache is never touched, and asks every question through the same
-service the program uses. The search returns 20 passages instead of the usual
-6, and both recall figures are read from that one result.
+service the program uses, with the program's own retrieval options: the
+sources are capped and at most 6. The default run is keyword-only, so it
+applies no relevance floor; the live run uses the model's floor, as the chat
+does. Neither run reads `search.min_cosine`. Both recall figures and the
+reciprocal rank are read from the candidates of that one search, its first 20
+passages in merged order before the caps; citation precision is read from the
+sources.
 
 | Metric | Meaning |
 | --- | --- |
@@ -2610,6 +2768,11 @@ the default run the answer is scripted: a stand-in for the model reads the
 numbered sources of the prompt and cites every one of them. Citation precision
 is then a figure about the prompt, the share of what the model is shown that
 is relevant, and not about a model.
+
+The deterministic baseline was recorded again when the run moved to the
+program's options: recall and the reciprocal rank stayed where they were
+(0.95, 1, and 0.89), and citation precision went from 0.31 to 0.45, because
+a prompt now holds the 6 capped sources of the chat and not 20 passages.
 
 **The baseline.** `testdata/eval/baseline.json` holds, for each mode, the
 metrics and how far each may drop. A run fails when a metric is below its

@@ -80,8 +80,8 @@ func TestEvalDeterministic(t *testing.T) {
 		}
 		most = max(most, len(q.Retrieved))
 	}
-	if most != evalOptions.TopK {
-		t.Errorf("the most passages a question returned is %d; the corpus must be able to return %d", most, evalOptions.TopK)
+	if most != recallDepth {
+		t.Errorf("the most passages a question returned is %d; the corpus must be able to return %d", most, recallDepth)
 	}
 	if len(art.Questions) != 26 {
 		t.Errorf("the run asked %d questions; the corpus holds 26", len(art.Questions))

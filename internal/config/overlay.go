@@ -24,6 +24,9 @@ type Overrides struct {
 	// EmbeddingPrice is the number as it was written, so a value that is not
 	// a number is reported with the flag that gave it.
 	EmbeddingPrice *string
+	// MinCosine is the number as it was written, so a value that is not a
+	// number is reported with the flag that gave it.
+	MinCosine *string
 	// ContextTokens is the number as it was written, so a value that is not
 	// a number is reported with the flag that gave it.
 	ContextTokens *string
@@ -83,6 +86,21 @@ func setEmbeddingPrice(cfg *Config, v string) error {
 	return nil
 }
 
+// setMinCosine reads search.min_cosine from text, in the form a price has:
+// digits with an optional fraction. A negative number is read, so that
+// Normalize refuses it with the range named.
+func setMinCosine(cfg *Config, v string) error {
+	m, err := strconv.ParseFloat(v, 64)
+	if err != nil || !priceText.MatchString(v) {
+		return fmt.Errorf("%s is not a number from 0 to 1", strconv.Quote(safetext.Truncate(v, 40)))
+	}
+	if m == 0 {
+		m = 0 // "-0" is zero, and is written as 0
+	}
+	cfg.Search.MinCosine = m
+	return nil
+}
+
 // overlayFields are the settings the environment and the flags can set. The
 // credential names and the chunk settings are not among them: they are set in
 // the file only, and the API key is never a setting.
@@ -117,6 +135,8 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.Rerank }, func(c *Config) *string { return &c.Search.Rerank }, nil},
 	{"search.embedding_price_per_million", "IDXR_EMBED_PRICE", "--embed-price",
 		func(o *Overrides) *string { return o.EmbeddingPrice }, nil, setEmbeddingPrice},
+	{"search.min_cosine", "IDXR_MIN_COSINE", "--min-cosine",
+		func(o *Overrides) *string { return o.MinCosine }, nil, setMinCosine},
 	{"mail.address", "IDXR_MAIL_ADDRESS", "--mail-address",
 		func(o *Overrides) *string { return o.MailAddress }, func(c *Config) *string { return &c.Mail.Address }, nil},
 	{"mail.folder", "IDXR_MAIL_FOLDER", "--mail-folder",

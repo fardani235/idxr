@@ -3,7 +3,11 @@
 # The build needs Go 1.26 or newer. Every build here sets CGO_ENABLED=0, so
 # the result is a static binary. Three targets need something extra:
 #   e2e    needs tmux and pdftotext
-#   live   needs a running Ollama with the chat and embedding models
+#   live   needs a running Ollama with the chat and embedding models; it also
+#          calibrates the relevance floor of the installed embedding models.
+#          IDXR_LIVE_REMOTE=1 go test ./internal/search -run TestLiveCalibration
+#          does the same for the embedding model of the configured API
+#          endpoint, and sends it the calibration corpus and nothing else
 #   live-mail needs a Gmail address and app password in IDXR_MAIL_ADDRESS
 #          and IDXR_MAIL_PASSWORD; it reads the account and changes nothing
 #   spec-* need the openspec command

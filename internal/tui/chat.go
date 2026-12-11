@@ -260,11 +260,12 @@ func (a *App) ask(question string) tea.Cmd {
 	if a.engine == nil {
 		return nil
 	}
-	previous := ""
-	for i := len(a.tr.items) - 1; i >= 0; i-- {
+	// The questions before this one, newest first, for retrieval: the last
+	// two that are questions, whatever they ended as. A notice is not one.
+	var previous []string
+	for i := len(a.tr.items) - 1; i >= 0 && len(previous) < llm.MaxPreviousQuestions; i-- {
 		if !a.tr.items[i].notice {
-			previous = a.tr.items[i].question
-			break
+			previous = append(previous, a.tr.items[i].question)
 		}
 	}
 	var history []llm.Exchange
