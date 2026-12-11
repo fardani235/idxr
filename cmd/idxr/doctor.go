@@ -15,17 +15,18 @@ Usage:
 
 It checks the runtime, the configuration, the workspaces, the folder,
 pdftotext, the index, free disk space, the local model service, the chat
-model, and the embedding model. It runs without a configuration: that is then
-the failed check, and the checks that need one are skipped. It examines the
-active workspace; --workspace NAME, or IDXR_WORKSPACE, examines another, and
---folder examines a folder that is in no workspace. Another workspace whose
-folder is missing is reported as skip.
+model, the embedding model, and the egress log. It runs without a
+configuration: that is then the failed check, and the checks that need one
+are skipped. It examines the active workspace; --workspace NAME, or
+IDXR_WORKSPACE, examines another, and --folder examines a folder that is in no
+workspace. Another workspace whose folder is missing is reported as skip.
 
 doctor changes nothing: it does not create or update the index, write the
-configuration, or touch the folder. It sends no note text, question, or file
-name anywhere. A remote endpoint is asked for its model list only, and only
-when sending to it was confirmed in the setup screen for the folder; the
-configured model names are compared with that list.
+configuration, or touch the folder. It reads the egress log without a lock, a
+mode change, or a state directory created for it. It sends no note text,
+question, or file name anywhere. A remote endpoint is asked for its model list
+only, and only when sending to it was confirmed in the setup screen for the
+folder; the configured model names are compared with that list.
 
 With meaning-based search configured and available, the embedding model line
 ends with the relevance floor a question runs with, the embedding model it

@@ -603,7 +603,7 @@ func TestHeadlessDoctor(t *testing.T) {
 	r = m.run("", "doctor", "--json")
 	wantStatus(t, r, exitFailure)
 	doc, keys := document(t, r.stdout)
-	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 10 {
+	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 11 {
 		t.Fatalf("%v", doc)
 	}
 	// Not even the configuration or cache directory was created.
@@ -758,7 +758,7 @@ func TestReadmeDoctorSection(t *testing.T) {
 		outputs[command] = stdout.String()
 	}
 
-	// The text example has the lines of a real report: the nine checks in
+	// The text example has the lines of a real report: the eleven checks in
 	// order, in the same columns, then the summary.
 	name := func(line string) string {
 		if len(line) < 23 {
@@ -777,10 +777,10 @@ func TestReadmeDoctorSection(t *testing.T) {
 			real = append(real, line)
 		}
 	}
-	if len(shown) != 11 || len(real) != 11 {
+	if len(shown) != 12 || len(real) != 12 {
 		t.Fatalf("README shows %d lines, the program writes %d:\n%s", len(shown), len(real), outputs["./idxr doctor"])
 	}
-	for i := range real[:10] {
+	for i := range real[:11] {
 		// Past the status, the name and its column are the same.
 		if name(shown[i])[6:] != name(real[i])[6:] {
 			t.Errorf("line %d: README %q, program %q", i+1, name(shown[i]), name(real[i]))
@@ -791,8 +791,8 @@ func TestReadmeDoctorSection(t *testing.T) {
 			t.Errorf("line %d: README shows the status %q", i+1, status)
 		}
 	}
-	if !strings.HasSuffix(real[10], " skip") || !strings.HasSuffix(shown[10], " skip") || !strings.Contains(shown[10], " ok, ") {
-		t.Errorf("summary: README %q, program %q", shown[10], real[10])
+	if !strings.HasSuffix(real[11], " skip") || !strings.HasSuffix(shown[11], " skip") || !strings.Contains(shown[11], " ok, ") {
+		t.Errorf("summary: README %q, program %q", shown[11], real[11])
 	}
 
 	// The JSON example has the keys the program writes, at both levels.

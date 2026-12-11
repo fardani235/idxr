@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"idxr/internal/config"
+	"idxr/internal/egress"
 	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/llm"
@@ -131,6 +132,12 @@ type Session struct {
 	// empty, or "". It completes the sentence "The index was rebuilt because
 	// ...". An index that was upgraded in place was not rebuilt.
 	Rebuilt string
+
+	// chatRec and embedRec record the requests that leave the machine: the
+	// chat's when its endpoint is not on this machine, and the embeddings'
+	// likewise. Each is nil otherwise, as an interface.
+	chatRec  egress.Recorder
+	embedRec egress.Recorder
 
 	opts Options
 }
@@ -347,6 +354,7 @@ func wouldRebuild(file string) bool {
 func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 	s.Config = cfg
 	s.Chat, s.Embedder, s.Notes = nil, nil, nil
+	s.chatRec, s.embedRec = nil, nil
 	// The relevance floor: the setting when it is above zero, and otherwise
 	// automatic. The engine then chooses the floor for the embedding model
 	// the index records, when a question is asked, because those are the
@@ -412,7 +420,45 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 		}
 	}
 	s.Engine.Embedder = s.Embedder
+
+	// The egress log records what leaves the machine. The local client is
+	// held to this machine by construction and gets no recorder; neither
+	// does a remote endpoint whose host is this machine, which the egress
+	// confirmation, being about the configured address, still covers.
+	if remote != nil && !remote.OnThisMachine() {
+		log := egress.New(StateDir(s.opts.StateDir), WorkspaceAt(cfg, s.RootPath, ""))
+		if log != nil {
+			if cfg.Chat.Backend == config.ChatRemote && s.Chat != nil {
+				s.chatRec = log.View(remote.Address())
+			}
+			if cfg.RemoteEmbeddings() && s.Embedder != nil {
+				s.embedRec = log.View(remote.Address())
+				// A question is embedded with the same endpoint: the retrieval
+				// query leaves the machine too, as one text.
+				s.Engine.Embedder = recordedEmbedder{Embedder: s.Embedder, rec: s.embedRec}
+			}
+		}
+	}
 	return nil
+}
+
+// ChatRecorder is the recorder for the chat requests of this session: the
+// questions and the re-ranking calls. It is nil unless the chat model is the
+// remote endpoint and that endpoint is not on this machine, and nil when
+// there is no state directory to keep the log in.
+func (s *Session) ChatRecorder() egress.Recorder { return s.chatRec }
+
+// recordedEmbedder is an embedder that records each request before it is
+// sent. The search engine embeds questions with it; the indexer records its
+// own batches.
+type recordedEmbedder struct {
+	index.Embedder
+	rec egress.Recorder
+}
+
+func (e recordedEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	e.rec.Record(egress.KindEmbed, e.Model(), len(texts), llm.EstimateTexts(texts), "")
+	return e.Embedder.Embed(ctx, texts)
 }
 
 // Floor is the relevance floor meaning-based search runs with, the embedding
@@ -438,6 +484,7 @@ func (s *Session) Indexer(onProgress func(index.Progress)) *index.Indexer {
 		RebuildReason: s.Rebuilt, OnProgress: onProgress,
 		EmbeddingPricePerMillion: s.Config.Search.EmbeddingPricePerMillion,
 		RemoteEmbeddings:         s.Config.RemoteEmbeddings(),
+		Recorder:                 s.embedRec,
 	}
 }
 
@@ -475,5 +522,6 @@ func (s *Session) Close() error {
 		s.Root = nil
 	}
 	s.Engine, s.Chat, s.Embedder = nil, nil, nil
+	s.chatRec, s.embedRec = nil, nil
 	return err
 }

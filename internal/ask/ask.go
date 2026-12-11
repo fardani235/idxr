@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"idxr/internal/egress"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/search"
@@ -52,6 +53,12 @@ type Options struct {
 	Rerank bool
 	// Expander, when set, is asked for the section of each passage.
 	Expander Expander
+	// Recorder, when set, is told of every request the service sends to the
+	// chat model: one line for a question and one for a re-ranking call,
+	// each just before it is sent. It is set only when the chat model is not
+	// on this machine; the caller decides that, not this package. Only the
+	// counts and the hash of the cleaned question reach it.
+	Recorder egress.Recorder
 }
 
 // The reasons a re-ranking call did not order the passages, as
@@ -371,6 +378,16 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	if n == 0 {
 		return done(Outcome{Kind: NoRoom, Cost: prompt.Cost})
 	}
+	// The question leaves the machine now: it is recorded once, whatever
+	// retries the backend makes inside Stream. The context is checked again
+	// first, so a question stopped after the result was announced sends
+	// nothing and writes nothing.
+	if err := ctx.Err(); err != nil {
+		return done(ended(err, ModelFailed, 0))
+	}
+	if r := s.opts.Recorder; r != nil {
+		r.Record(egress.KindChat, s.chat.Model(), n, prompt.Cost.Prompt, question)
+	}
 
 	// The backends enforce the answer size limit themselves. It is enforced
 	// here as well, so the text this package accumulates is bounded whatever
@@ -471,6 +488,14 @@ func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit
 	}
 	if n < 2 {
 		return hits, false, RerankFailed
+	}
+	// A stopped question sends nothing and writes nothing; the caller checks
+	// the context and reports the stop.
+	if err := ctx.Err(); err != nil {
+		return hits, false, ""
+	}
+	if r := s.opts.Recorder; r != nil {
+		r.Record(egress.KindRerank, s.chat.Model(), n, llm.RerankTokens(messages), question)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.rerankLimit)
 	defer cancel()

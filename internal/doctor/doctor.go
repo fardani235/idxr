@@ -6,6 +6,8 @@
 // state-directory rule, and creates nothing there; it reads the configuration
 // and the folder directly and opens the index only when the file exists,
 // read-only.
+// The egress log is read the same way: without a lock, a mode change, or a
+// directory created for it.
 // Nothing from the folder is sent anywhere: the only requests are a model
 // list from the local service and, when the configuration was confirmed in
 // the setup screen, a model list from the remote endpoint.
@@ -27,6 +29,7 @@ import (
 	"time"
 
 	"idxr/internal/config"
+	"idxr/internal/egress"
 	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/llm"
@@ -60,6 +63,7 @@ const (
 	CheckLocalService = "local service"
 	CheckChatModel    = "chat model"
 	CheckEmbedding    = "embedding model"
+	CheckEgress       = "egress log"
 )
 
 // Check is one line of the report.
@@ -231,7 +235,7 @@ func Run(ctx context.Context, opts Options) Report {
 	var report Report
 	for _, check := range []func() Check{
 		d.runtime, d.configuration, d.workspaces, d.folder, d.pdftotext, d.index,
-		d.disk, d.localService, d.chatModel, d.embeddingModel,
+		d.disk, d.localService, d.chatModel, d.embeddingModel, d.egressLog,
 	} {
 		if ctx.Err() != nil {
 			report.Interrupted = true
@@ -1229,4 +1233,75 @@ func (d *run) embeddingModelState() (Check, bool) {
 		return warn(CheckEmbedding, label+". "+why, hintIndex), usable
 	}
 	return ok(CheckEmbedding, label+", every passage in the index is embedded with it"), true
+}
+
+// --- the egress log ---
+
+// egressLog shows the last requests the egress log recorded, oldest first:
+// when, from which workspace, to which endpoint and model, what kind, and
+// how much. It never shows a question hash or any text. The log is a record
+// and not a requirement, so the check never fails: a log that exists and
+// cannot be read is a warning.
+func (d *run) egressLog() Check {
+	dir := session.StateDir(d.opts.StateDir)
+	if dir == "" {
+		return ok(CheckEgress, "no request is recorded: there is no state directory to keep the log in")
+	}
+	path := egress.Path(dir)
+	t, err := egress.Last(dir)
+	if err != nil {
+		return warn(CheckEgress, path+" cannot be read: "+reason(err),
+			"make it a regular file you own and can read, or remove it")
+	}
+	if !t.Exists {
+		return ok(CheckEgress, "no request has been recorded; there is no log at "+path)
+	}
+	damaged := ""
+	if t.Damaged > 0 {
+		damaged = "; " + plural(t.Damaged, "unreadable line", "unreadable lines") + " skipped"
+	}
+	if len(t.Entries) == 0 {
+		if t.Damaged > 0 {
+			return ok(CheckEgress, "no readable entry in "+path+damaged)
+		}
+		if t.Bytes == 0 {
+			return ok(CheckEgress, "no request has been recorded; the log at "+path+" is empty")
+		}
+		return ok(CheckEgress, "no readable entry in "+path)
+	}
+	parts := make([]string, len(t.Entries))
+	for i, e := range t.Entries {
+		parts[i] = egressEntry(e)
+	}
+	head := "the last request, in " + path + ": "
+	if len(parts) > 1 {
+		head = fmt.Sprintf("the last %d requests, oldest first, in %s: ", len(parts), path)
+	}
+	return ok(CheckEgress, head+strings.Join(parts, "; ")+damaged)
+}
+
+// egressEntry is one entry as the report shows it. The values come from a
+// file and are cleaned and cut here as well as where the report is shown.
+func egressEntry(e egress.Entry) string {
+	field := func(s string) string { return safetext.Truncate(safetext.Line(s), 80) }
+	workspace := "no workspace"
+	if e.Workspace != "" {
+		workspace = "workspace " + field(e.Workspace)
+	}
+	var counted string
+	switch e.Kind {
+	case egress.KindChat:
+		counted = plural(e.Passages, "source", "sources")
+	case egress.KindRerank:
+		counted = plural(e.Passages, "candidate", "candidates")
+	default:
+		counted = plural(e.Passages, "text", "texts")
+	}
+	tokens := grouped(e.Tokens) + " tokens"
+	if e.Tokens == 1 {
+		tokens = "1 token"
+	}
+	return fmt.Sprintf("%s, %s, %s to %s with %s, %s, about %s",
+		e.Time.UTC().Format("2006-01-02 15:04:05 UTC"), workspace, e.Kind, field(e.Endpoint), field(e.Model),
+		counted, tokens)
 }

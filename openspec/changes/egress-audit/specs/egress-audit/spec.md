@@ -13,8 +13,8 @@ For each logical request the tool sends to a remote endpoint that is not on
 this machine, the tool SHALL append one JSON object with the time, the workspace, the endpoint, the
 model, the kind (`chat`, `rerank`, or `embed`), the passage or text count, the
 estimated prompt or text tokens, and a hash of the cleaned question when the
-request has one. It SHALL NOT write the question, a passage, a note, or any
-other text of the request.
+request is a `chat` or a `rerank`. It SHALL NOT write the question, a passage,
+a note, or any other text of the request.
 
 #### Scenario: A chat request
 
@@ -33,6 +33,13 @@ other text of the request.
 - **WHEN** the indexer sends a batch of texts to the remote embedding endpoint
 - **THEN** one line records the kind, the text count, and the estimated tokens,
   and no question hash
+
+#### Scenario: A question embedded for search
+
+- **WHEN** a question is embedded with the remote embedding endpoint for
+  meaning-based search
+- **THEN** one `embed` line records one text and its estimated tokens, and no
+  question hash
 
 ### Requirement: Only a remote request is recorded
 

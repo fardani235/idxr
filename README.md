@@ -1587,7 +1587,8 @@ ok    local service    http://localhost:11434, 2 models
 fail  chat model       llama3.2 is not offered by the local service
       hint             ollama pull llama3.2
 skip  embedding model  keyword search is configured
-7 ok, 1 warn, 1 fail, 1 skip
+ok    egress log       no request has been recorded; there is no log at /home/you/.local/state/idxr/egress.log
+8 ok, 1 warn, 1 fail, 1 skip
 ```
 
 Each check has one status. `ok` is fine, `warn` is something that still
@@ -1608,6 +1609,7 @@ line below it. The last line counts the statuses.
 | local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
 | chat model | the configured local model is not installed, the endpoint does not answer, there is no API key, or sending to the endpoint was never confirmed | the endpoint lists no models, or does not list the configured one (it may still work) |
 | embedding model | the configured local model is not installed, or the endpoint cannot be used | the endpoint lists no models or not the configured one, the index was embedded with another model, is out of date, or holds no embeddings |
+| egress log | | the log exists and cannot be read; the reason is in the detail |
 
 When the chat model check passes, its line ends with the context window the
 prompts are sized to and where the number came from:
@@ -1639,6 +1641,13 @@ that names both, and it names no floor, because no question runs with one.
 The same is true when the index holds no embeddings yet or the model cannot
 be checked; the line then says why. The line is part of the check's detail:
 the report has the fields it had.
+
+The egress log line shows the last five requests that left the machine,
+oldest first; see [The egress log](#the-egress-log):
+
+```text
+ok    egress log       the last 2 requests, oldest first, in /home/you/.local/state/idxr/egress.log: 2026-12-11 09:30:15 UTC, workspace default, rerank to https://api.openai.com/v1 with gpt-4o-mini, 20 candidates, about 4,210 tokens; 2026-12-11 09:30:17 UTC, workspace default, chat to https://api.openai.com/v1 with gpt-4o-mini, 6 sources, about 5,873 tokens
+```
 
 `doctor` examines the settings the commands run with: the file under the
 `IDXR_` variables of [Configuration](#configuration). When a variable is
@@ -1673,7 +1682,7 @@ other commands:
 ```
 
 `checks` holds every check in report order; the example shows two of the
-ten, or more with a `workspace` line. `ok` is true and `error` is empty exactly when the status is 0.
+eleven, or more with a `workspace` line. `ok` is true and `error` is empty exactly when the status is 0.
 
 | Status | Meaning |
 |---|---|
@@ -1688,6 +1697,8 @@ not be written.
 
 `doctor` writes nothing. It does not create, update, repair, or checkpoint
 the index, does not write the configuration, and does not touch the folder;
+it reads the egress log without a lock, a mode change, or a state directory
+created for it;
 it opens the index as an immutable file and only when the file exists, so
 not even SQLite's companion files are created or written. An index that
 another run is writing, or that an interrupted run left with a pending log,
@@ -1773,6 +1784,82 @@ same confirmed configuration as notes would.
 When the index has to be rebuilt, the text is sent again. The run reports
 that, with the address, and a rebuild for a new index layout is not started
 until you have confirmed again. See [The index over time](#the-index-over-time).
+
+Each request that carries your text is recorded, without the text, in the
+egress log; `idxr doctor` shows the last ones. See
+[The egress log](#the-egress-log). The confirmation and the log follow
+different rules: the confirmation is about the configured address, so an
+endpoint at `localhost` or `127.0.0.1` still needs it, while the log skips a
+host that is `localhost` or a loopback address, because nothing leaves. A
+confirmation can therefore exist without a matching line.
+
+### The egress log
+
+The confirmation says that sending is allowed; the egress log says what was
+sent. idxr appends one line for each request that carries your text to a
+model endpoint:
+
+- a question sent to the API key chat backend (`chat`): the number of
+  sources in the prompt and the prompt's estimated tokens;
+- a re-ranking call (`rerank`): the number of candidate passages and the
+  request's estimated tokens, with the room kept for the reply;
+- a batch of texts sent to remote embeddings (`embed`): the number of texts
+  and their estimated tokens. Indexing sends batches of up to 32 passages; a
+  batch the endpoint rejects as too large is sent again in smaller pieces,
+  and each attempted batch is a line. A question embedded for meaning-based
+  search is a batch of one text, the retrieval query.
+
+Each line also has the time (UTC, to the second), the workspace the folder
+belongs to (empty for a folder that is no workspace: the mail folder, a web
+folder, or a `--folder` run outside the workspaces), the endpoint address,
+and the model. A `chat` or `rerank` line has the SHA-256 of the question as
+it was sent: with its filters taken out, which is not always what you typed.
+
+```json
+{"time":"2026-12-11T09:30:17Z","workspace":"default","endpoint":"https://api.openai.com/v1","model":"gpt-4o-mini","kind":"chat","passages":6,"tokens":5873,"question_sha256":"d96a26d428b61fbb1aa61d1c0762dce41ecddd981e92ada2f0bbbe928499cc5d"}
+```
+
+What is never written: the question, a passage, a file name, a note, the
+answer, or the API key. The hash lets you check whether a question you
+remember was sent (`printf %s 'what did we decide on pricing?' | sha256sum` gives the hash of the example above); it does not hide
+a question that is short or common, which can be guessed and hashed. The file
+is private to you for that reason.
+
+A line is a request, not a delivery: it is written just before the request
+is sent, so one that then fails is still there. A connection the client
+retries is one line. A question that ends before anything is sent (no
+passage found, no room in the context window, an invalid filter) writes
+nothing.
+
+Only what carries your text is recorded: the local chat and local
+embeddings write nothing, and neither does an API key endpoint whose host is
+`localhost` or a loopback address. With the local chat and remote
+embeddings, only `embed` lines are written.
+
+The file is `egress.log` in the state directory (see
+[Where things are stored](#where-things-are-stored)), mode `0600`, set again
+each time it is opened for writing; the directory is created `0700` when it is
+missing. One JSON object per line. At 1 MiB it is renamed to `egress.log.1`,
+replacing the one before, and a new file starts, so at most about 2 MiB are
+kept. A lock file, `egress.lock`, keeps two runs from rotating at once on
+Linux, macOS, and the BSDs; where there is no advisory file lock, only the
+writes of one process are serialized.
+
+Writing the log never stops the work: when it cannot be written (no state
+directory, a read-only or full disk, a file that is not a regular file or, on
+Linux, macOS, and the BSDs, has a second hard link, or another run holding the
+lock for more than a quarter of a second), the line is dropped
+and the answer or the index run goes on. The log is a local record, not a
+proof: anything that can write your files can change it, and nothing signs
+it. There is no switch to turn it off; delete the files to clear it.
+
+`idxr doctor` shows the last five entries, oldest first, from `egress.log`
+and from `egress.log.1` when the current file holds fewer, with the time,
+workspace, endpoint, model, kind, and counts, and not the hash. A line that
+cannot be read is counted and skipped. A log that exists and cannot be read
+is a warning; the check never fails. An absent or empty log means that no
+request was recorded, not that none was sent: the log may have been deleted,
+or could not be written.
 
 ## Keys
 
@@ -2146,6 +2233,7 @@ reads and writes no session.
 | Mail | the mail folder, `idxr/mail/<address>` under the user data directory by default, mode `0700`, files `0600` |
 | Copied citations and exported answers | `citations/` and `exports/` in `idxr/` under the user state directory: `$XDG_STATE_HOME` when it is set and absolute, else `~/.local/state` on Linux, `~/Library/Application Support` on macOS, and the user configuration directory on Windows; mode `0700`, files `0600` |
 | Conversations and bookmarks | `sessions.db` in `idxr/` under the user state directory, mode `0600`; see [Sessions](#sessions) |
+| The record of requests that left the machine | `egress.log` and `egress.log.1` in `idxr/` under the user state directory, mode `0600`, with `egress.lock` beside them where the system has an advisory file lock; see [The egress log](#the-egress-log) |
 | An exported conversation | `session-YYYYMMDD-HHMMSS.md` in `exports/` under the state directory, or the file you name with `sessions export --out`, mode `0600` |
 | An answer saved with `ask --out` | the file you name, outside the indexed folder, mode `0600` |
 | Web pages | `Web` inside the workspace's folder, made mode `0700`, one Markdown file per page, mode `0600`; see [Web pages](#web-pages) |

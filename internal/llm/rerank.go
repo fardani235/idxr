@@ -137,10 +137,18 @@ const rankingReplyTokens = 96
 // The count is the estimate the prompt of an answer is fitted with, which is
 // above the model's own for prose.
 func RerankFits(messages []Message, budget Budget) bool {
+	return RerankTokens(messages) <= budget.Context
+}
+
+// RerankTokens is the estimated cost of the request of a re-ranking call
+// against the model's context window: the messages, their framing, and the
+// room kept for the reply. It is the count RerankFits compares with the
+// window, and the one the egress log records for the call.
+func RerankTokens(messages []Message) int {
 	counter := CounterFor("")
 	tokens := promptMargin + rankingReplyTokens
 	for _, m := range messages {
 		tokens += counter.Count(m.Content) + messageTokens
 	}
-	return tokens <= budget.Context
+	return tokens
 }

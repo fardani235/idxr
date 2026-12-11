@@ -439,3 +439,10 @@ func FuzzBuildPrompt(f *testing.F) {
 		}
 	})
 }
+
+func TestEstimateTexts(t *testing.T) {
+	one := strings.Repeat("word ", 100)
+	if llm.EstimateTexts(nil) != 0 || llm.EstimateTexts([]string{one, one}) != 2*llm.Estimate(one) {
+		t.Fatal("EstimateTexts is not the sum of the estimates")
+	}
+}

@@ -164,3 +164,27 @@ func FuzzParseRanking(f *testing.F) {
 		}
 	})
 }
+
+// Task 3.2: RerankTokens is the count RerankFits compares with the window:
+// the request fits a window of exactly that size and not one token less.
+func TestRerankTokens(t *testing.T) {
+	msgs := llm.RerankMessages("which note says where the keys are", []llm.RerankPassage{
+		{Heading: "Home", Text: "The keys are in the drawer."},
+		{Text: "Nothing about keys here."},
+	})
+	n := llm.RerankTokens(msgs)
+	if n <= 0 {
+		t.Fatalf("tokens %d", n)
+	}
+	if !llm.RerankFits(msgs, llm.Budget{Context: n}) || llm.RerankFits(msgs, llm.Budget{Context: n - 1}) {
+		t.Fatalf("RerankFits does not compare RerankTokens (%d) with the window", n)
+	}
+	more := llm.RerankMessages("which note says where the keys are", []llm.RerankPassage{
+		{Heading: "Home", Text: "The keys are in the drawer."},
+		{Text: "Nothing about keys here."},
+		{Text: "A third passage with more words in it."},
+	})
+	if llm.RerankTokens(more) <= n {
+		t.Fatal("a longer request does not cost more")
+	}
+}

@@ -18,6 +18,8 @@ type Remote struct {
 	base *url.URL
 	key  string
 	http *http.Client
+	// local says the client connects only to loopback addresses.
+	local bool
 }
 
 // CheckRemoteURL validates an endpoint address. The API key and the user's
@@ -65,8 +67,12 @@ func NewRemote(baseURL, key string) (*Remote, error) {
 	} else if !IsLoopbackHost(u.Hostname()) {
 		return nil, errors.New("no API key is configured")
 	}
-	// Plain http is only accepted for this machine; hold the connection to it.
-	return &Remote{base: u, key: key, http: newHTTPClient(true, u.Scheme == "http")}, nil
+	// Plain http is only accepted for this machine, and a host that names
+	// this machine is taken to be on it (the egress log does not record
+	// it): either way the connection is held to a loopback address, so a
+	// name that resolves elsewhere is refused rather than sent to.
+	local := u.Scheme == "http" || IsLoopbackHost(u.Hostname())
+	return &Remote{base: u, key: key, http: newHTTPClient(true, local), local: local}, nil
 }
 
 // Address is the endpoint address.
@@ -74,6 +80,12 @@ func (r *Remote) Address() string { return r.base.String() }
 
 // Host is the endpoint host, for display.
 func (r *Remote) Host() string { return r.base.Host }
+
+// OnThisMachine reports whether the endpoint's host names this machine:
+// "localhost" or a loopback address. A request to it does not leave the
+// machine: the client refuses to connect to any address that is not
+// loopback.
+func (r *Remote) OnThisMachine() bool { return r.local }
 
 func (r *Remote) endpoint(path string) string { return r.base.String() + path }
 

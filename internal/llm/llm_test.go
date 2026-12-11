@@ -664,3 +664,36 @@ func TestKeyRemovalSurvivesEscapesAndCuts(t *testing.T) {
 		t.Errorf("no key: %q", got)
 	}
 }
+
+// An endpoint whose host names this machine, over https too, is held to a
+// loopback address when it connects; only then is it on this machine.
+func TestRemoteOnThisMachine(t *testing.T) {
+	for url, want := range map[string]bool{
+		"https://api.example.com/v1": false,
+		"https://localhost/v1":       true,
+		"https://LOCALHOST:8443/v1":  true,
+		"https://127.0.0.1/v1":       true,
+		"https://[::1]:8443/v1":      true,
+		"http://127.0.0.1:9/v1":      true,
+		"https://localhost.example/": false,
+	} {
+		r, err := llm.NewRemote(url, "sk-test")
+		if err != nil {
+			t.Fatalf("%s: %v", url, err)
+		}
+		if r.OnThisMachine() != want {
+			t.Errorf("%s: on this machine %v, want %v", url, !want, want)
+		}
+	}
+}
+
+// A https endpoint named localhost that resolves elsewhere is refused at
+// connect time: the dial hook refuses any address that is not loopback.
+func TestLoopbackControlRefusesOtherAddresses(t *testing.T) {
+	if err := llm.LoopbackControl("tcp", "203.0.113.7:443", nil); err == nil {
+		t.Fatal("a public address passed the loopback hook")
+	}
+	if err := llm.LoopbackControl("tcp", "127.0.0.1:443", nil); err != nil {
+		t.Fatal(err)
+	}
+}

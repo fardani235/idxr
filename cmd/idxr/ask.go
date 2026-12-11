@@ -541,7 +541,7 @@ func runAsk(e *cmdEnv, args []string) int {
 	// is no model. A passage the token budget dropped is not among them, so
 	// it is never numbered or listed.
 	var hits []search.Hit
-	svc := ask.New(sess.Engine, sess.Chat, ask.Options{Rerank: sess.Config.Reranks(), Expander: sess.Engine})
+	svc := ask.New(sess.Engine, sess.Chat, ask.Options{Rerank: sess.Config.Reranks(), Expander: sess.Engine, Recorder: sess.ChatRecorder()})
 	req := ask.Request{Question: question}
 	if talk != nil {
 		req.History, req.Previous = conversation.Conversation(talk.exchanges)

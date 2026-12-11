@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 )
@@ -217,4 +218,18 @@ func BudgetFor(ctx context.Context, chat Chat) Budget {
 		return b.budget(ctx)
 	}
 	return chat.Budget()
+}
+
+// EstimateTexts is the sum of Estimate over texts, stopping at the largest
+// int instead of wrapping around.
+func EstimateTexts(texts []string) int {
+	total := 0
+	for _, t := range texts {
+		n := Estimate(t)
+		if n > math.MaxInt-total {
+			return math.MaxInt
+		}
+		total += n
+	}
+	return total
 }

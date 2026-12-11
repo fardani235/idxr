@@ -178,7 +178,8 @@ func TestDoctorTextForm(t *testing.T) {
 		"fail  chat model       llama3.2 is not offered by the local service",
 		"      hint             ollama pull llama3.2",
 		"skip  embedding model  keyword search is configured",
-		"6 ok, 1 warn, 2 fail, 1 skip",
+		"ok    egress log       no request has been recorded; there is no log at " + filepath.Join(d.base, "state", "idxr", "egress.log"),
+		"7 ok, 1 warn, 2 fail, 1 skip",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("%d lines, want %d:\n%s", len(lines), len(want), r.stdout)
@@ -221,7 +222,7 @@ func TestDoctorStatusAndJSON(t *testing.T) {
 
 	// No configuration: status 1, and the checks that need none still ran.
 	doc, cs := run(exitFailure)
-	if doc["error"] != "1 check failed" || len(cs) != 10 {
+	if doc["error"] != "1 check failed" || len(cs) != 11 {
 		t.Fatalf("%v", doc)
 	}
 	if c := cs["configuration"]; c["status"] != "fail" || !strings.Contains(c["detail"].(string), d.cfgPath) || c["hint"] != "idxr --setup" {
@@ -432,7 +433,7 @@ func TestDoctorOutputIsSafeForATerminal(t *testing.T) {
 		t.Fatalf("the text form holds %q:\n%q", bad, r.stdout)
 	}
 	// The line break in the name did not make a line of its own.
-	if n := strings.Count(r.stdout, "\n"); n != 10+1+1 { // ten checks, the index hint, the summary
+	if n := strings.Count(r.stdout, "\n"); n != 11+1+1 { // eleven checks, the index hint, the summary
 		t.Fatalf("%d lines:\n%s", n, r.stdout)
 	}
 

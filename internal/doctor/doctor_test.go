@@ -212,7 +212,7 @@ func names(r Report) []string {
 }
 
 var allChecks = []string{CheckRuntime, CheckConfiguration, CheckWorkspaces, CheckFolder, CheckPdftotext, CheckIndex,
-	CheckDisk, CheckLocalService, CheckChatModel, CheckEmbedding}
+	CheckDisk, CheckLocalService, CheckChatModel, CheckEmbedding, CheckEgress}
 
 func skipAsRoot(t *testing.T) {
 	t.Helper()

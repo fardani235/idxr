@@ -138,6 +138,77 @@ texts and the estimate. The terminal chat (`internal/tui/chat.go`) and `ask`
 (`cmd/idxr/ask.go`) build the service with `ChatRecorder()`. The doctor check
 reads the state directory from its options.
 
+### Decisions made during implementation
+
+These were open in the design and were decided while applying the change.
+
+- **The question embedding is recorded.** A question asked with remote
+  embeddings sends its retrieval query (the question and up to two before
+  it) to the endpoint. Leaving it out would leave a request that carries the
+  user's text invisible, which is what the log exists to prevent. The session
+  wraps the search engine's embedder in a recorder; each query is an `embed`
+  line of one text, with no question hash, as the spec gives an embedding
+  line. The indexer keeps its own recorder field, as designed.
+- **Locality is `Remote.OnThisMachine`.** The host of `remote.url` is checked
+  with `llm.IsLoopbackHost` (`localhost` or a loopback address). A name that
+  is not literally one of those, such as `localhost.` or a host that
+  resolves to loopback, is recorded: an extra line is safer than a missing
+  one.
+- **The recorder hashes.** `Record` takes the cleaned question and hashes it
+  inside `internal/egress`, so no call site can write the text by mistake.
+  The JSON key is `question_sha256`, so the value is not read as the question.
+- **The current file never passes the cap.** A line that would take the file
+  past 1 MiB rotates it first. A rotation that fails (for example, a
+  directory at `egress.log.1`) drops the line: the bound holds before the
+  record.
+- **Opening is hardened.** Every open of `egress.log` and `egress.lock` uses
+  `O_NOFOLLOW` and `O_NONBLOCK` on Unix and checks for a regular file, so a
+  symbolic link is never written through and a named pipe never blocks a
+  request or the doctor. The lock is waited for at most 250 ms; after that
+  the line is dropped. Where there is no advisory lock (Windows), the
+  writes of one process are serialized by a mutex only.
+- **Configuration values are bounded.** The workspace, endpoint, and model are
+  cut to 256 bytes, so a line stays under the 8 KiB the reader accepts.
+- **The reader reads the tail.** It looks at the last 64 KiB of each file, so
+  a file that grew past the cap by some other means cannot make the doctor
+  slow or large. Damaged lines are counted among the lines read back from the
+  newest until five entries are found. A window that holds no newline, or
+  whose cut part is longer than any line a writer produces, is one unreadable
+  line, so a log that is not empty is never reported as empty.
+- **A `--folder` run on a workspace's folder records that workspace.**
+  `WorkspaceAt` maps the folder, not the flag; the index is the same one, so
+  the name is accurate. A `--folder` run on another folder records `""`.
+- **The doctor's detail.** One line: the count, the file, then per entry the
+  UTC time, the workspace (or "no workspace"), the kind, the endpoint, the
+  model, the count named for the kind (sources, candidates, texts), and the
+  tokens grouped by thousands. Values from the file are cleaned and cut to 80
+  characters.
+
+### Decisions from the security review
+
+An independent review of the implementation found no high-severity issue.
+These were changed after it:
+
+- **The doctor says "recorded", not "left".** An absent or empty log is
+  reported as "no request has been recorded": a log that was deleted, or that
+  could not be written, is absent too, so the report does not claim that
+  nothing left the machine.
+- **Locality is what the client enforces.** `Remote.OnThisMachine` is true
+  exactly when the client is held to loopback addresses at connect time,
+  which is now the case for an `https` endpoint whose host names this machine
+  as well as for plain `http`. A `localhost` that resolves elsewhere is
+  refused, not sent to unrecorded.
+- **A log with a second hard link is refused for writing**, like a symbolic
+  link. The reader does not check the link count: it only reads.
+- **The lock is waited for at most 250 ms**, so a stuck holder cannot add
+  more than that to a request.
+- **The lock uses the targets the index lock uses** (Linux, macOS, and the
+  BSDs); elsewhere the writes of one process are serialized by a mutex only.
+- **The question hash stays a plain SHA-256**, as decided above: it lets a
+  person check a remembered question with `sha256sum`. A salted hash
+  (HMAC with a key in the state directory) would resist a guess from a copy
+  of the log alone, and was not adopted; the README states the limit.
+
 ## Risks / Trade-offs
 
 - **A hash of a short question is guessable.** → The item accepts a hash; a
@@ -155,3 +226,6 @@ reads the state directory from its options.
   that cannot take it skips the line rather than fail the request.
 - **A read and a rotation overlap.** → The read is unlocked; a partial line is
   counted, not shown.
+- **An `https://localhost` endpoint is held to loopback at connect time.** → A
+  name that resolves elsewhere is refused, and the log skips it, because
+  nothing leaves.

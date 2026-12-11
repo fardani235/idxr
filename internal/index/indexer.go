@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"idxr/internal/chunk"
+	"idxr/internal/egress"
 	"idxr/internal/extract"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
@@ -162,6 +163,11 @@ type Indexer struct {
 	RebuildReason string
 	// OnProgress, when set, is called from the indexing goroutine.
 	OnProgress func(Progress)
+	// Recorder, when set, is told of every embedding batch just before it is
+	// sent: the number of texts and their estimated tokens, never the texts.
+	// It is set only when the embeddings leave the machine; the caller
+	// decides that.
+	Recorder egress.Recorder
 	// VectorLimits are the sizes the vector index is chosen with. The zero
 	// value is the defaults; it is a field so a test can use a small corpus.
 	VectorLimits VectorLimits
@@ -901,6 +907,16 @@ func (ix *Indexer) embed(ctx context.Context, sum *Summary) error {
 				ix.recordRate(e, done, stored.Sub(started), sum)
 			}
 			return nil
+		}
+		// An interruption between the batch being chosen and the line being
+		// written sends nothing and records nothing.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// One line per attempted batch: a batch the backend rejects as too
+		// large is sent again in smaller pieces, and each is a request.
+		if ix.Recorder != nil {
+			ix.Recorder.Record(egress.KindEmbed, e.Model(), len(texts), llm.EstimateTexts(texts), "")
 		}
 		vectors, err := e.Embed(ctx, texts)
 		if err == nil {

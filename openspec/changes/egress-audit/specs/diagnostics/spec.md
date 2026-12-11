@@ -20,8 +20,9 @@ SHALL be a warning with the reason.
 #### Scenario: There is no log
 
 - **WHEN** the log does not exist
-- **THEN** the egress check says that no request has left the machine and does
-  not fail
+- **THEN** the egress check says that no request has been recorded and does
+  not fail; it does not claim that nothing left the machine, because a log
+  that was deleted or could not be written is absent too
 
 #### Scenario: A damaged line
 

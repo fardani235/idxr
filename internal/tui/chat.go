@@ -9,6 +9,7 @@ import (
 
 	"idxr/internal/ask"
 	"idxr/internal/conversation"
+	"idxr/internal/egress"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/safetext"
@@ -294,7 +295,7 @@ func (a *App) ask(question string) tea.Cmd {
 	a.cancelAsk = cancel
 	ch := make(chan streamEvent, 64)
 	a.stream = ch
-	svc := ask.New(a.engine, a.be.chat, ask.Options{Rerank: a.reranks(), Expander: a.engine})
+	svc := ask.New(a.engine, a.be.chat, ask.Options{Rerank: a.reranks(), Expander: a.engine, Recorder: a.chatRecorder()})
 	req := ask.Request{Question: question, Previous: previous, History: history}
 
 	go func() {
@@ -316,6 +317,16 @@ func (a *App) ask(question string) tea.Cmd {
 		send(streamEvent{outcome: &out})
 	}()
 	return waitStream(ch, gen)
+}
+
+// chatRecorder is the session's recorder for the chat requests that leave
+// the machine, or nil. The chat client and the recorder come from the same
+// session, so a local chat never has one.
+func (a *App) chatRecorder() egress.Recorder {
+	if a.sess == nil {
+		return nil
+	}
+	return a.sess.ChatRecorder()
 }
 
 // reranks reports whether re-ranking is turned on in the configuration the
