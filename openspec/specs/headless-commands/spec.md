@@ -10,15 +10,22 @@ interface.
 
 ### Requirement: Non-interactive entry points
 
-The tool SHALL run `index`, `ask`, `sessions`, and `web` without a terminal and
-SHALL keep the current interactive behavior when none is named. The commands
-SHALL read the same configuration file as the interactive interface and SHALL
-NOT modify it.
+The tool SHALL run `index`, `ask`, `sessions`, `web`, and `cache` without a
+terminal and SHALL keep the current interactive behavior when none is named.
+The commands SHALL read the same configuration file as the interactive
+interface and SHALL NOT modify it, except `cache`, which uses the cache
+directory instead of the configuration and needs none.
 
 #### Scenario: Commands run without a terminal
 
-- **WHEN** `index`, `ask`, `sessions`, or `web` runs with no terminal attached
+- **WHEN** `index`, `ask`, `sessions`, `web`, or `cache` runs with no terminal
+  attached
 - **THEN** it completes without drawing a screen
+
+#### Scenario: The cache command without a configuration
+
+- **WHEN** `cache list` runs with no configuration file
+- **THEN** it reports the cache entries and exits 0
 
 #### Scenario: The interactive default is unchanged
 
@@ -210,8 +217,8 @@ error arrives as an HTTP status or inside a streamed event.
 
 Progress, warnings, and error text SHALL be written to standard error. Standard
 output SHALL carry only the answer and its citations, the index summary, the
-mail summary, the sessions list or record, the web summary or status, or the
-JSON document.
+mail summary, the sessions list or record, the web summary or status, the cache
+summary or document, or the JSON document.
 
 #### Scenario: Progress goes to standard error
 
@@ -246,9 +253,10 @@ signal number when interrupted. A model failure without answer text SHALL exit
 
 Non-interactive runs SHALL apply the folder rules and SHALL NOT write inside
 the indexed folder, except for the managed folder of a source command and the
-hidden files it owns. A run SHALL refuse a configuration whose data-egress
-choices were not confirmed on this machine, naming the setup screen in the
-message, except a source command that sends no note to a model.
+hidden files it owns, and except `cache`, which names an index and whose folder
+may be gone. A run SHALL refuse a configuration whose data-egress choices were
+not confirmed on this machine, naming the setup screen in the message, except
+a source command that sends no note to a model.
 
 #### Scenario: Unconfirmed remote endpoint
 
@@ -272,6 +280,11 @@ message, except a source command that sends no note to a model.
 - **WHEN** a source command writes a page
 - **THEN** the only change in the indexed folder is its managed folder and the
   hidden files it owns
+
+#### Scenario: The cache names a missing folder
+
+- **WHEN** `cache remove` names a folder that no longer exists
+- **THEN** it runs, because it names an index and not a corpus
 
 ### Requirement: Interruption
 
