@@ -19,11 +19,11 @@ store. The missing piece is a small append-only record.
   workspace, endpoint, model, kind, passage or text count, estimated tokens,
   and a hash of the cleaned question. The question and the passages are never
   written.
-- The session decides what can leave: it gives the ask service a recorder only
-  when the chat backend is the remote one, and the indexer a recorder only when
-  embeddings are remote. A local chat, which is loopback by construction, writes
-  no chat line; local chat with remote embeddings writes only the embedding
-  lines.
+- The session decides what can leave: a local chat, which is loopback by
+  construction, writes no chat line; a local embedding writes no embedding
+  line; a remote endpoint on a loopback host writes nothing. The terminal chat
+  and `ask` use the chat recorder the session offers, and the indexer uses the
+  embedding view.
 - The log lives in the state directory as `egress.log`, mode 0600, and rotates
   to one previous file when it reaches a size cap.
 - A failed log write never fails a request; the answer or the index run

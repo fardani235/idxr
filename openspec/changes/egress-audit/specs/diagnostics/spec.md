@@ -19,8 +19,9 @@ SHALL be a warning with the reason.
 
 #### Scenario: There is no log
 
-- **WHEN** no request has left the machine, or the log does not exist
-- **THEN** the egress check says so and does not fail
+- **WHEN** the log does not exist
+- **THEN** the egress check says that no request has left the machine and does
+  not fail
 
 #### Scenario: A damaged line
 
@@ -39,6 +40,36 @@ SHALL be a warning with the reason.
 - **THEN** the check is a warning with the reason and the report still runs
 
 ## MODIFIED Requirements
+
+### Requirement: What counts as a failure
+
+A missing configuration, an unreadable folder, a damaged index, a local model
+that the service does not offer, a model service that is unreachable while it
+writes the answers, a remote endpoint that does not answer, a remote endpoint
+without a key, and a remote endpoint that was not confirmed in the setup
+screen for the folder SHALL be failures. A missing `pdftotext`, an absent
+index, low free disk, a changed embedding model, and an egress log that cannot
+be opened SHALL be warnings.
+
+#### Scenario: A configured model is missing
+
+- **WHEN** the configured chat model is not offered by the model service
+- **THEN** the chat check is `fail` and the exit status is 1
+
+#### Scenario: Optional parts are missing
+
+- **WHEN** `pdftotext` is missing and the folder was never indexed
+- **THEN** both checks are `warn` and the exit status is 0
+
+#### Scenario: Low disk
+
+- **WHEN** free space is below the recommended level but above the minimum
+- **THEN** the disk check is `warn`
+
+#### Scenario: An unreadable egress log
+
+- **WHEN** the egress log exists and cannot be opened
+- **THEN** the egress check is `warn` with the reason, and the exit status is 0
 
 ### Requirement: Report contents
 

@@ -27,7 +27,8 @@ question; the indexer knows the batch and its text count.
 
 **Goals:**
 
-- One line per logical request that the session sends to the remote endpoint,
+- One line per logical request that the tool sends to a remote endpoint that is
+  not on this machine,
   with no text.
 - The question hash, the counts, the endpoint, the model, and the workspace.
 - A small, private file with a cap and one previous file.
@@ -60,19 +61,26 @@ type Entry struct {
 }
 ```
 
+The recorder's method is `Record(kind, model string, passages, tokens int,
+question string)`; the log adds the time, the endpoint, and the workspace.
+
 The session builds one `*egress.Log` with the state directory and the
-workspace, and gives it to the ask service only when the chat backend is the
-remote endpoint, and to the indexer only when embeddings are remote. The
-endpoint is the configured remote URL and the model is the chat or embedding
-model. The local chat, which is loopback by construction, gets no recorder, so
-a local chat with remote embeddings writes only the embedding lines. The log is
-nil when the state directory is unknown, and every record is then a no-op.
+workspace. It offers two views over the same file: `ChatRecorder()`, which is
+nil unless the chat backend is the remote endpoint, and an indexer recorder
+that is set only when embeddings are remote. The terminal chat and `ask` build
+the service with `ChatRecorder()` (`internal/tui/chat.go`, `cmd/idxr/ask.go`);
+the session's indexer uses the embedding view. The local chat, which is
+loopback by construction, gets no view, so a local chat with remote embeddings
+writes only the embedding lines. The log is nil when the state directory is
+unknown, and every record is then a no-op.
 
 ### The endpoint and the locality
 
 The ask service does not decide locality; the session does, because it builds
-the clients and knows the backend. The recorder it passes carries the endpoint
-and the model. The indexer's recorder is set only when embeddings are remote.
+the clients and knows the backend. The views carry the endpoint and the
+workspace; the call site supplies the model, because the chat and the
+embedding model differ. The indexer's view is set only when embeddings are
+remote.
 A remote URL whose host is loopback is still a remote configuration for the
 egress confirmation, which is URL-based; the log skips a loopback host,
 because nothing leaves. That divergence is recorded in the README: a
@@ -101,7 +109,7 @@ workspace.
 ### A private, bounded file
 
 The file is `egress.log` in the state directory, created 0600 and chmod 0600 on
-every open, one JSON object per line, written with `O_APPEND`. A small lock
+every open for writing, one JSON object per line, written with `O_APPEND`. A small lock
 (`egress.lock` in the same directory) serializes the size check, the rotation,
 and the append, so two processes cannot rotate at once. At 1 MiB the file is
 renamed to `egress.log.1`, the previous `.1` is replaced, and the new file
@@ -114,7 +122,8 @@ state directory is created 0700 when it is missing.
 previous one when the current holds fewer, oldest first. It parses each line
 and skips a line that cannot be read, counting it in the detail. A log that
 exists but cannot be opened is a `warn` with the reason. The read takes no
-lock and tolerates a rotation: a partial line is counted like a damaged one.
+lock, opens read-only, changes no mode, and creates no state directory; it
+tolerates a rotation: a partial line is counted like a damaged one.
 The check is `ok` when there is no log, when it is empty, or when the entries
 are readable; it does not fail, because the log is a record, not a
 requirement. The detail shows the time, workspace, endpoint, model, kind, and
@@ -124,9 +133,10 @@ counts; not the question hash and no text.
 
 `ask.Options` gains a recorder; `ask.New` keeps it on the service; `Answer`
 passes the cleaned question and the cost. `index.Indexer` gains a recorder
-field; the session's indexer sets it, and the embedding batch passes the texts
-and the estimate. The terminal chat and `ask` build the service with the
-session's log. The doctor check reads the state directory from its options.
+field; the session's indexer sets the embedding view, and the batch passes the
+texts and the estimate. The terminal chat (`internal/tui/chat.go`) and `ask`
+(`cmd/idxr/ask.go`) build the service with `ChatRecorder()`. The doctor check
+reads the state directory from its options.
 
 ## Risks / Trade-offs
 

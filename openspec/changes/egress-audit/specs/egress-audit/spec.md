@@ -9,8 +9,8 @@ requests without storing the text that was sent.
 
 ### Requirement: A request that leaves the machine is recorded
 
-For each logical request the session sends to the remote endpoint, the tool
-SHALL append one JSON object with the time, the workspace, the endpoint, the
+For each logical request the tool sends to a remote endpoint that is not on
+this machine, the tool SHALL append one JSON object with the time, the workspace, the endpoint, the
 model, the kind (`chat`, `rerank`, or `embed`), the passage or text count, the
 estimated prompt or text tokens, and a hash of the cleaned question when the
 request has one. It SHALL NOT write the question, a passage, a note, or any
@@ -36,10 +36,9 @@ other text of the request.
 
 ### Requirement: Only a remote request is recorded
 
-The session SHALL give the ask service a recorder only when the chat backend is
-the remote endpoint, and the indexer a recorder only when embeddings are
-remote. A local chat, which is loopback by construction, SHALL write no line. A
-request to a remote endpoint whose host is loopback SHALL not be recorded.
+A local chat, which is loopback by construction, SHALL write no line. A local
+embedding SHALL write no line. A request to a remote endpoint whose host is
+loopback SHALL not be recorded.
 
 #### Scenario: A local chat with remote embeddings
 
@@ -50,6 +49,11 @@ request to a remote endpoint whose host is loopback SHALL not be recorded.
 
 - **WHEN** both backends are on this machine
 - **THEN** nothing is recorded
+
+#### Scenario: A loopback remote endpoint
+
+- **WHEN** `remote.url` is a loopback host
+- **THEN** no line is written, and the egress confirmation is unchanged
 
 ### Requirement: A request is a logical call
 
@@ -71,13 +75,13 @@ line per attempted batch.
 ### Requirement: The log is private and bounded
 
 The log SHALL be `egress.log` in the state directory, mode 0600, one JSON
-object per line. The mode SHALL be set on every open, not only when the file is
-created. It SHALL rotate to one previous file when it reaches 1 MiB. A write
+object per line. The mode SHALL be set on every open for writing, not only when
+the file is created. It SHALL rotate to one previous file when it reaches 1 MiB. A write
 failure SHALL NOT fail the request that was logged.
 
 #### Scenario: The file mode
 
-- **WHEN** the log is opened
+- **WHEN** the log is opened for writing
 - **THEN** it is readable and writable by the user only, even if it existed
   with a wider mode
 
