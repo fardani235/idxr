@@ -9,7 +9,7 @@
   
   \e[38;5;252mRollback is a redeploy of the previous image tag, and database migrations are\e[m
   \e[38;5;252mforward only, so a rollback never runs a down migration \e[m\e[38;5;252;1m[\e[m\e[38;5;252;1m2]\e[m\e[38;5;252m.\e[m
-  \e[38;5;245m· Prompt: about 641 of 8,192 tokens; answer reserve 2,048; sources 3 of 3.\e[m
+  \e[38;5;245m· Prompt: about 709 of 8,192 tokens; answer reserve 2,048; sources 3 of 3.\e[m
 
   \e[38;5;245mSources\e[m
     [1] projects/deploy.md  \e[38;5;245mlines 5–15\e[m

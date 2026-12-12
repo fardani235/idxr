@@ -425,12 +425,12 @@ func TestQueryUsesPreviousAndHistoryReachesThePrompt(t *testing.T) {
 	if !reflect.DeepEqual(chat.messages, want) {
 		t.Fatalf("messages differ from the prompt builder's\n got: %+v\nwant: %+v", chat.messages, want)
 	}
-	// The history is in the prompt as given, and the previous question, which
-	// is not part of it, is not.
+	// The history is in the prompt, with its citation numbers removed: those
+	// numbers belonged to the sources of an earlier turn.
 	got := chat.messages
-	if len(got) != 6 || got[1].Content != history[0].Question || got[2].Content != history[0].Answer ||
+	if len(got) != 6 || got[1].Content != history[0].Question || got[2].Content != "It is 10." ||
 		got[3].Content != history[1].Question || got[4].Content != history[1].Answer {
-		t.Fatalf("history did not reach the prompt unchanged: %+v", got)
+		t.Fatalf("history did not reach the prompt as expected: %+v", got)
 	}
 	for _, m := range got {
 		if strings.Contains(m.Content, "how is deploy done?") {

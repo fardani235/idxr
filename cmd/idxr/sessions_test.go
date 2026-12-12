@@ -807,7 +807,7 @@ func TestAskContinuesASession(t *testing.T) {
 	}
 	// The model was given the stored exchange as the conversation so far.
 	reqs := chatRequests(srv)
-	if len(reqs) != 1 || !strings.Contains(reqs[0].Body, "what did we decide about the pricing floor") || !strings.Contains(reqs[0].Body, "Tiers with a floor [1].") {
+	if len(reqs) != 1 || !strings.Contains(reqs[0].Body, "what did we decide about the pricing floor") || !strings.Contains(reqs[0].Body, "Tiers with a floor.") {
 		t.Fatalf("requests %+v", reqs)
 	}
 	// The new exchange is appended to that session, as the terminal stores
@@ -838,7 +838,7 @@ func TestAskContinuesASession(t *testing.T) {
 		t.Fatalf("document %v", doc)
 	}
 	reqs = chatRequests(srv)
-	if last := reqs[len(reqs)-1].Body; !strings.Contains(last, "and what is the minimum each account pays") || !strings.Contains(last, "Because of the minimum [1].") {
+	if last := reqs[len(reqs)-1].Body; !strings.Contains(last, "and what is the minimum each account pays") || !strings.Contains(last, "Because of the minimum.") {
 		t.Fatalf("the third prompt lacks the second exchange: %s", last)
 	}
 	if n := len(d.exchanges(id)); n != 3 {

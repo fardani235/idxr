@@ -597,7 +597,7 @@ func TestFollowUpUsesRecentTurns(t *testing.T) {
 	body := reqs[len(reqs)-1].Body
 	for _, want := range []string{
 		`{"role":"user","content":"what did we decide about pricing"}`,
-		`{"role":"assistant","content":"The notes cover this [1]. More detail is in [2]."}`,
+		`{"role":"assistant","content":"The notes cover this. More detail is in."}`,
 		`Question: and why?`,
 		`\u003csource number=\"1\" file=\"pricing.md\"`,
 	} {

@@ -25,8 +25,8 @@ func sizedWorld(t *testing.T, window int, tokens ...string) (*world, *llmtest.Se
 
 // tightWindow is a context window that holds some of the passages the test
 // questions retrieve and not all of them: 512 tokens are reserved, the rules
-// and a short question take about 260, and each passage takes 60 to 100.
-const tightWindow = 925
+// and a short question take about 350, and each passage takes 60 to 100.
+const tightWindow = 1024
 
 // flat is a screen with its line breaks and indents removed, to look for a
 // sentence that wraps.
@@ -120,7 +120,7 @@ func TestDroppedSourcesAreNotShown(t *testing.T) {
 		"Unsupported reference",
 		fmt.Sprintf("answer reserve 512; sources %d of %d.", used, total),
 		"about ",
-		"of 925 tokens",
+		fmt.Sprintf("of %s tokens", grouped(tightWindow)),
 	} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("screen lacks %q:\n%s", want, screen)
@@ -141,7 +141,7 @@ func TestDroppedSourcesAreNotShown(t *testing.T) {
 			t.Fatalf("source %d in the prompt, with %d kept", n, used)
 		}
 	}
-	if !strings.Contains(body, `"num_ctx":925`) || !strings.Contains(body, `"num_predict":512`) {
+	if !strings.Contains(body, fmt.Sprintf(`"num_ctx":%d`, tightWindow)) || !strings.Contains(body, `"num_predict":512`) {
 		t.Fatalf("request options: %s", body[len(body)-160:])
 	}
 	// Every citation in the rail opens: none points past the kept passages.

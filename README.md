@@ -1328,8 +1328,10 @@ a known limit: a follow-up whose answer the merged ranking puts past a cap
 needs `search.rerank` on.
 
 Earlier questions can also pull in passages about what was asked before.
-Only two are used, and the model is told to answer the current question from
-its sources.
+Only two are used. The earlier answers travel with the prompt as context, but
+without their citation numbers: those numbers belong to the sources of their
+own turn, and the current prompt numbers its sources again. The model is told
+to answer the current question from its sources.
 
 ## Narrowing a question
 

@@ -97,7 +97,7 @@ idxr · first-run setup
   floor := 20 // dollars a month
   ! Unsupported reference: the model cited a source that was not among the passages it was given.
     That marker was removed.
-  · Prompt: about 683 of 8,192 tokens; answer reserve 2,048; sources 4 of 4.
+  · Prompt: about 751 of 8,192 tokens; answer reserve 2,048; sources 4 of 4.
 
   Sources
     [1] paper.pdf  page 3

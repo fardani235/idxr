@@ -23,9 +23,9 @@ func TestBuildMessagesForFollowUp(t *testing.T) {
 	want := []llm.Message{
 		{Role: "system", Content: llm.SystemPrompt},
 		{Role: "user", Content: "what is our deploy process?"},
-		{Role: "assistant", Content: "A checklist [1]."},
+		{Role: "assistant", Content: "A checklist."},
 		{Role: "user", Content: "what did we decide about pricing?"},
-		{Role: "assistant", Content: "Usage tiers with a floor [1]."},
+		{Role: "assistant", Content: "Usage tiers with a floor."},
 		{Role: "user", Content: `Sources:
 
 <source number="1" file="pricing.md" location="lines 5-10" section="Pricing / Decision">
@@ -87,6 +87,35 @@ Question: and why?`},
 	// A first question has no history turns.
 	if first := llm.BuildMessages(nil, sources, "q"); len(first) != 2 {
 		t.Fatalf("first question has %d messages", len(first))
+	}
+}
+
+// history-citation-collision 1.1: source numbers are local to a turn. A
+// previous answer reaches the model without them, while the current sources
+// keep theirs, and a marker inside code is not a citation.
+func TestHistoryCarriesNoCitationMarkers(t *testing.T) {
+	history := []llm.Exchange{{
+		Question: "what is its approved budget?",
+		Answer:   "2.4 million dollars [1]. Approved on 12 February 2026 [1][2]. Use `arr[1]` and `m[2]`.",
+	}}
+	sources := []llm.Source{
+		{Number: 1, Path: "risks.md", Locator: "lines 1-3", Text: "The top risk is a delay.\n"},
+		{Number: 2, Path: "team.md", Locator: "lines 1-3", Text: "Priya Raman owns data engineering.\n"},
+	}
+	msgs := llm.BuildMessages(history, sources, "which workstream does Priya own?")
+	assistant := msgs[2].Content
+	if strings.Contains(assistant, "dollars [1]") || strings.Contains(assistant, "2026 [1][2]") {
+		t.Fatalf("the earlier answer kept its prose markers: %q", assistant)
+	}
+	if !strings.Contains(assistant, "2.4 million dollars.") || !strings.Contains(assistant, "12 February 2026.") {
+		t.Fatalf("the answer text was damaged: %q", assistant)
+	}
+	if !strings.Contains(assistant, "`arr[1]`") || !strings.Contains(assistant, "`m[2]`") {
+		t.Fatalf("an inline code span lost its index: %q", assistant)
+	}
+	user := msgs[len(msgs)-1].Content
+	if !strings.Contains(user, `<source number="1"`) || !strings.Contains(user, `<source number="2"`) {
+		t.Fatalf("the current sources lost their numbers:\n%s", user)
 	}
 }
 
