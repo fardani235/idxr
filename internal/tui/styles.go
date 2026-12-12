@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,10 @@ type theme struct {
 	cursor  lipgloss.Style // the selected row of a list
 	status  lipgloss.Style
 	command lipgloss.Style // a command the user should run
+	// inputBg and questionBg are the blocks behind the question field and the
+	// submitted question. They differ so the two are told apart.
+	inputBg    lipgloss.Style
+	questionBg lipgloss.Style
 	// marker is the bar beside a question. fade is the newest answer's
 	// marker frame by frame: the accent colour first, the marker's own
 	// colour last.
@@ -36,31 +41,37 @@ type theme struct {
 }
 
 func newTheme(dark bool) theme {
-	pick := func(d, l string) lipgloss.Style {
+	col := func(d, l string) color.Color {
 		if dark {
-			return lipgloss.NewStyle().Foreground(lipgloss.Color(d))
+			return lipgloss.Color(d)
 		}
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(l))
+		return lipgloss.Color(l)
 	}
+	pick := func(d, l string) lipgloss.Style {
+		return lipgloss.NewStyle().Foreground(col(d, l))
+	}
+	input, question := col("236", "254"), col("238", "252")
 	return theme{
-		dark:    dark,
-		title:   pick("255", "232").Bold(true),
-		accent:  pick("75", "26").Bold(true),
-		dim:     pick("245", "243"),
-		warn:    pick("214", "130"),
-		fail:    pick("203", "160"),
-		good:    pick("78", "28"),
-		mark:    pick("214", "130").Bold(true),
-		marked:  pick("230", "235"),
-		cursor:  pick("75", "26").Bold(true),
-		status:  pick("250", "238").Reverse(true),
-		command: pick("222", "94").Bold(true),
-		marker:  pick("67", "60").Bold(true),
+		dark:       dark,
+		title:      pick("255", "232").Bold(true),
+		accent:     pick("75", "26").Bold(true),
+		dim:        pick("245", "243"),
+		warn:       pick("214", "130"),
+		fail:       pick("203", "160"),
+		good:       pick("78", "28"),
+		mark:       pick("214", "130").Bold(true),
+		marked:     pick("230", "235"),
+		cursor:     pick("75", "26").Bold(true),
+		status:     pick("250", "238").Reverse(true),
+		command:    pick("222", "94").Bold(true),
+		inputBg:    lipgloss.NewStyle().Background(input),
+		questionBg: lipgloss.NewStyle().Background(question),
+		marker:     pick("67", "60").Background(question).Bold(true),
 		fade: [fadeFrames]lipgloss.Style{
-			pick("75", "26").Bold(true), // the accent
-			pick("74", "25").Bold(true),
-			pick("68", "24").Bold(true),
-			pick("67", "60").Bold(true), // the marker
+			pick("75", "26").Background(question).Bold(true), // the accent
+			pick("74", "25").Background(question).Bold(true),
+			pick("68", "24").Background(question).Bold(true),
+			pick("67", "60").Background(question).Bold(true), // the marker
 		},
 	}
 }

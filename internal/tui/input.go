@@ -85,13 +85,23 @@ func newChatInput(th theme) textarea.Model {
 	return in
 }
 
-// styleChatInput gives the field the theme's colours. Its rows carry no
-// background, border, or padding, so the field is exactly as wide as it is
-// told to be.
+// styleChatInput gives the field the theme's colours and the input block's
+// background. Its rows carry no border or padding, so the field is exactly as
+// wide as it is told to be.
 func styleChatInput(in *textarea.Model, th theme) {
 	st := textarea.DefaultStyles(th.dark)
-	st.Focused = textarea.StyleState{Prompt: th.accent, Placeholder: th.dim}
-	st.Blurred = textarea.StyleState{Prompt: th.dim, Placeholder: th.dim, Text: th.dim, CursorLine: th.dim}
+	bg := th.inputBg
+	st.Focused = textarea.StyleState{
+		Base:        bg,
+		Text:        bg,
+		CursorLine:  bg,
+		EndOfBuffer: bg,
+		Prompt:      th.accent.Background(bg.GetBackground()),
+		Placeholder: th.dim.Background(bg.GetBackground()),
+	}
+	st.Blurred = st.Focused
+	st.Blurred.Prompt = th.dim.Background(bg.GetBackground())
+	st.Blurred.Placeholder = th.dim.Background(bg.GetBackground())
 	in.SetStyles(st)
 }
 
@@ -123,16 +133,21 @@ func (a *App) inputRows() int {
 	return max(1, min(a.input.Height(), most))
 }
 
-// inputView is the question field as exactly inputRows rows, each starting at
-// the panel indent and none wider than the terminal.
+// inputView is the question field as exactly inputRows rows, each a full-width
+// block in the input background.
 func (a *App) inputView() []string {
 	n := a.inputRows()
 	rows := strings.Split(a.input.View(), "\n")
 	out := make([]string, n)
 	for i := range out {
+		row := a.th.inputBg.Render(panelIndent)
 		if i < len(rows) {
-			out[i] = ansi.Truncate(panelIndent+rows[i], a.w, "")
+			row += rows[i]
 		}
+		if pad := a.w - width(row); pad > 0 {
+			row += a.th.inputBg.Render(strings.Repeat(" ", pad))
+		}
+		out[i] = ansi.Truncate(row, a.w, "")
 	}
 	return out
 }

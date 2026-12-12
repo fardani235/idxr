@@ -426,8 +426,9 @@ func TestTranscriptKeepsItsTopWhileTheFieldGrows(t *testing.T) {
 		if h.app.tr.top != top {
 			t.Fatalf("the top of the window moved from %+v to %+v", top, h.app.tr.top)
 		}
+		strip := func(s string) string { return strings.TrimRight(s, " │█") }
 		for i, l := range p.transcript {
-			if l != before.transcript[i] {
+			if strip(l) != strip(before.transcript[i]) {
 				t.Fatalf("row %d of the transcript changed with a field of %d rows:\n%q\n%q", i, rows, l, before.transcript[i])
 			}
 		}

@@ -75,7 +75,8 @@ func TestFilterLine(t *testing.T) {
 		if !h.app.filters.Empty() || strings.Contains(screen, "filters:") {
 			t.Fatalf("%q left the line:\n%s", c.q, screen)
 		}
-		if !strings.Contains(strings.Join(strings.Fields(screen), " "), c.says) || strings.Contains(screen, "The search failed") {
+		flat := strings.Join(strings.Fields(strings.NewReplacer("│", " ", "█", " ").Replace(screen)), " ")
+		if !strings.Contains(flat, c.says) || strings.Contains(screen, "The search failed") {
 			t.Fatalf("%q: screen:\n%s", c.q, screen)
 		}
 		if ex.question != c.q || srv.Count("/api/chat") != calls || ex.body != bodyRefused {

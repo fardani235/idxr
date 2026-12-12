@@ -3,9 +3,9 @@
   The question was not asked.
   ! The filter folder:"" cannot be used: the value is empty
 
-  This conversation is kept in ~/.local/state/idxr/sessions.db, which only you
-  can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
-  does the same.
+  This conversation is kept in ~/.local/state/idxr/sessions.db, which only
+  you can read. ctrl+l opens the history, where d deletes it; idxr sessions
+  delete does the same.
 
 ▌ kind:md what did we decide about pricing
 

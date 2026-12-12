@@ -1888,6 +1888,11 @@ In the chat:
 The terminal captures the mouse so the wheel can scroll the page. Hold `shift`
 while dragging to select text with the mouse; the copy keys above still work.
 
+The question field and the question you sent are full-width blocks in two
+different background colours, so the field and the transcript are told apart.
+The transcript and the source view show a scrollbar on the right when the text
+is longer than the window.
+
 The event panel is hidden by default. `ctrl+x` shows it above the question
 field; while it is hidden, the hint row says how many events are unread. The
 indexing summary, a settings change, and a backend note go there. A session

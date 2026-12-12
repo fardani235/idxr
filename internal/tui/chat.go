@@ -57,9 +57,10 @@ func (a *App) filterLine() string {
 	return a.th.dim.Render(fit(panelIndent+"filters: "+safetext.Line(search.FilterText(a.filters)), a.w))
 }
 
-// frame is the transcript's drawing area and styling.
+// frame is the transcript's drawing area and styling. The width leaves one
+// column for the scrollbar.
 func (a *App) frame() frame {
-	f := frame{w: a.w, h: a.transcriptHeight(), focused: a.focus == focusTranscript, th: a.th, md: a.md}
+	f := frame{w: max(1, a.w-1), h: a.transcriptHeight(), focused: a.focus == focusTranscript, th: a.th, md: a.md}
 	if a.mo.fadeEx != nil {
 		f.fade, f.fadeStep = a.mo.fadeEx, a.mo.fade
 	}
@@ -67,6 +68,71 @@ func (a *App) frame() frame {
 }
 
 func (a *App) scroll(n int) { a.tr.scroll(n, a.frame()) }
+
+// withScrollbar pads each transcript row to the frame width and appends the
+// scrollbar column.
+func (a *App) withScrollbar(lines []string, f frame) []string {
+	bars := a.scrollbar(f)
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = fit(line, f.w) + bars[i]
+	}
+	return out
+}
+
+// scrollbar is the right-hand column of the transcript: a thumb at the
+// position of the window, or blank when the transcript fits. The total height
+// is estimated from the visible items, so a very uneven transcript has a
+// rough bar; it is an indicator, not a ruler.
+func (a *App) scrollbar(f frame) []string {
+	bars := make([]string, f.h)
+	for i := range bars {
+		bars[i] = " "
+	}
+	n := len(a.tr.items)
+	if n == 0 {
+		return bars
+	}
+	a.tr.settle(f)
+	visible, lines := 0, 0
+	for i := a.tr.top.item; i < n && lines < f.h; i++ {
+		lines += a.tr.height(i, f)
+		visible++
+	}
+	if a.tr.top.item == 0 && lines <= f.h {
+		return bars
+	}
+	total := n
+	if visible > 0 {
+		total = n * max(1, lines/visible)
+	}
+	if total <= f.h {
+		return bars
+	}
+	thumb := max(1, f.h*f.h/total)
+	if thumb > f.h {
+		thumb = f.h
+	}
+	frac := float64(a.tr.top.item) / float64(n)
+	if topH := a.tr.height(a.tr.top.item, f); topH > 0 {
+		frac = (float64(a.tr.top.item) + float64(a.tr.top.line)/float64(topH)) / float64(n)
+	}
+	pos := int(frac * float64(f.h-thumb))
+	if pos > f.h-thumb {
+		pos = f.h - thumb
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	for y := range bars {
+		if y >= pos && y < pos+thumb {
+			bars[y] = a.th.accent.Render("█")
+		} else {
+			bars[y] = a.th.dim.Render("│")
+		}
+	}
+	return bars
+}
 
 // wheelLines is how far one turn of the mouse wheel moves a page.
 const wheelLines = 3
@@ -752,7 +818,9 @@ func (a *App) hintRow() string {
 }
 
 func (a *App) chatView() string {
-	lines := a.tr.view(a.frame())
+	f := a.frame()
+	lines := a.tr.view(f)
+	lines = a.withScrollbar(lines, f)
 	rule := strings.Repeat("─", a.w)
 	if !a.tr.follow {
 		label := " ↓ more "

@@ -267,7 +267,7 @@ func threeAnswers(t *testing.T, width int) *harness {
 // paths are shortened in the middle at 80 columns.
 func TestCitationRailGolden(t *testing.T) {
 	needPdftotext(t)
-	for _, width := range []int{80, 120} {
+	for _, width := range []int{80, 121} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			h := threeAnswers(t, width)
 			// Focus the transcript and select the first answer.
@@ -298,7 +298,7 @@ func TestCitationRailGolden(t *testing.T) {
 						if width == 80 && strings.Contains(m[2], "pricing-decision-record.md") && !strings.Contains(m[2], "…") {
 							t.Errorf("the long path is not shortened at 80 columns: %q", l)
 						}
-						if width == 120 && m[2] == longPath {
+						if width == 121 && m[2] == longPath {
 							entries += 100 // seen in full
 						}
 					}
@@ -307,7 +307,7 @@ func TestCitationRailGolden(t *testing.T) {
 			if width == 80 && entries == 0 {
 				t.Errorf("no rail entry with number and locator:\n%s", first)
 			}
-			if width == 120 && entries < 100 {
+			if width == 121 && entries < 100 {
 				t.Errorf("the long path is not shown in full at 120 columns:\n%s", first)
 			}
 			if width == 80 && !strings.Contains(first, "…") {

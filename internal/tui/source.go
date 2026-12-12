@@ -108,8 +108,9 @@ func (v *sourceView) toMark(w, h int) {
 		candidates = append([]int{open(doc.section)}, candidates...)
 	}
 	v.offset = max(min(doc.first, len(doc.lines)-1), 0)
+	bodyW := max(1, w-1)
 	for _, at := range candidates {
-		if v.rows(at, until, w, body) <= body {
+		if v.rows(at, until, bodyW, body) <= body {
 			v.offset = at
 			return
 		}
@@ -180,6 +181,39 @@ func (v *sourceView) scroll(n int) {
 	}
 }
 
+// scrollbar is the right-hand column of the source body: a thumb at the
+// position of the window, or blank when the file fits. It counts document
+// lines, so a file of long wrapped lines has a rough bar.
+func (v *sourceView) scrollbar(th theme, body int) []string {
+	bars := make([]string, body)
+	for i := range bars {
+		bars[i] = " "
+	}
+	total := len(v.doc().lines)
+	if v.loading || total <= body {
+		return bars
+	}
+	thumb := max(1, body*body/total)
+	if thumb > body {
+		thumb = body
+	}
+	pos := v.offset * (body - thumb) / max(1, total-body)
+	if pos > body-thumb {
+		pos = body - thumb
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	for i := range bars {
+		if i >= pos && i < pos+thumb {
+			bars[i] = th.accent.Render("█")
+		} else {
+			bars[i] = th.dim.Render("│")
+		}
+	}
+	return bars
+}
+
 // minHeadingWidth is the least room worth giving a heading in the title.
 const minHeadingWidth = 8
 
@@ -230,12 +264,13 @@ func (v *sourceView) view(w, h int, th theme, flash string) string {
 		}
 	}
 	body := v.bodyHeight(w, h)
+	bodyW := max(1, w-1)
 
 	var lines []string
 	if v.loading {
 		lines = append(lines, " "+th.dim.Render("Reading the file…"))
 	} else {
-		numW, textW := v.numberWidth(), v.textWidth(w)
+		numW, textW := v.numberWidth(), v.textWidth(bodyW)
 		for i := v.offset; i < len(doc.lines) && len(lines) < body; i++ {
 			l := doc.lines[i]
 			bar, style := "  ", th.dim
@@ -264,6 +299,10 @@ func (v *sourceView) view(w, h int, th theme, flash string) string {
 	}
 	for len(lines) < body {
 		lines = append(lines, "")
+	}
+	bars := v.scrollbar(th, body)
+	for i := range lines {
+		lines[i] = fit(lines[i], bodyW) + bars[i]
 	}
 	out = append(out, lines...)
 	out = append(out, th.dim.Render(strings.Repeat("─", w)))

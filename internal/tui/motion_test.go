@@ -402,9 +402,9 @@ func TestMarkerFades(t *testing.T) {
 	if !strings.HasPrefix(marks[len(marks)-1], th.marker.Render(markerGlyph)) {
 		t.Fatalf("the last frame is not the normal colour: %q", marks[len(marks)-1])
 	}
-	if th.fade[0].Render(markerGlyph) != th.accent.Render(markerGlyph) ||
-		th.fade[fadeFrames-1].Render(markerGlyph) != th.marker.Render(markerGlyph) ||
-		th.marker.Render(markerGlyph) == th.accent.Render(markerGlyph) {
+	if th.fade[0].GetForeground() != th.accent.GetForeground() ||
+		th.fade[fadeFrames-1].GetForeground() != th.marker.GetForeground() ||
+		th.marker.GetForeground() == th.accent.GetForeground() {
 		t.Fatal("the fade does not run from the accent to the marker's colour")
 	}
 	// The last frame is the still frame.

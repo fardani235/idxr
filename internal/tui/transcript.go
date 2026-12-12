@@ -168,13 +168,20 @@ func (ex *exchange) render(w int, selected, focused bool, th theme, md *markdown
 		return append(out, "")
 	}
 
-	// A question keeps the line breaks it was written with.
+	// A question keeps the line breaks it was written with, and it is one
+	// full-width block in the question background.
+	qbg := th.questionBg
+	qtitle := th.title.Background(qbg.GetBackground())
 	for i, l := range wrap(safetext.Display(ex.question), inner) {
-		prefix := "  "
+		prefix := qbg.Render("  ")
 		if i == 0 {
-			prefix = th.marker.Render(markerGlyph) + " "
+			prefix = th.marker.Render(markerGlyph) + qbg.Render(" ")
 		}
-		out = append(out, prefix+th.title.Render(l))
+		line := prefix + qtitle.Render(l)
+		if pad := w - width(line); pad > 0 {
+			line += qbg.Render(strings.Repeat(" ", pad))
+		}
+		out = append(out, line)
 	}
 	out = append(out, "")
 

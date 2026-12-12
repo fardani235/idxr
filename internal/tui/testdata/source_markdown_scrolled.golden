@@ -1,16 +1,16 @@
  projects/deploy.md · Deploy ch…list / Health check · lines 5–15 · citation [1]
 ────────────────────────────────────────────────────────────────────────────────
-  16 │ ## Rollback
-  17 │
-  18 │ Rollback is a redeploy of the previous image tag. Database migrations are
-  19 │ forward only, so a rollback never runs a down migration.
-  20 │
-  21 │ ```
-  22 │ kubectl rollout undo deployment/billing
-  23 │ ```
-
-
-
-
+  16 │ ## Rollback                                                             │
+  17 │                                                                         │
+  18 │ Rollback is a redeploy of the previous image tag. Database migrations   │
+     │ are                                                                     │
+  19 │ forward only, so a rollback never runs a down migration.                │
+  20 │                                                                         │
+  21 │ ```                                                                     █
+  22 │ kubectl rollout undo deployment/billing                                 █
+  23 │ ```                                                                     █
+                                                                               █
+                                                                               █
+                                                                               █
 ────────────────────────────────────────────────────────────────────────────────
  e edit · y copy · j/k scroll · g cited passage · G end · esc back
