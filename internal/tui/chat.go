@@ -80,18 +80,20 @@ func (a *App) withScrollbar(lines []string, f frame) []string {
 	return out
 }
 
-// scrollbar is the right-hand column of the transcript: a thumb at the
-// position of the window, or blank when the transcript fits. The total height
-// is estimated from the visible items, so a very uneven transcript has a
-// rough bar; it is an indicator, not a ruler.
-func (a *App) scrollbar(f frame) []string {
-	bars := make([]string, f.h)
-	for i := range bars {
-		bars[i] = " "
-	}
+// scrollBar is a scrollbar's thumb: its top row and length, both relative to
+// the rows it covers. A zero thumb means the text fits.
+type scrollBar struct {
+	pos   int
+	thumb int
+}
+
+// scrollbarState is the transcript's thumb. The total height is estimated from
+// the visible items, so a very uneven transcript has a rough bar; it is an
+// indicator, not a ruler.
+func (a *App) scrollbarState(f frame) scrollBar {
 	n := len(a.tr.items)
 	if n == 0 {
-		return bars
+		return scrollBar{}
 	}
 	a.tr.settle(f)
 	visible, lines := 0, 0
@@ -100,14 +102,14 @@ func (a *App) scrollbar(f frame) []string {
 		visible++
 	}
 	if a.tr.top.item == 0 && lines <= f.h {
-		return bars
+		return scrollBar{}
 	}
 	total := n
 	if visible > 0 {
 		total = n * max(1, lines/visible)
 	}
 	if total <= f.h {
-		return bars
+		return scrollBar{}
 	}
 	thumb := max(1, f.h*f.h/total)
 	if thumb > f.h {
@@ -124,10 +126,21 @@ func (a *App) scrollbar(f frame) []string {
 	if pos < 0 {
 		pos = 0
 	}
+	return scrollBar{pos, thumb}
+}
+
+// scrollbar is the right-hand column of the transcript: a thumb at the
+// position of the window, or blank when the transcript fits.
+func (a *App) scrollbar(f frame) []string {
+	bars := make([]string, f.h)
+	b := a.scrollbarState(f)
 	for y := range bars {
-		if y >= pos && y < pos+thumb {
+		switch {
+		case b.thumb == 0:
+			bars[y] = " "
+		case y >= b.pos && y < b.pos+b.thumb:
 			bars[y] = a.th.accent.Render("█")
-		} else {
+		default:
 			bars[y] = a.th.dim.Render("│")
 		}
 	}
@@ -155,6 +168,83 @@ func (a *App) updateMouseWheel(msg tea.MouseWheelMsg) tea.Cmd {
 		a.scroll(n)
 	case scrSource:
 		a.src.scroll(n)
+	}
+	return nil
+}
+
+// mouseClick starts a scrollbar drag on the thumb, or moves a page when the
+// track above or below it is clicked. A click elsewhere is ignored.
+func (a *App) mouseClick(msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	switch a.screen {
+	case scrChat:
+		f := a.frame()
+		if msg.X != a.w-1 || msg.Y < 0 || msg.Y >= f.h {
+			return nil
+		}
+		bar := a.scrollbarState(f)
+		if bar.thumb == 0 {
+			return nil
+		}
+		if msg.Y >= bar.pos && msg.Y < bar.pos+bar.thumb {
+			a.scrollDrag, a.scrollDragY, a.scrollDragScreen = true, msg.Y, scrChat
+			return nil
+		}
+		page := a.transcriptHeight() - 2
+		if page < 1 {
+			page = 1
+		}
+		if msg.Y < bar.pos {
+			a.pageJump(-page)
+		} else {
+			a.pageJump(page)
+		}
+	case scrSource:
+		top := a.src.bodyTop(a.w)
+		body := a.src.bodyHeight(a.w, a.h)
+		if msg.X != a.w-1 || msg.Y < top || msg.Y >= top+body {
+			return nil
+		}
+		y := msg.Y - top
+		bar := a.src.barState(body)
+		if bar.thumb == 0 {
+			return nil
+		}
+		if y >= bar.pos && y < bar.pos+bar.thumb {
+			a.scrollDrag, a.scrollDragY, a.scrollDragScreen = true, msg.Y, scrSource
+			return nil
+		}
+		page := a.h - 6
+		if page < 1 {
+			page = 1
+		}
+		if y < bar.pos {
+			a.src.scroll(-page)
+		} else {
+			a.src.scroll(page)
+		}
+	}
+	return nil
+}
+
+// mouseMotion drags the scrollbar thumb by the rows the pointer moved.
+func (a *App) mouseMotion(msg tea.MouseMotionMsg) tea.Cmd {
+	if !a.scrollDrag || a.screen != a.scrollDragScreen {
+		a.scrollDrag = false
+		return nil
+	}
+	delta := msg.Y - a.scrollDragY
+	if delta == 0 {
+		return nil
+	}
+	a.scrollDragY = msg.Y
+	switch a.screen {
+	case scrChat:
+		a.scroll(delta)
+	case scrSource:
+		a.src.scroll(delta)
 	}
 	return nil
 }

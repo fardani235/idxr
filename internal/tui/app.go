@@ -178,6 +178,11 @@ type App struct {
 	// flash is one line about the last copy, export, or editor run. It
 	// takes the place of the key hints until the next key is pressed.
 	flash string
+	// scrollDrag is set while the mouse drags a scrollbar thumb; the screen
+	// is the view whose bar it grabbed, and y is the last row.
+	scrollDrag       bool
+	scrollDragY      int
+	scrollDragScreen screen
 	// execEditor runs the editor with the interface suspended; a test
 	// replaces it to record the command.
 	execEditor func(*exec.Cmd, tea.ExecCallback) tea.Cmd
@@ -764,6 +769,13 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case tea.MouseWheelMsg:
 		return a, a.updateMouseWheel(msg)
+	case tea.MouseClickMsg:
+		return a, a.mouseClick(msg)
+	case tea.MouseMotionMsg:
+		return a, a.mouseMotion(msg)
+	case tea.MouseReleaseMsg:
+		a.scrollDrag = false
+		return a, nil
 	case motionTickMsg:
 		return a, a.onTick(msg)
 	case detectionMsg:

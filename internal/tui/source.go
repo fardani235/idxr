@@ -181,17 +181,12 @@ func (v *sourceView) scroll(n int) {
 	}
 }
 
-// scrollbar is the right-hand column of the source body: a thumb at the
-// position of the window, or blank when the file fits. It counts document
-// lines, so a file of long wrapped lines has a rough bar.
-func (v *sourceView) scrollbar(th theme, body int) []string {
-	bars := make([]string, body)
-	for i := range bars {
-		bars[i] = " "
-	}
+// barState is the source body's thumb: its top row and length. A zero thumb
+// means the file fits.
+func (v *sourceView) barState(body int) scrollBar {
 	total := len(v.doc().lines)
 	if v.loading || total <= body {
-		return bars
+		return scrollBar{}
 	}
 	thumb := max(1, body*body/total)
 	if thumb > body {
@@ -204,14 +199,34 @@ func (v *sourceView) scrollbar(th theme, body int) []string {
 	if pos < 0 {
 		pos = 0
 	}
+	return scrollBar{pos, thumb}
+}
+
+// scrollbar is the right-hand column of the source body.
+func (v *sourceView) scrollbar(th theme, body int) []string {
+	bars := make([]string, body)
+	b := v.barState(body)
 	for i := range bars {
-		if i >= pos && i < pos+thumb {
+		switch {
+		case b.thumb == 0:
+			bars[i] = " "
+		case i >= b.pos && i < b.pos+b.thumb:
 			bars[i] = th.accent.Render("█")
-		} else {
+		default:
 			bars[i] = th.dim.Render("│")
 		}
 	}
 	return bars
+}
+
+// bodyTop is the first row of the source body: the title, the banners, and
+// the rule above it.
+func (v *sourceView) bodyTop(w int) int {
+	n := 1 // the title
+	for _, b := range v.doc().banner {
+		n += len(wrap(b, w-4))
+	}
+	return n + 1 // the rule
 }
 
 // minHeadingWidth is the least room worth giving a heading in the title.

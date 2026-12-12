@@ -1891,7 +1891,7 @@ while dragging to select text with the mouse; the copy keys above still work.
 The question field and the question you sent are full-width blocks in two
 different background colours, so the field and the transcript are told apart.
 The transcript and the source view show a scrollbar on the right when the text
-is longer than the window.
+is longer than the window. Click the track to move a page, or drag the thumb.
 
 The event panel is hidden by default. `ctrl+x` shows it above the question
 field; while it is hidden, the hint row says how many events are unread. The
