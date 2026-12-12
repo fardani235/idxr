@@ -1873,6 +1873,7 @@ In the chat:
 | `alt+enter` or `ctrl+j` | start a new line in the question |
 | `up` / `down` | recall an earlier question of this run / go forward again |
 | `pgup` / `pgdn` | scroll the transcript; in a few steps with full motion, see [Settings only the file holds](#settings-only-the-file-holds) |
+| mouse wheel | scroll the transcript, or the source text in the source view; it never recalls a question |
 | `ctrl+c`, or `esc` in the question field, while an answer is being written | stop; the partial text stays |
 | `tab` | move focus to the transcript (and from there into the source view) |
 | `ctrl+s` | settings |
@@ -1882,6 +1883,9 @@ In the chat:
 | `ctrl+c` | quit |
 
 `ctrl+g` is used rather than `ctrl+w`, which deletes a word in the question.
+
+The terminal captures the mouse so the wheel can scroll the page. Hold `shift`
+while dragging to select text with the mouse; the copy keys above still work.
 
 With the transcript focused (`tab`):
 

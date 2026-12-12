@@ -69,6 +69,31 @@ func (a *App) frame() frame {
 
 func (a *App) scroll(n int) { a.tr.scroll(n, a.frame()) }
 
+// wheelLines is how far one turn of the mouse wheel moves a page.
+const wheelLines = 3
+
+// updateMouseWheel scrolls the page under the wheel. The wheel is not a key:
+// it must not reach the input field, where up and down recall an earlier
+// question.
+func (a *App) updateMouseWheel(msg tea.MouseWheelMsg) tea.Cmd {
+	var n int
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		n = -wheelLines
+	case tea.MouseWheelDown:
+		n = wheelLines
+	default:
+		return nil
+	}
+	switch a.screen {
+	case scrChat:
+		a.scroll(n)
+	case scrSource:
+		a.src.scroll(n)
+	}
+	return nil
+}
+
 // reveal brings item i into view. A page jump under way is finished first,
 // so its remaining steps cannot move the window off what was revealed.
 func (a *App) reveal(i int) {

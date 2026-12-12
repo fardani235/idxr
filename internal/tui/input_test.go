@@ -659,6 +659,36 @@ func TestKeyRoutingIsUnchanged(t *testing.T) {
 	}
 }
 
+// The mouse wheel scrolls the page. It is not a key, so it must not reach the
+// input field, where up and down recall an earlier question.
+func TestMouseWheelScrollsTheTranscript(t *testing.T) {
+	h := tallChat(t, 80, 24)
+	if got := h.app.View().MouseMode; got != tea.MouseModeCellMotion {
+		t.Fatalf("mouse mode %v, want cell motion", got)
+	}
+	h.typeText("a draft")
+	h.screen()
+	top := h.app.tr.top
+
+	h.send(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if h.app.tr.follow || h.app.tr.top == top {
+		t.Fatalf("wheel up did not scroll: follow %v, top %v -> %v", h.app.tr.follow, top, h.app.tr.top)
+	}
+	if v := h.app.input.Value(); v != "a draft" || h.app.recall.at != -1 {
+		t.Fatalf("wheel up changed the field: %q, recall at %d", v, h.app.recall.at)
+	}
+
+	for i := 0; i < 100 && !h.app.tr.follow; i++ {
+		h.send(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	}
+	if !h.app.tr.follow {
+		t.Fatal("wheel down did not reach the bottom")
+	}
+	if v := h.app.input.Value(); v != "a draft" || h.app.recall.at != -1 {
+		t.Fatalf("wheel down changed the field: %q, recall at %d", v, h.app.recall.at)
+	}
+}
+
 // snapshot is every file under dir with its size and time of change.
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()

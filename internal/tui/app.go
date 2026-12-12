@@ -754,6 +754,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.ColorProfileMsg:
 		a.colorProfile(msg.Profile)
 		return a, nil
+	case tea.MouseWheelMsg:
+		return a, a.updateMouseWheel(msg)
 	case motionTickMsg:
 		return a, a.onTick(msg)
 	case detectionMsg:
@@ -922,6 +924,7 @@ func (a *App) View() tea.View {
 	// and colour sequences go to the terminal.
 	v := tea.NewView(strings.ReplaceAll(safetext.Styled(content), "\t", "    "))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "idxr"
 	return v
 }
