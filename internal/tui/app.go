@@ -159,7 +159,11 @@ type App struct {
 	cancelAsk context.CancelFunc
 	stream    chan streamEvent
 	current   *exchange
-	pending   []note // shown as a notice when the chat screen next opens
+	pending   []note // moved to the event log when the chat screen next opens
+	// events holds the tool's run notes, and showEvents says whether its
+	// panel is on screen. The panel is hidden by default.
+	events     eventLog
+	showEvents bool
 	// filters is the filter the current or last question applied, copied
 	// from its search result. It is cleared when a question starts.
 	filters index.Filter
@@ -589,18 +593,21 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 	a.refreshCounts()
 
 	folder := displayPath(a.rootPath)
-	var notes []note
+	// The headline goes last, so it is the line the hidden panel shows at its
+	// bottom; the detail and the backend notes come before it.
+	var details []note
+	var headline note
 	switch {
 	case sum.Cancelled:
-		notes = append(notes, note{noteWarn, fmt.Sprintf(
+		headline = note{noteWarn, fmt.Sprintf(
 			"Indexing was cancelled. The previous index is still in use, with %s updated before the cancel. Press ctrl+r to finish.",
-			plural(sum.Indexed, "file", "files"))})
+			plural(sum.Indexed, "file", "files"))}
 	case msg.err != nil:
-		notes = append(notes, note{noteWarn, "Indexing stopped: " + safetext.Line(msg.err.Error()) + ". The previous index is still in use."})
+		headline = note{noteWarn, "Indexing stopped: " + safetext.Line(msg.err.Error()) + ". The previous index is still in use."}
 	default:
-		notes = append(notes, note{noteInfo, fmt.Sprintf("Indexed %s: %s with text, %s (%d read, %d unchanged, %d removed).",
+		headline = note{noteInfo, fmt.Sprintf("Indexed %s: %s with text, %s (%d read, %d unchanged, %d removed).",
 			folder, plural(sum.Files, "file", "files"), plural(sum.Chunks, "passage", "passages"),
-			sum.Indexed, sum.Unchanged, sum.Removed)})
+			sum.Indexed, sum.Unchanged, sum.Removed)}
 	}
 	switch {
 	case sum.Rebuilt != "":
@@ -610,49 +617,50 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 		if sum.Embedded > 0 {
 			text += " " + embeddedSentence(sum.Embedded, msg.embeddedWith)
 		}
-		notes = append(notes, note{noteInfo, text})
+		details = append(details, note{noteInfo, text})
 	case sum.Embedded > 0:
-		notes = append(notes, note{noteInfo, fmt.Sprintf("Embedded %s with %s.",
+		details = append(details, note{noteInfo, fmt.Sprintf("Embedded %s with %s.",
 			plural(sum.Embedded, "passage", "passages"), safetext.Line(a.cfg.ActiveEmbeddingModel()))})
 	}
 	if t, err := tokenizer.Parse(sum.Tokenizer); sum.KeywordRebuilt && err == nil {
 		// Said also for a run that was cancelled or stopped afterwards: the
 		// rebuild happens before any file is read and is not undone.
-		notes = append(notes, note{noteInfo, "The keyword index was rebuilt for the " + t.String() +
+		details = append(details, note{noteInfo, "The keyword index was rebuilt for the " + t.String() +
 			" tokenizer. No file was read again for it and nothing was embedded again."})
 	}
 	if sum.Maintained {
-		notes = append(notes, note{noteInfo, fmt.Sprintf("The index was tidied: index %s, vectors %s.",
+		details = append(details, note{noteInfo, fmt.Sprintf("The index was tidied: index %s, vectors %s.",
 			index.FormatBytes(sum.IndexBytes), index.FormatBytes(sum.VectorBytes))})
 	}
 	if sum.VectorBuild > 0 {
 		// Said once, by the run that built it. The status line keeps saying
 		// "keyword + meaning": the mode is the same, only how it is searched.
-		notes = append(notes, note{noteInfo, fmt.Sprintf(
+		details = append(details, note{noteInfo, fmt.Sprintf(
 			"Built the approximate vector index for meaning-based search: %s in %s. A question now reads about %s of vectors instead of all of them, and can miss a passage an exact search would find.",
 			plural(sum.VectorLists, "list", "lists"), sum.VectorBuild.Round(100*time.Millisecond), index.FormatBytes(sum.VectorIndexBytes))})
 	}
 	if sum.EmbedError != "" {
-		notes = append(notes, note{noteWarn, "Keyword search only for now: " + safetext.Line(sum.EmbedError) + "."})
+		details = append(details, note{noteWarn, "Keyword search only for now: " + safetext.Line(sum.EmbedError) + "."})
 	}
 	if sum.Warning != "" {
-		notes = append(notes, note{noteWarn, sum.Warning})
+		details = append(details, note{noteWarn, sum.Warning})
 	}
 	if n := len(sum.Problems); n > 0 {
 		const show = 12
-		notes = append(notes, note{noteWarn, fmt.Sprintf("%s could not be fully indexed:", plural(n, "file", "files"))})
+		details = append(details, note{noteWarn, fmt.Sprintf("%s could not be fully indexed:", plural(n, "file", "files"))})
 		for i, p := range sum.Problems {
 			if i == show {
-				notes = append(notes, note{noteWarn, fmt.Sprintf("  …and %d more", n-show)})
+				details = append(details, note{noteWarn, fmt.Sprintf("  …and %d more", n-show)})
 				break
 			}
-			notes = append(notes, note{noteWarn, "  " + safetext.Line(p.Path) + " — " + safetext.Line(p.Reason)})
+			details = append(details, note{noteWarn, "  " + safetext.Line(p.Path) + " — " + safetext.Line(p.Reason)})
 		}
 	}
-	notes = append(notes, a.be.notes...)
+	details = append(details, a.be.notes...)
 	if a.be.chat == nil {
-		notes = append(notes, note{noteInfo, "No chat model is configured. Questions are answered with ranked passages. Press ctrl+s for settings."})
+		details = append(details, note{noteInfo, "No chat model is configured. Questions are answered with ranked passages. Press ctrl+s for settings."})
 	}
+	notes := append(details, headline)
 	a.pending = append(notes, a.pending...)
 	return a.openChat()
 }

@@ -1880,12 +1880,19 @@ In the chat:
 | `ctrl+g` | workspaces: choose, add, rename, or remove one; see [Workspaces](#workspaces) |
 | `ctrl+l` | history: the stored conversations and the bookmarks; see [Sessions](#sessions) |
 | `ctrl+r` | re-index |
+| `ctrl+x` | show or hide the event panel: indexing summaries, settings notes, and backend notes |
 | `ctrl+c` | quit |
 
 `ctrl+g` is used rather than `ctrl+w`, which deletes a word in the question.
 
 The terminal captures the mouse so the wheel can scroll the page. Hold `shift`
 while dragging to select text with the mouse; the copy keys above still work.
+
+The event panel is hidden by default. `ctrl+x` shows it above the question
+field; while it is hidden, the hint row says how many events are unread. The
+indexing summary, a settings change, and a backend note go there. A session
+notice, such as that the conversation is kept or that an answer was not saved,
+stays in the transcript.
 
 With the transcript focused (`tab`):
 

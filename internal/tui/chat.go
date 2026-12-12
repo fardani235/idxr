@@ -17,16 +17,15 @@ import (
 	"idxr/internal/session"
 )
 
-// openChat shows the chat screen, placing any waiting notes in the
-// transcript first.
+// openChat shows the chat screen, moving any waiting notes into the event
+// log.
 func (a *App) openChat() tea.Cmd {
 	a.screen = scrChat
 	a.focus = focusInput
 	a.refreshCounts()
 	if len(a.pending) > 0 {
-		a.tr.items = append(a.tr.items, &exchange{notice: true, notes: a.pending})
+		a.addEvents(a.pending...)
 		a.pending = nil
-		a.tr.follow = true
 	}
 	return a.input.Focus()
 }
@@ -37,7 +36,7 @@ func (a *App) openChat() tea.Cmd {
 // window is located by its top line, so when the field grows the window is
 // cut from the bottom and what is at its top stays there.
 func (a *App) transcriptHeight() int {
-	if h := a.h - 3 - a.inputRows() - a.filterRows(); h > 1 {
+	if h := a.h - 3 - a.inputRows() - a.filterRows() - a.eventPanelHeight(); h > 1 {
 		return h
 	}
 	return 1
@@ -132,6 +131,9 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 		if !a.asking {
 			return a.openSetup(false, "")
 		}
+		return nil
+	case "ctrl+x":
+		a.toggleEvents()
 		return nil
 	case workspaceKey:
 		// Open while an answer is written too: choosing a workspace stops it.
@@ -742,7 +744,11 @@ func (a *App) hintRow() string {
 	if a.flash != "" {
 		return a.th.accent.Render(fit(panelIndent+elideMiddle(a.flash, a.w-2*len(panelIndent)), a.w))
 	}
-	return a.th.dim.Render(fit(panelIndent+a.hints(), a.w))
+	hint := a.hints()
+	if !a.showEvents && a.events.unread > 0 && !a.asking && a.focus == focusInput {
+		hint = a.eventHint() + hint
+	}
+	return a.th.dim.Render(fit(panelIndent+hint, a.w))
 }
 
 func (a *App) chatView() string {
@@ -754,6 +760,9 @@ func (a *App) chatView() string {
 	}
 	if a.filterRows() > 0 {
 		lines = append(lines, a.filterLine())
+	}
+	if p := a.eventPanel(); p != nil {
+		lines = append(lines, p...)
 	}
 	out := append(lines, a.th.dim.Render(rule))
 	out = append(out, a.inputView()...)

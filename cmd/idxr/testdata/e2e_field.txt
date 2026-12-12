@@ -1,12 +1,12 @@
 === a question on three lines ===
-  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
-  removed).
-  2 files could not be fully indexed:
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-      not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
-  No chat model is configured. Questions are answered with ranked passages.
-  Press ctrl+s for settings.
+
+
+
+
+
+
+
+
 
 
 
@@ -27,7 +27,7 @@
   > what did we decide
     about pricing
     zyzzyvamarker
-  enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit
+  ! 5 events · ctrl+x · enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r…
   ~/notes · 4 files · 12 passages · keyword                       no chat model
 
 === a long question ===
@@ -59,12 +59,10 @@
     sourdough ferment how long does sourdough ferment how long does sourdough
     ferment how long does sourdough ferment how long does sourdough ferment
     END
-  tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings
+  ! 5 events · ctrl+x · tab sources · pgup/pgdn · ctrl+l history · ctrl+g works…
   ~/notes · 4 files · 12 passages · keyword            search results, no model
 
 === the question recalled ===
-  Press ctrl+s for settings.
-
 ▌ what did we decide
   about pricing
   zyzzyvamarker
@@ -87,9 +85,11 @@
   can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
   does the same.
 
+
+
 ────────────────────────────────────────────────────────────────────────────────
   > what did we decide
     about pricing
     zyzzyvamarker
-  tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings
+  ! 5 events · ctrl+x · tab sources · pgup/pgdn · ctrl+l history · ctrl+g works…
   ~/notes · 4 files · 12 passages · keyword            search results, no model

@@ -1,4 +1,3 @@
-
 ▌ folder:"" pricing
 
   The question was not asked.
@@ -17,8 +16,9 @@
     [1] pricing.md  lines 5–10
     [2] pricing.md  lines 1–4
 
+
   filters: kind:markdown
 ────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
-  tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings
+  ! 4 events · ctrl+x · tab sources · pgup/pgdn · ctrl+l history · ctrl+g works…
   ~/notes · 4 files · 12 passages · keyword            qwen2.5-coder:3b (local)

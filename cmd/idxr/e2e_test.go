@@ -224,6 +224,21 @@ func (tm *session) recorded(name string) {
 	}
 }
 
+// chat waits for the chat screen with the question field focused.
+func (tm *session) chat() {
+	tm.t.Helper()
+	tm.wait("enter ask · ctrl+l history")
+}
+
+// events opens the event panel, waits for text, and closes it.
+func (tm *session) events(text string) string {
+	tm.t.Helper()
+	tm.keys("C-x")
+	s := tm.wait(text)
+	tm.keys("C-x")
+	return s
+}
+
 func copyFixtures(t *testing.T) func(string) {
 	return func(dir string) {
 		if err := os.CopyFS(dir, os.DirFS("../../testdata/notes")); err != nil {
@@ -254,7 +269,8 @@ func TestEndToEndKeywordOnly(t *testing.T) {
 
 	// Defaults are None and Keyword: move to the button and confirm.
 	tm.keys("Down", "Down", "Down", "Enter")
-	s = tm.wait("Indexed ~/notes: 4 files with text, 12 passages")
+	tm.chat()
+	s = tm.events("Indexed ~/notes: 4 files with text, 12 passages")
 	tm.snap("after indexing", s)
 	for _, want := range []string{"scan.pdf — no text layer", "tiny.md — too little text", "No chat model is configured", "· keyword"} {
 		if !strings.Contains(s, want) {
@@ -327,7 +343,7 @@ func TestEndToEndReadmeStarts(t *testing.T) {
 	}
 	tm.wait("not reachable at 127.0.0.1:9")
 	tm.keys("Down", "Down", "Down", "Enter")
-	tm.wait("Indexed ~/notes: 4 files with text, 12 passages")
+	tm.chat()
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("first run: exit status %s", code)
@@ -335,7 +351,8 @@ func TestEndToEndReadmeStarts(t *testing.T) {
 
 	// idxr
 	tm.launch()
-	s = tm.wait("Indexed ~/notes: 4 files with text, 12 passages (")
+	tm.chat()
+	s = tm.events("Indexed ~/notes: 4 files with text, 12 passages (")
 	if strings.Contains(s, "idxr · first-run setup") || strings.Contains(s, "idxr · settings") {
 		t.Fatalf("a later run showed the setup screen:\n%s", s)
 	}
@@ -343,7 +360,6 @@ func TestEndToEndReadmeStarts(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(s), " "), "(0 read, 6 unchanged, 0 removed)") {
 		t.Fatalf("a later run did not find the folder unchanged:\n%s", s)
 	}
-	tm.wait("enter ask · ctrl+l history · ctrl+g workspaces") // the chat, with focus on the input
 	tm.keys("C-c")
 	if code := tm.exitCode(); code != "0" {
 		t.Fatalf("later run: exit status %s", code)
@@ -382,7 +398,8 @@ func TestEndToEndLocalBackend(t *testing.T) {
 
 	// Chat backend: local. Search mode: keyword + meaning, local. Confirm.
 	tm.keys("Down", "Right", "Down", "Right", "Down", "Enter")
-	s = tm.wait("Embedded 12 passages with nomic-embed-text.")
+	tm.chat()
+	s = tm.events("Embedded 12 passages with nomic-embed-text.")
 	tm.snap("after indexing and embedding", s)
 	if !strings.Contains(s, "keyword + meaning") || !strings.Contains(s, "qwen2.5-coder:3b (local)") {
 		t.Errorf("status line:\n%s", s)
@@ -457,7 +474,8 @@ func TestReleaseBinaryWithNothingInstalled(t *testing.T) {
 	})
 	tm.wait("not reachable at 127.0.0.1:9")
 	tm.keys("Down", "Down", "Down", "Enter")
-	s := tm.wait("Indexed ~/notes: 2 files with text, 2 passages")
+	tm.chat()
+	s := tm.events("Indexed ~/notes: 2 files with text, 2 passages")
 	if strings.Contains(s, "could not be fully indexed") || strings.Contains(s, "photo.jpg") {
 		t.Errorf("an unsupported file was reported:\n%s", s)
 	}
@@ -528,7 +546,7 @@ func TestEndToEndEditorCopyExport(t *testing.T) {
 	tm.wait("available · qwen2.5-coder:3b answers")
 	// Chat backend: local. Search mode: keyword. Confirm.
 	tm.keys("Down", "Right", "Down", "Down", "Enter")
-	tm.wait("Indexed ~/notes")
+	tm.chat()
 	tm.typeText("what did we decide about pricing")
 	tm.keys("Enter")
 	tm.wait("Sources")
@@ -751,7 +769,7 @@ func TestEndToEndSessions(t *testing.T) {
 	tm.wait("[ Start indexing ]")
 	tm.wait("not reachable at 127.0.0.1:9")
 	tm.keys("Down", "Down", "Down", "Enter")
-	tm.wait("Indexed ~/notes: 4 files with text, 12 passages")
+	tm.chat()
 
 	tm.typeText("what did we decide about pricing")
 	tm.keys("Enter")

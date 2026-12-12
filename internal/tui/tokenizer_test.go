@@ -136,8 +136,8 @@ func TestKeywordRebuildNote(t *testing.T) {
 	w.configure(nil)
 	h := w.start(120, 40)
 	h.untilChat()
-	if strings.Contains(oneLine(h.screen()), "keyword index was rebuilt") {
-		t.Fatalf("a first run with the default tokenizer:\n%s", h.screen())
+	if strings.Contains(oneLine(h.eventNotes()), "keyword index was rebuilt") {
+		t.Fatalf("a first run with the default tokenizer:\n%s", h.eventNotes())
 	}
 	const want = "The keyword index was rebuilt for the trigram tokenizer. " +
 		"No file was read again for it and nothing was embedded again."
@@ -145,8 +145,8 @@ func TestKeywordRebuildNote(t *testing.T) {
 	h.app.idxRun++
 	h.app.idxCancel = func() {}
 	h.send(indexDoneMsg{run: h.app.idxRun, sum: index.Summary{Tokenizer: "trigram", KeywordRebuilt: true}})
-	if screen := oneLine(h.screen()); !strings.Contains(screen, want) {
-		t.Fatalf("the note:\n%s", h.screen())
+	if screen := oneLine(h.eventNotes()); !strings.Contains(screen, want) {
+		t.Fatalf("the note:\n%s", h.eventNotes())
 	}
 	// A run that rebuilt nothing has no note, and neither has a summary
 	// that names something that is not a tokenizer.
@@ -158,17 +158,18 @@ func TestKeywordRebuildNote(t *testing.T) {
 		h.app.idxRun++
 		h.send(indexDoneMsg{run: h.app.idxRun, sum: sum})
 	}
-	if n := strings.Count(oneLine(h.screen()), "The keyword index was rebuilt"); n != 1 {
-		t.Fatalf("noted %d times:\n%s", n, h.screen())
+	if n := strings.Count(oneLine(h.eventNotes()), "The keyword index was rebuilt"); n != 1 {
+		t.Fatalf("noted %d times:\n%s", n, h.eventNotes())
 	}
+	h.app.showEvents = true
 	if strings.Contains(h.raw(), "owned") {
 		t.Fatal("text from a summary reached the screen")
 	}
 	// A cancelled run says it too: the rebuild is not undone by the cancel.
 	h.app.idxRun++
 	h.send(indexDoneMsg{run: h.app.idxRun, sum: index.Summary{Tokenizer: "unicode", KeywordRebuilt: true, Cancelled: true}})
-	if screen := oneLine(h.screen()); !strings.Contains(screen, "The keyword index was rebuilt for the unicode tokenizer") {
-		t.Fatalf("after a cancel:\n%s", h.screen())
+	if screen := oneLine(h.eventNotes()); !strings.Contains(screen, "The keyword index was rebuilt for the unicode tokenizer") {
+		t.Fatalf("after a cancel:\n%s", h.eventNotes())
 	}
 }
 
@@ -185,9 +186,9 @@ func TestProgramRebuildsForAChangedTokenizer(t *testing.T) {
 	w.configure(func(c *config.Config) { c.Search.Tokenizer = "trigram" })
 	h = w.start(120, 50)
 	h.untilChat()
-	screen := oneLine(h.screen())
+	screen := oneLine(h.eventNotes())
 	if !strings.Contains(screen, "The keyword index was rebuilt for the trigram tokenizer") {
-		t.Fatalf("the note is missing:\n%s", h.screen())
+		t.Fatalf("the note is missing:\n%s", h.eventNotes())
 	}
 	if !strings.Contains(screen, "(0 read,") {
 		t.Fatalf("files were read for a tokenizer change:\n%s", h.screen())

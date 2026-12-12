@@ -325,6 +325,24 @@ func (h *harness) raw() string { return h.app.View().Content }
 // trimmed.
 func (h *harness) screen() string { return plain(h.raw()) }
 
+// eventText is the event panel as text, whether or not it is on screen.
+func (h *harness) eventText() string {
+	was := h.app.showEvents
+	h.app.showEvents = true
+	defer func() { h.app.showEvents = was }()
+	return plain(strings.Join(h.app.eventPanel(), "\n"))
+}
+
+// eventNotes is the event log's notes as text, one per line.
+func (h *harness) eventNotes() string {
+	var b strings.Builder
+	for _, n := range h.app.events.notes {
+		b.WriteString(n.text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 func plain(s string) string {
 	lines := strings.Split(stripANSI(s), "\n")
 	for i, l := range lines {

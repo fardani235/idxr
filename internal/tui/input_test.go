@@ -89,7 +89,7 @@ func TestEnterSendsAndEmptiesTheField(t *testing.T) {
 	h.untilChat()
 
 	h.keys("enter") // nothing typed: nothing asked
-	if h.app.asking || len(h.app.tr.items) != 1 {
+	if h.app.asking || len(h.app.tr.items) != 0 {
 		t.Fatal("an empty field asked a question")
 	}
 	h.typeText("what did we decide about pricing")
@@ -104,7 +104,7 @@ func TestEnterSendsAndEmptiesTheField(t *testing.T) {
 	h.until("two tokens", func() bool { return h.app.current != nil && h.app.current.raw == "Usage tiers " })
 	h.typeText("next")
 	h.keys("enter")
-	if len(h.app.tr.items) != 2 || h.app.input.Value() != "next" {
+	if len(h.app.tr.items) != 1 || h.app.input.Value() != "next" {
 		t.Fatalf("enter while an answer is written: %d items, field %q", len(h.app.tr.items), h.app.input.Value())
 	}
 	if len(h.app.recall.asked) != 1 {
@@ -130,7 +130,7 @@ func TestLineBreakKeys(t *testing.T) {
 			if v := h.app.input.Value(); v != want {
 				t.Fatalf("the field holds %q", v)
 			}
-			if h.app.asking || len(h.app.tr.items) != 1 {
+			if h.app.asking || len(h.app.tr.items) != 0 {
 				t.Fatal("the line break sent the question")
 			}
 			p := panelOf(t, h.screen())

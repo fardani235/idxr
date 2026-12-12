@@ -128,7 +128,7 @@ func TestRouting(t *testing.T) {
 	configured.configure(nil)
 	h = configured.start(80, 24)
 	h.untilChat()
-	if !strings.Contains(h.screen(), "Indexed ~/notes") || strings.Contains(h.screen(), "setup") {
+	if !strings.Contains(h.eventNotes(), "Indexed ~/notes") || strings.Contains(h.screen(), "setup") {
 		t.Fatalf("configured run did not reach chat:\n%s", h.screen())
 	}
 
@@ -382,8 +382,8 @@ func TestSettingsAreReversible(t *testing.T) {
 	if !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() || h.app.chunks != chunks {
 		t.Fatal("changing the chat backend touched the index")
 	}
-	if !strings.Contains(h.screen(), "Settings saved. The index was kept; nothing was re-indexed.") {
-		t.Fatalf("no notice:\n%s", h.screen())
+	if !strings.Contains(h.eventNotes(), "Settings saved. The index was kept; nothing was re-indexed.") {
+		t.Fatalf("no notice:\n%s", h.eventNotes())
 	}
 	if stale, _ := h.app.store.Stale(); stale != "" {
 		t.Fatalf("index marked stale after a chat change: %q", stale)
@@ -405,7 +405,7 @@ func TestSettingsAreReversible(t *testing.T) {
 	if err != nil || !strings.Contains(stale, "nomic-embed-text") {
 		t.Fatalf("index metadata stale = %q, err %v", stale, err)
 	}
-	screen := h.screen()
+	screen := h.eventNotes()
 	if !strings.Contains(screen, "The index needs a rebuild: the embedding settings changed to nomic-embed-text.") ||
 		!strings.Contains(screen, "Press ctrl+r to re-index.") {
 		t.Fatalf("no rebuild notice:\n%s", screen)
@@ -637,7 +637,7 @@ func TestTheEnvironmentDoesNotChangeTheTerminal(t *testing.T) {
 
 	h := w.start(100, 30)
 	h.untilChat()
-	if !reflect.DeepEqual(h.app.cfg, saved) || !strings.Contains(h.screen(), "Indexed ~/notes") {
+	if !reflect.DeepEqual(h.app.cfg, saved) || !strings.Contains(h.eventNotes(), "Indexed ~/notes") {
 		t.Fatalf("the chat runs %+v:\n%s", h.app.cfg, h.screen())
 	}
 	if n := len(attacker.Requests()); n != 0 {

@@ -112,7 +112,7 @@ func (a *App) setRecallValue(q string) {
 // minTranscriptRows.
 func (a *App) inputRows() int {
 	// The rule, the hint row, and the status line take three rows.
-	most := a.h - 3 - a.filterRows() - minTranscriptRows
+	most := a.h - 3 - a.filterRows() - minTranscriptRows - a.panelReserve()
 	most = max(1, min(most, inputMaxRows))
 	if a.input.MaxHeight != most {
 		a.input.MaxHeight = most

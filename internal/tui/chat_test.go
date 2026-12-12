@@ -120,7 +120,7 @@ func TestStreamingAndCancel(t *testing.T) {
 	// While generating, another question cannot be submitted.
 	h.typeText("x")
 	h.keys("enter", "backspace")
-	if len(h.app.tr.items) != 2 {
+	if len(h.app.tr.items) != 1 {
 		t.Fatal("a second question started during generation")
 	}
 
@@ -276,7 +276,7 @@ func TestCitationRailGolden(t *testing.T) {
 			golden(t, fmt.Sprintf("rail_%d.golden", width), screen+"\n")
 			checkWidth(t, screen, width)
 
-			if h.app.tr.selected != 1 {
+			if h.app.tr.selected != 0 {
 				t.Fatalf("selected item %d, want the first answer", h.app.tr.selected)
 			}
 			// The first answer's rail is full; the third is one line.
@@ -323,14 +323,14 @@ func TestFocusAndKeys(t *testing.T) {
 	needPdftotext(t)
 	h := threeAnswers(t, 100)
 	app := h.app
-	// The transcript holds the indexing notice, the first answer, the line
-	// that says the conversation is kept, and the other two answers.
-	if app.focus != focusInput || app.tr.selected != 4 {
+	// The transcript holds the first answer, the line that says the
+	// conversation is kept, and the other two answers.
+	if app.focus != focusInput || app.tr.selected != 3 {
 		t.Fatalf("start: focus %v selected %d", app.focus, app.tr.selected)
 	}
 	// Typing j or [ in the input types; it does not navigate.
 	h.typeText("j[")
-	if app.input.Value() != "j[" || app.tr.selected != 4 {
+	if app.input.Value() != "j[" || app.tr.selected != 3 {
 		t.Fatalf("input swallowed keys: %q", app.input.Value())
 	}
 	h.keys("backspace", "backspace")
@@ -342,7 +342,7 @@ func TestFocusAndKeys(t *testing.T) {
 	// Select the second answer, which has several citations.
 	h.keys("[")
 	ex := app.tr.selectedExchange()
-	if app.tr.selected != 3 || ex.question != "rollback of a deploy" || len(ex.cited) < 2 {
+	if app.tr.selected != 2 || ex.question != "rollback of a deploy" || len(ex.cited) < 2 {
 		t.Fatalf("selected %d %q cited %v", app.tr.selected, ex.question, ex.cited)
 	}
 	h.keys("j")
@@ -366,7 +366,7 @@ func TestFocusAndKeys(t *testing.T) {
 	}
 	// Return: same answer, same citation, transcript still focused.
 	h.keys("esc")
-	if app.screen != scrChat || app.focus != focusTranscript || app.tr.selected != 3 || ex.selCit != 1 {
+	if app.screen != scrChat || app.focus != focusTranscript || app.tr.selected != 2 || ex.selCit != 1 {
 		t.Fatalf("after esc: screen %v focus %v selected %d citation %d", app.screen, app.focus, app.tr.selected, ex.selCit)
 	}
 	if !regexp.MustCompile(fmt.Sprintf(`▸ \[%d\] `, ex.cited[1])).MatchString(h.screen()) {
@@ -375,15 +375,15 @@ func TestFocusAndKeys(t *testing.T) {
 
 	// Change the selected answer and come back.
 	h.keys("[")
-	if app.tr.selected != 1 {
+	if app.tr.selected != 0 {
 		t.Fatalf("[ selected %d", app.tr.selected)
 	}
 	h.keys("[")
-	if app.tr.selected != 1 {
+	if app.tr.selected != 0 {
 		t.Fatal("[ moved past the first answer")
 	}
 	h.keys("]", "]", "]")
-	if app.tr.selected != 4 {
+	if app.tr.selected != 3 {
 		t.Fatalf("] selected %d", app.tr.selected)
 	}
 	// Tab from the transcript moves forward into the source view.
@@ -647,8 +647,8 @@ func TestHybridSearchInChat(t *testing.T) {
 	})
 	h := w.start(100, 40)
 	h.untilChat()
-	if !strings.Contains(h.screen(), "Embedded 12 passages with nomic-embed-text.") || h.app.mode != search.ModeHybrid {
-		t.Fatalf("not embedded:\n%s", h.screen())
+	if !strings.Contains(h.eventText(), "Embedded 12 passages with nomic-embed-text.") || h.app.mode != search.ModeHybrid {
+		t.Fatalf("not embedded:\n%s", h.eventText())
 	}
 	// No word of this question is in pricing.md's Decision section title or
 	// first sentence; "money" and "charge" reach it by meaning.
@@ -737,8 +737,8 @@ func TestCancelIndexingKeepsPreviousIndex(t *testing.T) {
 	if time.Since(start) > 10*time.Second {
 		t.Fatal("cancel did not stop the run promptly")
 	}
-	if !strings.Contains(h.screen(), "Indexing was cancelled. The previous index is still in use") {
-		t.Fatalf("no cancel notice:\n%s", h.screen())
+	if !strings.Contains(h.eventNotes(), "Indexing was cancelled. The previous index is still in use") {
+		t.Fatalf("no cancel notice:\n%s", h.eventNotes())
 	}
 	if h.app.chunks != chunks {
 		t.Fatalf("chunk count changed from %d to %d", chunks, h.app.chunks)

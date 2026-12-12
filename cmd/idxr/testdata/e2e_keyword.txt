@@ -31,14 +31,6 @@ idxr · first-run setup
  ↑/↓ ←/→ · enter next · ctrl+o browse · ctrl+g · ctrl+r check · ctrl+c quit
 
 === after indexing ===
-  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
-  removed).
-  2 files could not be fully indexed:
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-      not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
-  No chat model is configured. Questions are answered with ranked passages.
-  Press ctrl+s for settings.
 
 
 
@@ -56,19 +48,21 @@ idxr · first-run setup
 
 
 
-
+  events (5) · ctrl+x hide
+  ! 2 files could not be fully indexed:
+  !   scan.pdf — no text layer: the pages hold no extractable text, and OCR is
+    not supported
+  !   tiny.md — too little text: 2 letters, the minimum is 40
+  · No chat model is configured. Questions are answered with ranked passages.
+    Press ctrl+s for settings.
+  · Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0
+    removed).
 ────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
   enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit
   ~/notes · 4 files · 12 passages · keyword                       no chat model
 
 === answer: ranked passages ===
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-      not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
-  No chat model is configured. Questions are answered with ranked passages.
-  Press ctrl+s for settings.
-
 ▌ what did we decide about pricing
 
   [1] ## Decision We decided on usage tiers with a floor. Every account pays a
@@ -88,6 +82,12 @@ idxr · first-run setup
   This conversation is kept in ~/.local/state/idxr/sessions.db, which only you
   can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
   does the same.
+
+
+
+
+
+
 
 ────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
@@ -127,12 +127,6 @@ idxr · first-run setup
  e edit · y copy · j/k scroll · g cited passage · G end · esc back
 
 === back in the transcript ===
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-      not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
-  No chat model is configured. Questions are answered with ranked passages.
-  Press ctrl+s for settings.
-
 ▌ what did we decide about pricing
 
   [1] ## Decision We decided on usage tiers with a floor. Every account pays a
@@ -152,6 +146,12 @@ idxr · first-run setup
   This conversation is kept in ~/.local/state/idxr/sessions.db, which only you
   can read. ctrl+l opens the history, where d deletes it; idxr sessions delete
   does the same.
+
+
+
+
+
+
 
 ────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes

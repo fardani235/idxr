@@ -41,11 +41,6 @@ idxr · first-run setup
  ↑/↓ move · ←/→ choose · enter next · ctrl+o browse · ctrl+g workspaces · ctrl+r check · ctrl+c quit
 
 === after indexing and embedding ===
-  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
-  Embedded 12 passages with nomic-embed-text.
-  2 files could not be fully indexed:
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
 
 
 
@@ -76,19 +71,18 @@ idxr · first-run setup
 
 
 
-
+  events (5) · ctrl+x hide
+  · Embedded 12 passages with nomic-embed-text.
+  ! 2 files could not be fully indexed:
+  !   scan.pdf — no text layer: the pages hold no extractable text, and OCR is not supported
+  !   tiny.md — too little text: 2 letters, the minimum is 40
+  · Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
 ────────────────────────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
   enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit
   ~/notes · 4 files · 12 passages · keyword + meaning                      qwen2.5-coder:3b (local)
 
 === answer: merged results, rendered, citations processed ===
-  Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
-  Embedded 12 passages with nomic-embed-text.
-  2 files could not be fully indexed:
-    scan.pdf — no text layer: the pages hold no extractable text, and OCR is not supported
-    tiny.md — too little text: 2 letters, the minimum is 40
-
 ▌ zeppelin and how much money do we charge
 
   The benchmark finished in nine milliseconds [1]. Accounts pay a floor of twenty dollars [2]. This
@@ -105,6 +99,12 @@ idxr · first-run setup
 
   This conversation is kept in ~/.local/state/idxr/sessions.db, which only you can read. ctrl+l
   opens the history, where d deletes it; idxr sessions delete does the same.
+
+
+
+
+
+
 
 
 

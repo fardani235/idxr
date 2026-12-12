@@ -34,6 +34,7 @@ const (
 	keyTab   = "\t"
 	keyEsc   = "\x1b"
 	keyCtrlC = "\x03"
+	keyCtrlX = "\x18"
 )
 
 type poke struct{}
@@ -169,6 +170,8 @@ func TestProgramKeywordOnly(t *testing.T) {
 
 	// The defaults are None and Keyword: move to the button and confirm.
 	pr.send(keyDown, keyDown, keyDown, keyEnter)
+	pr.wait("Ask about your notes")
+	pr.send(keyCtrlX)
 	s = pr.wait("Indexed ~/notes: 4 files with text, 12 passages")
 	pr.snap("after indexing", s)
 	for _, want := range []string{"scan.pdf — no text layer", "tiny.md — too little text", "No chat model is configured", "· keyword"} {
@@ -176,6 +179,7 @@ func TestProgramKeywordOnly(t *testing.T) {
 			t.Errorf("after indexing, the screen lacks %q:\n%s", want, s)
 		}
 	}
+	pr.send(keyCtrlX)
 
 	pr.send("what did we decide about pricing", keyEnter)
 	s = pr.wait("Sources")
@@ -269,11 +273,14 @@ func TestProgramLocalBackend(t *testing.T) {
 
 	// Chat backend: local. Search mode: keyword + meaning, local. Confirm.
 	pr.send(keyDown, keyRight, keyDown, keyRight, keyDown, keyEnter)
+	pr.wait("Ask about your notes")
+	pr.send(keyCtrlX)
 	s = pr.wait("Embedded 12 passages with nomic-embed-text.")
 	pr.snap("after indexing and embedding", s)
 	if !strings.Contains(s, "keyword + meaning") || !strings.Contains(s, "qwen2.5-coder:3b (local)") {
 		t.Errorf("status line:\n%s", s)
 	}
+	pr.send(keyCtrlX)
 	cfg, _, err := config.Load(w.cfgPath)
 	if err != nil || cfg.Local.URL != srv.URL || cfg.Chat.Backend != config.ChatLocal || cfg.Search.Mode != config.SearchHybrid {
 		t.Fatalf("saved configuration %+v, err %v", cfg, err)

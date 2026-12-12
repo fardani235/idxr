@@ -88,7 +88,7 @@ func TestWorkspaceScreenSwitches(t *testing.T) {
 	if !h.app.filters.Empty() || h.app.current != nil || h.app.input.Value() != "" {
 		t.Fatal("the question state was kept")
 	}
-	if !strings.Contains(h.screen(), "Indexed ~/work") {
+	if !strings.Contains(h.eventNotes(), "Indexed ~/work") {
 		t.Fatalf("%s", h.screen())
 	}
 
