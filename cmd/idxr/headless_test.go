@@ -22,6 +22,7 @@ import (
 	"idxr/internal/config"
 	"idxr/internal/doctor"
 	"idxr/internal/extract"
+	"idxr/internal/gdocs"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
@@ -55,6 +56,15 @@ type desk struct {
 	// of the web command.
 	webTransport http.RoundTripper
 	webWait      func(time.Duration)
+	// vault is the keyring of the google command, by account: it keeps two
+	// secrets, and each has an entry of its own. noKeyring makes it a
+	// machine without one. google and its fields replace Google.
+	vault                map[string]*llm.MemorySecrets
+	noKeyring            bool
+	googleEndpoints      gdocs.Endpoints
+	googleOpen           func(target string) error
+	googleConsentTimeout time.Duration
+	googleConfirm        func(account string) (bool, error)
 }
 
 const (
@@ -77,6 +87,7 @@ func newDesk(t *testing.T) *desk {
 		cache:   filepath.Join(base, "cache", "idxr"),
 		environ: map[string]string{},
 		secrets: &llm.MemorySecrets{},
+		vault:   map[string]*llm.MemorySecrets{},
 	}
 	d.write(d.notes, "pricing.md", pricingNote)
 	d.write(d.notes, "garden.md", gardenNote)
@@ -142,6 +153,11 @@ type invocation struct {
 	stdin  io.Reader // nil means a terminal
 	ctx    context.Context
 	signal int
+	// typed is what a person types at the terminal; standard input is then
+	// a terminal that holds it.
+	typed string
+	// terminal replaces typed with a reader, for input that arrives later.
+	terminal io.Reader
 }
 
 func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
@@ -154,25 +170,49 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		signal:          func() int { return in.signal },
 		stdin:           in.stdin,
 		stdinIsTerminal: in.stdin == nil,
-		stdout:          stdout,
-		stderr:          stderr,
-		getenv:          func(k string) string { return d.environ[k] },
-		configPath:      d.cfgPath,
-		cacheBase:       d.cache,
-		stateDir:        filepath.Join(d.base, "state", "idxr"),
-		secretsFor:      func(string) llm.SecretStore { return d.secrets },
-		probes:          d.probes,
-		dataBase:        filepath.Join(d.base, "data"),
-		mailSource:      d.mailSource,
-		readPassword:    d.readPassword,
-		beforeIndex:     d.beforeIndex,
-		webTransport:    d.webTransport,
-		webWait:         d.webWait,
+		googleEndpoints: d.googleEndpoints,
+		googleOpen:      d.googleOpen,
+		googleWait:      func(context.Context, time.Duration) error { return nil },
+
+		googleConsentTimeout: d.googleConsentTimeout,
+		googleConfirm:        d.googleConfirm,
+		stdout:               stdout,
+		stderr:               stderr,
+		getenv:               func(k string) string { return d.environ[k] },
+		configPath:           d.cfgPath,
+		cacheBase:            d.cache,
+		stateDir:             filepath.Join(d.base, "state", "idxr"),
+		secretsFor:           d.secretsFor,
+		probes:               d.probes,
+		dataBase:             filepath.Join(d.base, "data"),
+		mailSource:           d.mailSource,
+		readPassword:         d.readPassword,
+		beforeIndex:          d.beforeIndex,
+		webTransport:         d.webTransport,
+		webWait:              d.webWait,
+	}
+	if e.stdin == nil && in.terminal != nil {
+		e.stdin = in.terminal
 	}
 	if e.stdin == nil {
-		e.stdin = strings.NewReader("")
+		e.stdin = strings.NewReader(in.typed)
 	}
 	return e
+}
+
+// secretsFor is the desk's keyring. The entries of the google command are
+// kept apart by account; every other account shares one entry, as before.
+func (d *desk) secretsFor(account string) llm.SecretStore {
+	if !strings.HasPrefix(account, "google-") {
+		return d.secrets
+	}
+	if d.noKeyring {
+		return &llm.MemorySecrets{Unavailable: true}
+	}
+	if d.vault[account] == nil {
+		d.vault[account] = &llm.MemorySecrets{}
+	}
+	return d.vault[account]
 }
 
 // runWith runs "idxr <args>" the way main does.

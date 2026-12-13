@@ -65,9 +65,13 @@ see [Workspaces](#workspaces).
 - Keeps a readable local copy of the web pages you cite with `idxr web`, as
   Markdown files in a `Web` folder inside the workspace, so a page can be
   cited beside a note and its text stays when the site changes.
+- Keeps a local Markdown copy of the Google Docs you own with `idxr google`,
+  in a `Google Docs` folder inside the workspace, so a document can be cited
+  beside a note.
 - Writes its index outside the indexed folder and never modifies your notes.
-  The one place it writes inside a workspace is the `Web` folder of
-  `idxr web`, and only the files it made there.
+  The two places it writes inside a workspace are the `Web` folder of
+  `idxr web` and the `Google Docs` folder of `idxr google`, and only the
+  files it made there.
 
 ## Requirements
 
@@ -239,7 +243,8 @@ copies and exports; see [Copying and exporting](#copying-and-exporting). The
 rules of `--out`:
 
 - The file must be outside the indexed folder, because `ask` writes nothing
-  there; only `idxr web` writes inside a workspace, in its `Web` folder. A
+  there; only `idxr web` and `idxr google` write inside a workspace, in
+  their `Web` and `Google Docs` folders. A
   path that leads into the folder, through `..` or a symbolic link, is
   refused with status 2, and the message names the folder.
 - A file that exists is refused with status 1. Give `--force` to replace it;
@@ -426,7 +431,9 @@ command, `idxr sessions`, lists, shows, exports, and deletes the stored
 conversations; see [Sessions](#sessions). A fourth, `idxr web`, keeps local
 copies of web pages in the workspace; see [Web pages](#web-pages). Without `--session`, `ask` writes
 nothing to the session store. A fifth, `idxr cache`, lists the indexes in
-the cache and removes one; see [The index cache](#the-index-cache).
+the cache and removes one; see [The index cache](#the-index-cache). A sixth,
+`idxr google`, keeps local copies of the Google Docs you own in the
+workspace; see [Google Docs](#google-docs).
 
 The safety rules of the chat apply. `index` and `ask` write nothing inside
 the folder, refuse a folder that contains idxr's own cache, configuration, or
@@ -436,11 +443,12 @@ message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
 index.
 
-One command is the exception to both rules, and only as far as it needs.
-`idxr web` writes inside the workspace's folder, in the `Web` folder it
-manages and nowhere else, and it runs under a configuration whose remote
+Two commands are the exception to both rules, and only as far as they
+need. `idxr web` writes inside the workspace's folder, in the `Web` folder
+it manages and nowhere else, and `idxr google` in the `Google Docs` folder
+it manages and nowhere else. Each runs under a configuration whose remote
 model was not confirmed, because it sends no note to a model and opens no
-index; see [Web pages](#web-pages).
+index; see [Web pages](#web-pages) and [Google Docs](#google-docs).
 
 `idxr cache` reads no configuration at all and applies no folder rule,
 because it names an index and not a folder to read: the folder may be gone.
@@ -632,9 +640,11 @@ you delete them. Three cases:
   was interrupted and names `idxr web sync`; the next writing command
   repairs the state in place, with its list intact.
 
-`web` is the one command that writes inside a folder idxr indexes, and it
-writes only there: the `Web` folder, the page files it made, and the hidden
-files above. A `Web` that is a symbolic link or a file is refused.
+`web` is one of the two commands that write inside a folder idxr indexes,
+and it writes only there: the `Web` folder, the page files it made, and the
+hidden files above. A `Web` that is a symbolic link or a file is refused.
+The other command is `google`, which keeps to its own `Google Docs` folder
+the same way; see [Google Docs](#google-docs).
 
 ### What a sync fetches
 
@@ -793,6 +803,274 @@ with a workspace, opens no index, and builds no model client. `idxr web
 | 2 | a usage error: an unknown subcommand or flag, `--folder`, an extra argument, a URL that is not `http` or `https`, that names this machine, or that is longer than 2048 bytes |
 | 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
 
+## Google Docs
+
+`idxr google` keeps a local Markdown copy of the Google Docs you own. Each
+document becomes one file in a `Google Docs` folder inside the workspace's
+folder, so `idxr index` reads it like any note and a question can cite the
+document beside a note.
+
+```sh
+./idxr google setup
+./idxr google sync
+./idxr index
+```
+
+```
+Google Docs is set up for you@gmail.com. The client secret and the refresh token are in the keyring. Run idxr google sync next.
+Synced the Google Docs of you@gmail.com into /home/you/notes/Google Docs: 12 listed, 12 exported, 0 unchanged, 0 removed, 0 failed.
+```
+
+`google sync` writes files and does not index; run `idxr index` after it, or
+let the next `idxr ask` do it.
+
+### Setting up, and the unverified app
+
+idxr ships no OAuth client and no credential: `google setup` takes a client
+of your own. In the [Google Cloud console](https://console.cloud.google.com/),
+make a project, turn on the Google Drive API, set the OAuth consent screen to
+**External** and **publish it to production**, and create an OAuth client of
+the type **Desktop app**. Then run `idxr google setup` in a terminal. It
+prints what follows, asks for the client ID, asks for the client secret
+without showing it, and sends you to Google to consent:
+
+- **The app is unverified.** Google shows a warning for an app it has not
+  verified; you go on through "Advanced". The scope idxr asks for,
+  `drive.readonly`, is a restricted scope, and an unverified app is subject
+  to Google's restricted-scope policy, which limits how many accounts can
+  use it. One person with their own client is the case this is for.
+- **A Testing app's refresh token expires after seven days.** Leave the
+  consent screen in Testing and every sync stops a week later with a refused
+  grant, until setup is run again. Publish the app to production.
+- **The grant can read all of your Drive.** There is no narrower scope that
+  lists and exports the documents you already have. idxr uses it for five
+  calls only: it lists the Google Docs you own, exports them, reads the
+  names of their folders, and reads the address of the account.
+- **A personal account is the target.** A Google Workspace administrator may
+  block the app; setup says so again when the account is not a `gmail.com`
+  address.
+
+The consent runs in a browser. Setup listens on `127.0.0.1`, on a port the
+system picks, and the address to open is always printed, whether or not a
+browser could be opened here. When the browser is on another machine, such
+as with a terminal over SSH, open the printed address there, consent, and
+paste the address the browser ends on (it starts with
+`http://127.0.0.1:` and that browser cannot load it) back into the terminal.
+The request carries an anti-forgery `state` and a PKCE challenge; a redirect
+whose `state` does not match is refused and is not used, and no number of
+them ends the wait. Setup asks for consent every time it runs, so a new
+refresh token is issued, and waits 15 minutes for it.
+
+When the consent arrives, setup names the account that gave it and asks
+before it stores anything:
+
+```
+The consent was given by you@gmail.com. Store the grant for this account? [y/N]:
+```
+
+Answer `y` only when that is your account. Anything else stores nothing.
+
+Setup stores two secrets in the operating system keyring, under service
+`idxr`: the client secret, account `google-client-secret:<address>`, and the
+refresh token, account `google-refresh-token:<address>`. It writes the two
+public values, the client ID and the account, to the configuration file as
+`google.client_id` and `google.account`. Neither secret is ever written to
+the file, printed, or taken as a flag or a variable, and no error message
+carries one. Nothing is stored when the consent is refused, when Google
+names no email address for the account, or when any step fails; a setup that
+fails leaves an earlier one as it was. A machine without a keyring cannot
+keep the grant, and setup says so before it asks for anything.
+
+`idxr config set --google-client-id ID --google-account ADDRESS` writes the
+public values, but that is not a setup: without the grant in the keyring,
+`google sync` stops and names `idxr google setup`.
+
+### What is copied
+
+Only Google Docs **you own** that are **not in the trash**. Not Sheets,
+Slides, PDFs, or Word files; not documents shared with you; not shared
+drives; not comments or suggestions. The listing asks Drive for exactly
+that, and each answer is checked again, so a file of another kind or owner
+is never exported even if Drive returned it.
+
+The copy is the text of the document as Drive exports it to Markdown. Images
+are not downloaded: where a document holds one, the export's reference to it
+stays in the text and its embedded data is left out. Links are left as
+exported; none is rewritten to a local file. A Drive folder does not become
+a local folder: the files are flat.
+
+### The Google Docs folder and its state
+
+The first `sync` makes `<workspace folder>/Google Docs`, mode `0700`, and a
+hidden state database in it, `.idxr-google.db`, mode `0600`, with a schema
+version. The state records each document's ID, title, modified time, parent
+and Drive folder path, file name, a hash of the file, its link, and the
+error of its last failed export, with the time of the last sync and the last
+error. The indexer skips hidden files, so the state, its journal, its lock,
+a damaged copy, and a temporary file are never indexed. A lock,
+`.idxr-google.lock`, lets one sync write at a time; a second one stops with
+status 1 and says another run is writing.
+
+- **The state is gone and the files remain.** The next `sync` makes a new
+  state, removes nothing, and takes back each file whose name and header
+  agree with a document Drive lists; a file that still matches is not
+  written again. Any other file is left and named.
+- **The state cannot be read** (it is damaged, or something changed its
+  tables). The next `sync` moves it to `.idxr-google.db.damaged-<time>`,
+  says so, and goes on as with a lost state. `google status` only reports
+  it. A state written by a newer idxr is refused by name and never changed.
+- **A row was edited.** A record that names anything but the file this tool
+  generates for that document is dropped, and the file it named is not
+  touched.
+
+`Google Docs` must be a real folder. A symbolic link or a file of that name
+is refused before anything is asked of Google, and every file operation is
+confined to the folder. Only a file the state records is replaced or
+removed, and only while its `Drive` line still names that document: a file
+whose header was removed or changed is left alone and named, and its
+document is reported as failed until the file is moved away. A note of your
+own in the folder is never overwritten or removed, and is named once in the
+report.
+
+The state belongs to one account. A sync whose configured account is not
+the one the folder was copied from, or whose stored grant turns out to be
+another account's, stops with status 1 and changes nothing; otherwise every
+file would look deleted. To copy another account, set it up and move the
+`Google Docs` folder away first.
+
+### The document file
+
+One file per document, named from the title and eight hexadecimal digits of
+a hash of the document ID: `quarterly-plan-3f9a1c2e.md`. The title is
+lower-cased, accents are folded, and anything that is not an ASCII letter or
+digit becomes a hyphen; a title with no ASCII letter or digit, such as one
+in Japanese, gives `doc-…`. Two documents with one title get two names, and
+a renamed document gets a new file, with the old one removed.
+
+```markdown
+# Quarterly Plan
+
+Drive: https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit?usp=drivesdk
+
+Folder: My Drive / Plans / 2026
+
+The text of the document, as Drive exports it.
+```
+
+The `Folder` line is the document's place in Drive: `My Drive` for a
+document in the root, then each folder down to the one that holds it. A
+document that lists more than one parent uses the first parent ID in sorted
+order, so the path is the same on every run. The title and the folder path
+are cleaned to one line and every character Markdown acts on is escaped, so
+a title cannot start another header line, a link, an image, or a bare
+address a viewer would link; the link is written only when it is a plain
+`docs.google.com` address of that document, and otherwise the address built
+from the document ID is. Files are written through a hidden
+temporary file and renamed into place, mode `0600`.
+
+### Updates and removals
+
+A sync exports a document when it is new, when its modified time, title,
+link, or Drive folder path differs from the last sync, or when its file here
+is missing or no longer has the content that was written. So an edit made to
+the text of a file in `Google Docs` is replaced by the next sync: edit the
+document, not the copy. A document that did not change is not exported again, and the
+state is updated only after the file is written.
+
+A file is removed only when its document is no longer in the listing,
+because it was deleted, moved to the trash, or is no longer yours, and only
+when the listing was complete. A listing that fails on any page stops the
+run with status 1 and changes nothing. A listing Drive marks as incomplete
+is used for additions and updates and removes nothing.
+
+One document does not stop the run:
+
+- **A rate limit is backed off.** A 429, a 403 that names a rate limit or
+  carries `Retry-After`, and a server error are sent again after a wait that
+  doubles from one second, with a random part, up to 60 seconds, at most
+  five attempts. Any other 403 is that document's failure and is not sent
+  again.
+- **A document over Drive's export size ceiling of 10 MB** is reported by
+  name and keeps its old copy.
+- **A failed export or write** is reported, the file and its record stay,
+  and the next run tries again.
+- **Five documents in a row that fail because Drive does not answer** stop
+  the run, since the rest would fail the same way.
+- **A grant Google refuses** stops the run at once with status 1 and names
+  `idxr google setup`. Nothing is removed.
+
+### The dry run
+
+`idxr google sync --dry-run` lists the documents and reports how many would
+be added, updated, and removed. It exports nothing and writes no file, no
+record, no folder, and no lock, also on a workspace that has no `Google
+Docs` folder yet.
+
+```
+Dry run for /home/you/notes/Google Docs: 1 document would be added, 2 updated, and 1 removed; 12 listed, 9 unchanged, 0 failed. Nothing was written.
+```
+
+### Status and output
+
+```sh
+./idxr google status
+```
+
+```
+account     you@gmail.com
+folder      /home/you/notes/Google Docs
+documents   12
+last sync   2026-12-13 09:05:12 +0000
+last error  none
+```
+
+`last error` is the first problem of the last sync and how many there were,
+or that the run was interrupted or stopped. `status` reads the state without
+changing it and does not connect: it makes no folder, no state, and no lock,
+and before the first sync it shows zero documents and exits 0.
+
+The summary and the status go to standard output; progress and one line per
+problem go to standard error. With `--json`, standard output is one
+document:
+
+```json
+{"version":1,"command":"google","action":"sync","ok":true,"folder":"/home/you/notes/Google Docs","listed":12,"exported":12,"unchanged":0,"removed":0,"failed":0,"dry_run":false,"problems":[],"error":""}
+```
+
+```json
+{"version":1,"command":"google","action":"status","ok":true,"folder":"/home/you/notes/Google Docs","account":"you@gmail.com","documents":12,"last_sync":"2026-12-13T09:05:12Z","last_error":"","problems":[],"error":""}
+```
+
+Every listed document is in exactly one of `exported`, `unchanged`, and
+`failed`; with `--dry-run`, `exported` counts the files that would be
+written. `problems` holds one line per document or file the run could not
+handle; `error` is set only when the command itself failed. A usage error
+writes the shared keys: `version`, `command`, `action`, `ok`, `folder`,
+`problems`, and `error`.
+
+| Flag | Meaning |
+| --- | --- |
+| `--workspace NAME` | with `sync` and `status`: use this workspace for the run instead of the active one; `IDXR_WORKSPACE` does the same |
+| `--dry-run` | with `sync`: report what would change and write nothing |
+| `--json` | with `sync` and `status`: write one JSON document to standard output |
+
+`setup` takes none of these: it is for the whole configuration, it talks to
+a person, and it is the one `google` command that writes the configuration
+file. `google` has no `--folder` and ignores `IDXR_FOLDER`: a folder given
+for one run is not a workspace and has no `Google Docs` folder. `sync` and
+`status` need a saved configuration with a workspace, open no index, and
+build no model client. `idxr google --help` shows all of this in the
+terminal.
+
+### Exit status of google
+
+| Status | Meaning |
+|---|---|
+| 0 | the command completed, also when a document failed; status before the first sync |
+| 1 | setup has not been run, or the keyring holds no grant; the configuration, workspace, folder, state, or lock cannot be used: no configuration, no workspace, an unknown workspace, a `Google Docs` that is not a real folder, a state from a newer idxr, another `google sync` writing; the grant or the folder belongs to another account; the listing failed; Google refused the grant; the consent was refused, not confirmed, or failed |
+| 2 | a usage error: an unknown subcommand or flag, `--folder`, an extra argument, a flag given to `setup`, or `setup` without a terminal |
+| 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
+
 ## Configuration
 
 The setup screen is the guided way to configure idxr. `config` is the way
@@ -812,6 +1090,7 @@ local          http://localhost:11434
 remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
 mail           address (none), folder default
+google         not set; run idxr google setup
 tui            motion full (default)
 ok
 ```
@@ -827,7 +1106,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0,"min_cosine":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0,"min_cosine":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""},"google":{"client_id":"","account":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -843,7 +1122,13 @@ holds one sentence per problem, and `config` is `null` when the file cannot
 be read. The `credential` names say where the API key is looked for. The key
 itself is never a setting and is never printed. `mail` is the account
 `idxr mail` syncs and its folder; see [Mail](#mail). The mail app password is
-not a setting either. `tui` is the motion of the terminal chat; see
+not a setting either. `google` is the OAuth client ID and the account of
+`idxr google`; see [Google Docs](#google-docs). Both are public values and
+are given together or not at all: a client ID that does not end in
+`.apps.googleusercontent.com`, an account that is not one bare address, and
+one of the two without the other are each a problem that names the setting.
+The client secret and the refresh token are in the keyring, and `config`
+never reads it. `tui` is the motion of the terminal chat; see
 [Settings only the file holds](#settings-only-the-file-holds). The document
 shows `config.tui` only when the file holds it.
 
@@ -856,7 +1141,7 @@ their flags. A variable that is empty is not set.
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
 | `IDXR_WORKSPACE` | `--workspace` | selects one of `workspaces` | a workspace name; the file's `active` stays as it is |
-| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web` and `sessions`, which refuse it |
+| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, and `sessions`, which refuse it |
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
@@ -873,6 +1158,8 @@ their flags. A variable that is empty is not set.
 | `IDXR_MIN_COSINE` | `--min-cosine` | `search.min_cosine` | the relevance floor of meaning-based search, 0 to 1; 0 is automatic: the floor follows the embedding model; see [The relevance floor](#the-relevance-floor) |
 | `IDXR_MAIL_ADDRESS` | `--mail-address` | `mail.address` | one bare Gmail address, such as `you@gmail.com` |
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
+| `IDXR_GOOGLE_CLIENT_ID` | `--google-client-id` | `google.client_id` | the ID of your own OAuth client, which ends in `.apps.googleusercontent.com`; given with the account, or not at all |
+| `IDXR_GOOGLE_ACCOUNT` | `--google-account` | `google.account` | one bare address, such as `you@gmail.com`; given with the client ID, or not at all |
 
 `index`, `ask`, and `doctor` take only `--workspace` and `--folder`, which
 override `IDXR_WORKSPACE` and `IDXR_FOLDER` for that run; they refuse the
@@ -1783,6 +2070,19 @@ for the confirmation above, because nothing of yours is sent; the pages it
 writes are then indexed like notes, and leave the machine only under the
 same confirmed configuration as notes would.
 
+`idxr google setup` and `idxr google sync` connect to Google only: the
+consent page in your browser, the token endpoint
+(`oauth2.googleapis.com`), and the Drive API (`www.googleapis.com`), over
+TLS with a verified certificate, through the proxy of the environment when
+one is set. The token endpoint is sent the client ID, the client secret, and
+the authorization code or the refresh token; Drive is sent an access token,
+a user agent that names idxr and its version, and the IDs of the documents
+and folders it asks about. It sends no note, no question, and no other key,
+and it follows no redirect, so a token goes nowhere else. `google` does not
+ask for the confirmation above, because nothing of yours is sent; the
+documents it writes are then indexed like notes, and leave the machine only
+under the same confirmed configuration as notes would.
+
 When the index has to be rebuilt, the text is sent again. The run reports
 that, with the address, and a rebuild for a new index layout is not started
 until you have confirmed again. See [The index over time](#the-index-over-time).
@@ -2256,10 +2556,14 @@ reads and writes no session.
 | An answer saved with `ask --out` | the file you name, outside the indexed folder, mode `0600` |
 | Web pages | `Web` inside the workspace's folder, made mode `0700`, one Markdown file per page, mode `0600`; see [Web pages](#web-pages) |
 | The list of added URLs and the record of the pages | `.idxr-web.db` in that `Web` folder, mode `0600`, with a version; beside it `.idxr-web.lock`, and `.idxr-web.db.damaged-<time>` when a state that could not be read was moved aside |
+| Google Docs | `Google Docs` inside the workspace's folder, made mode `0700`, one Markdown file per document, mode `0600`; see [Google Docs](#google-docs) |
+| The record of the copied documents | `.idxr-google.db` in that `Google Docs` folder, mode `0600`, with a version; beside it `.idxr-google.lock`, and `.idxr-google.db.damaged-<time>` when a state that could not be read was moved aside |
+| Google client secret and refresh token | the operating system keyring, accounts `google-client-secret:<address>` and `google-refresh-token:<address>` |
+| Google client ID and account | `google.client_id` and `google.account` in the configuration file |
 
-Nothing is written anywhere else. The `Web` folder is the one place idxr
-writes inside a folder it indexes, and there it writes only the page files
-it made and those hidden files. The index holds a copy of the text of your
+Nothing is written anywhere else. The `Web` folder and the `Google Docs`
+folder are the two places idxr writes inside a folder it indexes, and there
+it writes only the files it made and those hidden files. The index holds a copy of the text of your
 notes, the mail folder a copy of your mail, and the session store your
 questions and the answers to them, which is why each is private to your user.
 To start over, delete the cache directory and the configuration file; to
@@ -2545,6 +2849,22 @@ are added, and nothing is read or embedded again.
 - **The list of added URLs has no copy.** It lives in the hidden state in
   `Web`. Deleting the folder, or losing or damaging the state, loses the
   list, and the URLs must be added again. The list holds at most 1000 URLs.
+- **A Google Doc is copied as Drive exports it to Markdown.** Tables,
+  footnotes, and layout may not survive the export, and images are not
+  copied. A document Drive cannot export, or one over its export ceiling of
+  10 MB, is reported and not rewritten. Only owned, non-trashed Google Docs
+  are copied: no Sheets, Slides, PDFs, Word files, shared documents, shared
+  drives, comments, or suggestions.
+- **The Google copy is one-way and flat.** A file edited in `Google Docs` is
+  replaced by the next sync, the Drive folders are a line in the file and
+  not folders on disk, and a link between two documents still points at
+  Google. There is no date bound and no question before a large first sync:
+  every owned document is exported, one request each.
+- **The Google grant needs a keyring and your own OAuth client.** There is no
+  environment variable for the client secret or the refresh token, so a
+  machine without an operating system keyring cannot sync. There is no
+  command that revokes the grant: remove the app's access in your Google
+  account, and delete the two keyring entries.
 - **Only public sites.** `idxr web` does not fetch from this machine, a
   private network, or through a proxy, so an intranet page cannot be added
   and a machine that reaches the web only through a proxy cannot sync.
@@ -2823,6 +3143,35 @@ are added, and nothing is read or embedded again.
   touching a file. The state is
   opened with an untrusted schema: a trigger, view, or table it did not
   create makes it damaged, and it is moved aside.
+- `idxr google` treats what Drive returns, and its own state file, as
+  untrusted. The client secret and the refresh token are kept only in the
+  keyring, sent only to Google's token endpoint in the body of a request,
+  and removed from every error text before it is shown or recorded, as is
+  the access token; an endpoint that quotes one back does not get it onto
+  the screen, into the state, or into the configuration file. The consent
+  uses a loopback redirect on `127.0.0.1` with a random `state` and PKCE; a
+  request to the listener that does not carry that `state` is refused, its
+  code is never exchanged, it cannot end the wait, and the page it gets
+  reflects nothing it sent. The account that consented is shown and
+  confirmed before the grant is stored, and every sync checks that the
+  grant and the folder are the configured account's.
+  Requests go to `https` endpoints only and follow no redirect. A response
+  is limited by the bytes read and by time. A document ID that is not a
+  Drive ID is skipped, a link that is not a plain `docs.google.com` address
+  of that document is replaced by the one built from the ID, an answer that
+  is not a file list is a failed listing and not an empty one, and titles
+  and folder names are cleaned to one line and escaped, so nothing Drive
+  returns can forge a header line, a link, an image, or a bare address in a
+  file. File names are built from
+  letters, digits, hyphens, and a hash of the document ID. Every file
+  operation is confined to the `Google Docs` folder, symbolic links
+  included; a `Google Docs` that is a link or a file is refused; only a file
+  the state records under the name this tool generates for that document,
+  and whose header still names that document, is replaced or removed, and a
+  record that names anything else is dropped without touching a file. A file is removed only after a complete listing.
+  The state is opened with an untrusted schema: a trigger, a view, or a
+  table that is not created exactly as this tool creates it makes it
+  damaged, and it is moved aside.
 - A fetched page is text someone else wrote. Like a note, it is passed to
   the model as reference text, and a page can hold text written to steer a
   model. The model has no tools, so such text can at most change the wording

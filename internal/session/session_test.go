@@ -758,3 +758,40 @@ func TestCheckFolderRefusesAFolderThatHoldsTheStateDirectory(t *testing.T) {
 		t.Fatalf("a refused folder was written to:\n%s\n---\n%s", before, after)
 	}
 }
+
+// google-docs-source 7.3: a folder that holds both managed source folders,
+// with their hidden state, is a folder like any other, and the comment on
+// CheckFolder no longer says that nothing is written inside it.
+func TestCheckFolderAcceptsTheManagedSourceFolders(t *testing.T) {
+	w := newWorld(t)
+	for dir, state := range map[string]string{"Web": ".idxr-web.db", "Google Docs": ".idxr-google.db"} {
+		if err := os.MkdirAll(filepath.Join(w.notes, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{state, "a-page-0123abcd.md"} {
+			if err := os.WriteFile(filepath.Join(w.notes, dir, name), []byte("# A\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if root, err := CheckFolder(w.notes, w.cache, w.cfgPath, filepath.Join(w.base, "state", "idxr")); err != nil || root != w.notes {
+		t.Fatalf("got %q, %v", root, err)
+	}
+	source, err := os.ReadFile("session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment, _, found := strings.Cut(string(source), "\nfunc CheckFolder(")
+	if !found {
+		t.Fatal("no CheckFolder")
+	}
+	comment = comment[strings.LastIndex(comment, "\n\n"):]
+	if strings.Contains(comment, "never writes inside the indexed folder") {
+		t.Error("the comment still says nothing is written inside the indexed folder")
+	}
+	for _, want := range []string{"Web", "Google Docs"} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("the comment does not name %s", want)
+		}
+	}
+}

@@ -84,13 +84,24 @@ Flags, each with the environment variable that sets the same value:
   Mail
     --mail-address address      IDXR_MAIL_ADDRESS        the Gmail account idxr mail syncs
     --mail-folder folder        IDXR_MAIL_FOLDER         where the mail is written; empty is the default
+  Google Docs
+    --google-client-id id       IDXR_GOOGLE_CLIENT_ID    the OAuth client idxr google asks with
+    --google-account address    IDXR_GOOGLE_ACCOUNT      the Google account whose documents are copied
   Output
     --json                                               write one JSON document to standard output
 
 A flag overrides its variable. A variable that is empty is not set. An empty
 model flag clears that model, an empty --mail-address clears the account, and
-an empty --mail-folder selects the default mail folder; any other flag needs
-a value. The mail app password is not a setting; see idxr mail setup --help.
+an empty --mail-folder selects the default mail folder, and an empty
+--google-client-id with an empty --google-account clears the Google account;
+any other flag needs a value. The mail app password is not a setting; see
+idxr mail setup --help.
+
+The Google client ID and account are given together or not at all. They are
+public values: the client secret and the refresh token are never settings and
+are kept in the operating system keyring by idxr google setup. Writing the
+two values here does not complete that setup; idxr google sync still asks for
+it.
 
 The tokenizer decides how keyword search reads words: english stems English
 words, unicode matches whole words of any language as written, and trigram
@@ -145,6 +156,8 @@ var configFlags = []configFlag{
 	{"min-cosine", false, func(o *config.Overrides) **string { return &o.MinCosine }},
 	{"mail-address", true, func(o *config.Overrides) **string { return &o.MailAddress }},
 	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
+	{"google-client-id", true, func(o *config.Overrides) **string { return &o.GoogleClientID }},
+	{"google-account", true, func(o *config.Overrides) **string { return &o.GoogleAccount }},
 }
 
 // configDocument is the --json output of the config command. Its keys are a
@@ -486,6 +499,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		{"credential", "keyring " + cfg.Credential.KeyringService + ", account " + cfg.Credential.KeyringAccount +
 			", env " + cfg.Credential.Env},
 		{"mail", mailText(cfg, mailFolder, mailDefault)},
+		{"google", googleText(cfg)},
 		{"tui", motionText(cfg)},
 	}...)
 	if len(sources) > 0 {
@@ -562,4 +576,14 @@ func mailText(cfg config.Config, folder string, isDefault bool) string {
 		text += ", folder default"
 	}
 	return text
+}
+
+// googleText is the google row of the settings: the OAuth client and the
+// account, or that they are not set. The grant is in the keyring and is not
+// read here.
+func googleText(cfg config.Config) string {
+	if cfg.Google.ClientID == "" && cfg.Google.Account == "" {
+		return "not set; run idxr google setup"
+	}
+	return "client ID " + orNone(cfg.Google.ClientID) + ", account " + orNone(cfg.Google.Account)
 }

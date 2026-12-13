@@ -81,8 +81,10 @@ mode-0600 save. The tool SHALL NOT ship a client or a credential.
 
 Setup SHALL send an anti-forgery `state` and a PKCE challenge, check the
 returned `state`, and ask for consent again when setup is re-run so a new
-refresh token is issued. It SHALL refuse a redirect that does not match. If the
-account query returns no email address, setup SHALL fail and store nothing.
+refresh token is issued. It SHALL refuse a redirect that does not match, and
+such a redirect SHALL NOT end the wait. If the account query returns no email
+address, setup SHALL fail and store nothing. Setup SHALL name the account that
+consented and SHALL store the grant only after the user confirms it.
 
 #### Scenario: A mismatched state
 
@@ -98,6 +100,16 @@ account query returns no email address, setup SHALL fail and store nothing.
 
 - **WHEN** the account query returns no email address
 - **THEN** setup fails, names the problem, and stores nothing
+
+#### Scenario: Many redirects that do not match
+
+- **WHEN** the listener receives any number of redirects that do not match
+- **THEN** each is refused, and the matching redirect still completes the setup
+
+#### Scenario: The account is not confirmed
+
+- **WHEN** the user does not confirm the account that consented
+- **THEN** nothing is stored and the command exits 1
 
 ### Requirement: Only owned Google Docs are copied
 
@@ -220,7 +232,8 @@ the file is written.
 
 A sync SHALL remove a recorded local file only when the document is gone,
 trashed, or no longer owned, and only after the listing completed. A listing
-that fails or does not complete SHALL remove no file.
+that fails or does not complete SHALL remove no file. An answer that holds no
+file list SHALL be a failed listing, not an empty one.
 
 #### Scenario: A deleted document
 
@@ -237,6 +250,11 @@ that fails or does not complete SHALL remove no file.
 
 - **WHEN** the listing stops before its last page
 - **THEN** no local file is removed
+
+#### Scenario: An answer that is not a listing
+
+- **WHEN** Drive answers the listing with a document that holds no file list
+- **THEN** the run fails and no local file is removed
 
 ### Requirement: One document does not stop the run
 
@@ -377,8 +395,9 @@ folder, state, or lock, and exit 0.
 ### Requirement: Only recorded files are removed
 
 The tool SHALL remove only a file the state recorded, and SHALL write only a
-file whose name it generated. It SHALL leave and report any other file in the
-managed folder.
+file whose name it generated. It SHALL replace or remove a recorded file only
+while the file's header names the recorded document. It SHALL leave and report
+any other file in the managed folder.
 
 #### Scenario: A user file
 
@@ -389,6 +408,28 @@ managed folder.
 
 - **WHEN** the state is gone and generated files remain
 - **THEN** no generated file is removed on that run
+
+#### Scenario: A recorded file that no longer names its document
+
+- **WHEN** a state row names a file of the generated form whose header does not
+  name the row's document
+- **THEN** the file is not replaced or removed, and it is named in the report
+
+### Requirement: The folder belongs to one account
+
+The state SHALL record the account the documents were copied from. A sync
+SHALL read the account of the stored grant, and SHALL change nothing when that
+account, or the account the state records, is not the configured account.
+
+#### Scenario: A folder copied from another account
+
+- **WHEN** a sync runs for an account other than the one the state records
+- **THEN** it exits 1, names both accounts, and removes or writes no file
+
+#### Scenario: A grant of another account
+
+- **WHEN** the stored grant is for an account other than the configured one
+- **THEN** it exits 1, names `idxr google setup`, and removes or writes no file
 
 ### Requirement: The setup names the unverified app
 

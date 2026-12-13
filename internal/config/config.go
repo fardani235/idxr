@@ -73,6 +73,8 @@ type Config struct {
 	Credential Credential `json:"credential"`
 	// Mail is the mail account idxr mail syncs into a folder of its own.
 	Mail Mail `json:"mail"`
+	// Google is the Google account idxr google copies documents from.
+	Google Google `json:"google"`
 	// Chunking overrides the chunk settings. It is absent by default and is
 	// only set by editing the file.
 	Chunking *Chunking `json:"chunking,omitempty"`
@@ -237,6 +239,9 @@ func (c *Config) Normalize() error {
 		return err
 	}
 	if err := c.Mail.normalize(); err != nil {
+		return err
+	}
+	if err := c.Google.normalize(); err != nil {
 		return err
 	}
 	if c.Credential.KeyringService != llm.KeyringService {

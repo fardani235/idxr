@@ -32,6 +32,9 @@ type Overrides struct {
 	ContextTokens *string
 	// MailAddress and MailFolder are the mail account and its folder.
 	MailAddress, MailFolder *string
+	// GoogleClientID and GoogleAccount are the OAuth client and the account
+	// of the Google Docs source.
+	GoogleClientID, GoogleAccount *string
 }
 
 // overlayField ties one setting to its key in the file, its environment
@@ -141,6 +144,10 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.MailAddress }, func(c *Config) *string { return &c.Mail.Address }, nil},
 	{"mail.folder", "IDXR_MAIL_FOLDER", "--mail-folder",
 		func(o *Overrides) *string { return o.MailFolder }, func(c *Config) *string { return &c.Mail.Folder }, nil},
+	{"google.client_id", "IDXR_GOOGLE_CLIENT_ID", "--google-client-id",
+		func(o *Overrides) *string { return o.GoogleClientID }, func(c *Config) *string { return &c.Google.ClientID }, nil},
+	{"google.account", "IDXR_GOOGLE_ACCOUNT", "--google-account",
+		func(o *Overrides) *string { return o.GoogleAccount }, func(c *Config) *string { return &c.Google.Account }, nil},
 }
 
 // EnvNames are the environment variables Apply reads, in the order of the

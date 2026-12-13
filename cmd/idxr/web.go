@@ -30,8 +30,9 @@ file per page: the title, a Source line with the final URL, and the main
 text. A hidden state database in that folder, .idxr-web.db, holds the list
 of added URLs and what was written. The list lives only there: deleting the
 Web folder, or losing the state, loses the list, and the URLs must be added
-again; an add after a lost state says so. This is the one place idxr writes
-inside a folder it indexes.
+again; an add after a lost state says so. This is one of the two places
+idxr writes inside a folder it indexes; the other is the Google Docs folder
+of idxr google.
 
 A sync fetches each added URL and, one level deep, the links in its main
 text that stay on the same host: at most 50 links per URL and 200 pages per
@@ -354,44 +355,57 @@ func runWeb(e *cmdEnv, args []string) int {
 	return text(webSummary(folder, res, dryRun) + "\n")
 }
 
-// webRoot loads the configuration, lays the workspace selection over it,
-// and resolves the workspace's folder. It opens no index and builds no
-// model client, and it does not apply the egress rule: web sends no note to
-// a model. A folder given for one run with IDXR_FOLDER is not used.
+// webRoot resolves the folder of the workspace a web command works on.
 func (e *cmdEnv) webRoot(workspace string) (root, failure string) {
-	path := e.configPath
+	_, _, root, failure = e.sourceRoot(workspace)
+	return root, failure
+}
+
+// sourceRoot loads the configuration, lays the workspace selection over it,
+// and resolves the workspace's folder, for a source command: web or google.
+// It opens no index and builds no model client, and it does not apply the
+// egress rule: a source sends no note to a model. A folder given for one
+// run with IDXR_FOLDER is not used.
+func (e *cmdEnv) sourceRoot(workspace string) (cfg config.Config, path, root, failure string) {
+	return e.sourceRootFor(workspace, openFailure(idxsession.ErrNoConfig))
+}
+
+// sourceRootFor is sourceRoot with the sentence to use when there is no
+// configuration file. The google commands name their own setup step in it.
+func (e *cmdEnv) sourceRootFor(workspace, noConfig string) (cfg config.Config, path, root, failure string) {
+	path = e.configPath
 	if path == "" {
 		p, err := config.DefaultPath()
 		if err != nil {
-			return "", sentence(err.Error()) + "."
+			return cfg, "", "", sentence(err.Error()) + "."
 		}
 		path = p
 	}
 	file, exists, err := config.Load(path)
 	if err != nil {
-		return "", sentence(err.Error()) + "."
+		return cfg, path, "", sentence(err.Error()) + "."
 	}
 	if !exists {
-		return "", openFailure(idxsession.ErrNoConfig)
+		return cfg, path, "", noConfig
 	}
 	var over config.Overrides
 	if workspace != "" {
 		over.Workspace = &workspace
 	}
-	cfg, err := config.Apply(file, e.getenv, over)
+	cfg, err = config.Apply(file, e.getenv, over)
 	if err != nil {
-		return "", keyed(err)
+		return cfg, path, "", keyed(err)
 	}
 	ws := cfg.SelectedWorkspace()
 	if ws == nil || strings.TrimSpace(ws.Folder) == "" {
-		return "", "The configuration holds no workspace. Run idxr --setup in a terminal to add the first one, " +
+		return cfg, path, "", "The configuration holds no workspace. Run idxr --setup in a terminal to add the first one, " +
 			"or add one with idxr workspace add NAME FOLDER."
 	}
 	root, err = idxsession.CheckFolder(ws.Folder, e.cacheBase, path, e.stateDir)
 	if err != nil {
-		return "", sentence(err.Error()) + "."
+		return cfg, path, "", sentence(err.Error()) + "."
 	}
-	return root, ""
+	return cfg, path, root, ""
 }
 
 // webFailure turns a web error into a sentence that names what to do.
