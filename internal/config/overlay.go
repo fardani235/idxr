@@ -35,6 +35,11 @@ type Overrides struct {
 	// GoogleClientID and GoogleAccount are the OAuth client and the account
 	// of the Google Docs source.
 	GoogleClientID, GoogleAccount *string
+	// DBHost, DBDatabase, DBUser, DBSSLMode, and DBFolder are the PostgreSQL
+	// connection and the folder its description is written to. DBPort is the
+	// number as it was written, so a value that is not a port is reported
+	// with the flag that gave it.
+	DBHost, DBPort, DBDatabase, DBUser, DBSSLMode, DBFolder *string
 }
 
 // overlayField ties one setting to its key in the file, its environment
@@ -148,6 +153,18 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.GoogleClientID }, func(c *Config) *string { return &c.Google.ClientID }, nil},
 	{"google.account", "IDXR_GOOGLE_ACCOUNT", "--google-account",
 		func(o *Overrides) *string { return o.GoogleAccount }, func(c *Config) *string { return &c.Google.Account }, nil},
+	{"db.host", "IDXR_DB_HOST", "--db-host",
+		func(o *Overrides) *string { return o.DBHost }, func(c *Config) *string { return &c.DB.Host }, nil},
+	{"db.port", "IDXR_DB_PORT", "--db-port",
+		func(o *Overrides) *string { return o.DBPort }, nil, setDBPort},
+	{"db.database", "IDXR_DB_DATABASE", "--db-database",
+		func(o *Overrides) *string { return o.DBDatabase }, func(c *Config) *string { return &c.DB.Database }, nil},
+	{"db.user", "IDXR_DB_USER", "--db-user",
+		func(o *Overrides) *string { return o.DBUser }, func(c *Config) *string { return &c.DB.User }, nil},
+	{"db.sslmode", "IDXR_DB_SSLMODE", "--db-sslmode",
+		func(o *Overrides) *string { return o.DBSSLMode }, func(c *Config) *string { return &c.DB.SSLMode }, nil},
+	{"db.folder", "IDXR_DB_FOLDER", "--db-folder",
+		func(o *Overrides) *string { return o.DBFolder }, func(c *Config) *string { return &c.DB.Folder }, nil},
 }
 
 // EnvNames are the environment variables Apply reads, in the order of the

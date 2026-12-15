@@ -7,7 +7,9 @@ index and answers are available to scripts through two commands that need no
 terminal, and a third reports what the machine is missing.
 
 The corpus stays on the machine unless you choose a remote backend. There is no
-server, no daemon, no database service, and no upload.
+server, no daemon, and no upload, and idxr runs no database service of its
+own: its index is a file. The one database it can talk to is a PostgreSQL
+server of yours, and only to read its schema; see [PostgreSQL](#postgresql).
 
 Several folders can be kept as named workspaces, such as personal notes, a
 work folder, and a project, and switched between without editing anything;
@@ -72,10 +74,13 @@ see [Workspaces](#workspaces).
 - Keeps a local Markdown copy of the Google Docs you own with `idxr google`,
   in a `Google Docs` folder inside the workspace, so a document can be cited
   beside a note.
+- Keeps a local Markdown description of the schema of a PostgreSQL database
+  with `idxr db`, in a `Database` folder inside the workspace, read-only, so
+  a table, a view, a function, or a type can be cited beside a note.
 - Writes its index outside the indexed folder and never modifies your notes.
-  The two places it writes inside a workspace are the `Web` folder of
-  `idxr web` and the `Google Docs` folder of `idxr google`, and only the
-  files it made there.
+  The three places it writes inside a workspace are the `Web` folder of
+  `idxr web`, the `Google Docs` folder of `idxr google`, and the `Database`
+  folder of `idxr db`, and only the files it made there.
 
 ## Requirements
 
@@ -247,8 +252,8 @@ copies and exports; see [Copying and exporting](#copying-and-exporting). The
 rules of `--out`:
 
 - The file must be outside the indexed folder, because `ask` writes nothing
-  there; only `idxr web` and `idxr google` write inside a workspace, in
-  their `Web` and `Google Docs` folders. A
+  there; only `idxr web`, `idxr google`, and `idxr db` write inside a
+  workspace, in their `Web`, `Google Docs`, and `Database` folders. A
   path that leads into the folder, through `..` or a symbolic link, is
   refused with status 2, and the message names the folder.
 - A file that exists is refused with status 1. Give `--force` to replace it;
@@ -440,7 +445,9 @@ the cache and removes one; see [The index cache](#the-index-cache). A sixth,
 `idxr google`, keeps local copies of the Google Docs you own in the
 workspace; see [Google Docs](#google-docs). A seventh, `idxr contents`,
 prints the folders, files, and sections of the index and only reads it; see
-[Contents](#contents).
+[Contents](#contents). An eighth, `idxr db`, keeps a local description of
+the schema of a PostgreSQL database in the workspace; see
+[PostgreSQL](#postgresql).
 
 The safety rules of the chat apply. `index` and `ask` write nothing inside
 the folder, refuse a folder that contains idxr's own cache, configuration, or
@@ -450,12 +457,14 @@ message says to run `./idxr --setup`. The confirmation is stored with the
 index, so it is asked for again when a new version of idxr has to rebuild the
 index.
 
-Two commands are the exception to both rules, and only as far as they
+Three commands are the exception to both rules, and only as far as they
 need. `idxr web` writes inside the workspace's folder, in the `Web` folder
-it manages and nowhere else, and `idxr google` in the `Google Docs` folder
-it manages and nowhere else. Each runs under a configuration whose remote
-model was not confirmed, because it sends no note to a model and opens no
-index; see [Web pages](#web-pages) and [Google Docs](#google-docs).
+it manages and nowhere else, `idxr google` in the `Google Docs` folder it
+manages and nowhere else, and `idxr db` in the `Database` folder it manages
+and nowhere else. Each runs under a configuration whose remote model was
+not confirmed, because it sends no note to a model and opens no index; see
+[Web pages](#web-pages), [Google Docs](#google-docs), and
+[PostgreSQL](#postgresql).
 
 `idxr cache` reads no configuration at all and applies no folder rule,
 because it names an index and not a folder to read: the folder may be gone.
@@ -647,11 +656,12 @@ you delete them. Three cases:
   was interrupted and names `idxr web sync`; the next writing command
   repairs the state in place, with its list intact.
 
-`web` is one of the two commands that write inside a folder idxr indexes,
+`web` is one of the three commands that write inside a folder idxr indexes,
 and it writes only there: the `Web` folder, the page files it made, and the
 hidden files above. A `Web` that is a symbolic link or a file is refused.
-The other command is `google`, which keeps to its own `Google Docs` folder
-the same way; see [Google Docs](#google-docs).
+The other commands are `google`, which keeps to its own `Google Docs`
+folder the same way, and `db`, which keeps to its `Database` folder; see
+[Google Docs](#google-docs) and [PostgreSQL](#postgresql).
 
 ### What a sync fetches
 
@@ -1078,6 +1088,392 @@ terminal.
 | 2 | a usage error: an unknown subcommand or flag, `--folder`, an extra argument, a flag given to `setup`, or `setup` without a terminal |
 | 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
 
+## PostgreSQL
+
+`idxr db` keeps a local Markdown description of the schema of a PostgreSQL
+database. Each table, view, function, and type becomes one file in a
+`Database` folder inside the workspace's folder, so `idxr index` reads it
+like any note and a question can cite a table or a function beside a note.
+It reads the database and never writes to it.
+
+```sh
+./idxr db setup --db-host db.example.com --db-database app --db-user reader
+./idxr db sync
+./idxr index
+```
+
+```
+The database db.example.com:5432/app is set up for the user reader. The files go to the Database folder of the workspace. The password is in the keyring. Run idxr db sync next.
+Synced the schema of db.example.com:5432/app into /home/you/notes/Database: 42 listed, 42 written, 0 unchanged, 0 removed, 0 failed.
+```
+
+`db sync` writes files and does not index; run `idxr index` after it, or let
+the next `idxr ask` do it.
+
+### Setting up, and the password
+
+`db setup` takes the connection, checks it, and only then saves it:
+
+| Flag | Variable | Setting | Value |
+| --- | --- | --- | --- |
+| `--db-host` | `IDXR_DB_HOST` | `db.host` | the server: one host name or address |
+| `--db-port` | `IDXR_DB_PORT` | `db.port` | the port; 5432 when it is not given |
+| `--db-database` | `IDXR_DB_DATABASE` | `db.database` | the database, as PostgreSQL has it |
+| `--db-user` | `IDXR_DB_USER` | `db.user` | the role to connect as |
+| `--db-sslmode` | `IDXR_DB_SSLMODE` | `db.sslmode` | `disable`, `allow`, `prefer`, `require`, `verify-ca`, or `verify-full`; `prefer` when it is not given |
+| `--db-folder` | `IDXR_DB_FOLDER` | `db.folder` | where the files are written; empty is `Database` in the workspace |
+
+The host, the database, and the user are required. In a terminal, setup asks
+for one that is missing and for the password without showing it; pressing
+Enter keeps a password that is already set. Without a terminal it needs the
+three values from flags, variables, or the file, and exits 2 naming the flag
+and the variable of one that is missing.
+
+Setup connects with the values in a read-only transaction first, and writes
+nothing when the server refuses them or cannot be reached. It then stores
+the password in the operating system keyring, under service `idxr` and
+account `db:<user>@<host>:<port>/<database>`, with the host in lower case,
+and writes the connection to the configuration file. The password is never
+written to the configuration file, never a flag, and never shown.
+
+The password comes from the keyring, then from `IDXR_DB_PASSWORD`:
+
+- With a keyring, setup stores the password there, and a sync reads it from
+  there first.
+- Without a keyring, setup needs `IDXR_DB_PASSWORD`, stores nothing, and
+  every sync reads the variable.
+- With neither, setup refuses and names both places.
+- Setup uses the password the keyring holds from an earlier setup when it
+  is set, and `IDXR_DB_PASSWORD` otherwise. On a terminal, typing a password
+  replaces the stored one, and Enter keeps the keyring password when it is
+  set, or `IDXR_DB_PASSWORD` otherwise.
+
+When setup changes the connection, it removes the keyring entry of the
+earlier one after the new one is stored. Writing the connection with
+`idxr config set` stores no password and checks nothing against the server:
+`db sync` then exits 1 and names `idxr db setup`.
+
+Setup prints this before it asks for anything:
+
+- **Function bodies, column defaults, and comments are copied as they are.**
+  They can contain secrets, such as a key written into a function. idxr
+  does not look for secrets: the only text it removes is the configured
+  database password, which is written as `[redacted]` in a generated file.
+- **Sampled rows are copied into the indexed folder.** With `--samples`,
+  rows of your tables are written into files that idxr indexes, and a remote
+  model that answers a question can be sent them.
+- **Samples are off by default.** No rows are copied unless `--samples` is
+  given.
+- **Read-only.** Every sync reads in a read-only transaction and never
+  writes to the database. A read-only database role is recommended as well:
+  one that can connect and read the catalog, and nothing else.
+
+`sslmode` has the meaning it has for every PostgreSQL client. `prefer` and
+`require` encrypt when the server allows it and do not check which server
+answers, and `verify-ca` checks the certificate and not the host name; only
+`verify-full` checks both. Use `verify-full` for a server on another
+machine: setup says so when the host is not this machine and the mode is
+weaker. In every mode but `verify-full`, a server that asks for the password
+in the clear is refused, so the password itself is never sent to a server
+that was not checked; a server that asks with `md5` or `scram-sha-256` is
+answered, as every PostgreSQL client answers it. The
+certificate files are the ones other PostgreSQL clients use
+(`PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, or `~/.postgresql/`); the host,
+the port, the database, the user, and the mode always come from idxr's own
+settings, never from `PGHOST` and the like.
+
+### What is copied
+
+A sync reads the catalog of the database in one read-only, repeatable-read
+transaction, so every query sees the same moment, and copies every schema
+except the system ones (`pg_catalog`, `information_schema`, and the schemas
+whose name starts with `pg_`, which include the temporary ones):
+
+- ordinary tables and partitioned tables, with their columns, types,
+  nullability, defaults, comments, constraints, indexes, and triggers;
+- views and materialized views, with their definition and columns, and the
+  indexes of a materialized view;
+- functions and procedures, with their signature, argument types, return
+  type, language, volatility, and definition;
+- enums, domains, ranges, and composite types;
+- the installed extensions, one file each.
+
+It does not copy child partitions (the parent's file has the partition key),
+foreign tables, sequences, aggregates, window functions, operators, or
+anything an extension owns: an extension's tables, functions, and types are
+named by the extension's file and are not objects of their schema. The
+constructor functions PostgreSQL makes for a range type are left out the
+same way. Constraints, indexes, and triggers have no files of their own;
+they are in their table's file. The server must be PostgreSQL 12 or newer.
+
+### The Database folder and its state
+
+```
+Database/
+  extensions/<name>.md
+  <schema>/tables/<name>.md
+  <schema>/views/<name>.md
+  <schema>/functions/<name>.md
+  <schema>/types/<name>.md
+```
+
+Materialized views are under `views/`, and procedures under `functions/`.
+The folder is made with mode `0700` and each file with mode `0600`. A hidden
+state database, `.idxr-db.db`, records each object's identity, kind, schema,
+name, file, content hash, and catalog object ID, the database the files were
+copied from, the last sync, and the last error. Beside it are
+`.idxr-db.lock`, which lets one sync write at a time, and
+`.idxr-db.db.damaged-<time>` when a state that could not be read was moved
+aside. `idxr index` skips hidden entries, so it reads the Markdown and none
+of these, and no temporary file of a run that was interrupted.
+
+A directory or file name is made from the schema or object name: accents
+folded to ASCII, lower-case letters, digits, and hyphens, and `object` when
+nothing usable remains. A function or procedure with arguments has their
+types in its name, so two overloads differ:
+`functions/order-total-integer-text.md`. A name is at most 100 bytes; a
+longer one is cut and gets a hyphen and eight hexadecimal digits of a hash
+of the object's identity. Two objects that would still get one file name
+are told apart by the catalog object ID of the later one, and two schemas
+that would get one directory by a short hash of the later schema's name.
+
+- **The folder belongs to one database.** The state records the host in
+  lower case, the port, and the database name as PostgreSQL has it. A sync
+  for another host, port, or database changes nothing, names both, and makes
+  no lock file; `Reports` and `reports` are two databases, and
+  `DB.example.com` and `db.example.com` one server. Move the folder away to
+  start a copy for another database.
+- **`Database` must be a real folder.** A symbolic link or a file of that
+  name is refused and nothing is written. A link among the schema and kind
+  directories is not written through: the objects that would go there fail
+  and are reported.
+- **A second sync fails.** While one sync holds the lock, another exits 1
+  and says another run is writing the folder.
+- **The state could not be read.** The next sync moves it to
+  `.idxr-db.db.damaged-<time>`, reports that, makes a new state, takes back
+  the files whose header names their object, and removes nothing.
+  `db status` only reports it, exits 1, and names the next sync. A state
+  written by a newer idxr is refused by name and never changed.
+- **A run was interrupted.** The next sync repairs the state in place and
+  removes the temporary files.
+
+#### A folder of its own
+
+`db.folder` names another place for the files: an absolute path, or one that
+starts with `~/`. It must be a folder of its own. It may not be the root of
+a file system, your home directory, or a folder that holds it; it may not be
+a workspace's folder or, for `idxr config`, the folder of the run, inside
+one, or holding one; it may not be the mail folder, inside it, or holding it;
+and it may not be inside idxr's cache, configuration, or state directory or
+hold one. The rule is checked by `db setup`, `db sync`, `db status`,
+`idxr config`, and `idxr config set`, and when a workspace is added; the mail
+folder is checked against it in the same places. The `db` commands ignore
+`IDXR_FOLDER`, so that variable does not affect their check. The folder need not exist: the first sync
+creates it.
+
+A folder named this way is outside every workspace, so it is **not indexed
+with any workspace**. Index it for a run with
+`idxr index --folder <db.folder>`, or leave `db.folder` empty to keep the
+description in the workspace's `Database` folder.
+
+### The object file
+
+Each file starts with the object's name and four lines that name it:
+
+    # orders
+
+    Kind: table
+    Schema: public
+    Database: app
+    Object: table public.orders
+
+    Orders placed by customers.
+
+    ## Columns
+
+    | Column | Type | Nullable | Default | Comment |
+    | --- | --- | --- | --- | --- |
+    | id | bigint | no | generated always as identity |  |
+    | customer_id | bigint | no |  | Who ordered |
+    | total | numeric(10,2) | yes | 0 |  |
+
+    ## Constraints
+
+    orders_pkey (primary key)
+
+    ```sql
+    PRIMARY KEY (id)
+    ```
+
+    ## Indexes
+
+    orders_pkey
+
+    ```sql
+    CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)
+    ```
+
+`Kind` is `table`, `partitioned table`, `view`, `materialized view`,
+`function`, `procedure`, `type`, or `extension`. `Object` is the identity
+the state records, such as `table public.orders`,
+`function public.order_total(integer, text)`, or `extension pgcrypto`; it is
+what a later sync reads back before it replaces or removes the file. A
+function's or procedure's file has `Signature`, `Argument types`,
+`Language`, and `Volatility` lines, with `Returns` for a function only, and a
+`Definition` section with what `pg_get_functiondef` returns, which holds a
+body written as text and a SQL-standard body (`BEGIN ATOMIC ... END`) alike. A definition over 256 KiB
+is cut there, and a note under it names the original size in bytes. A type's
+file has its enum labels, its domain base type, default, and constraints,
+its range subtype, or its composite attributes.
+
+Every name is written with its schema unless it is in `pg_catalog`, whatever
+the search path of the role, and the file holds no time, so the same schema
+always gives the same file. A name, a comment, and a default are cleaned to
+one line and escaped, so none can start another header line, a heading, a
+link, or a table row; a default `'new'::public.status` is written
+`'new'\:\:public.status`. A definition is written in a fenced block whose
+fence is longer than any run of backticks inside it.
+
+### Updates and removals of the description
+
+Every sync reads the whole catalog; it is small beside the notes, and the
+catalog has no reliable sign of what changed. What is written is decided by
+content:
+
+- **An object that did not change** is not written again.
+- **An object that changed**, or whose file was edited or deleted here, is
+  written again from the catalog. The state is updated only after the file
+  is written.
+- **An object that fails**, because it could not be rendered or its file
+  could not be written, keeps its old file and record, the error is
+  recorded for `db status`, and the run goes on. The status is still 0.
+- **A renamed or moved object** gets its new file, and its old file is
+  removed in the same run.
+- **An object that is gone from the database** has its file removed and its
+  record dropped, and only after every catalog query completed. A read that
+  fails or is interrupted removes nothing and exits 1 or 130.
+
+Only a file the state records, whose `Object` line still names the recorded
+object, is ever replaced or removed. A recorded file whose `Object` line was
+changed is left alone and named. A file you put in the folder is never
+overwritten or removed and is named once in the report. A record that names
+anything but a generated path is dropped without touching a file.
+
+When the state is lost, nothing is removed. A file with the generated name
+whose `Object` line names a listed object is taken back, and written again
+only when its content differs; any other file is left and reported.
+
+### Sample rows
+
+Samples are off by default. `db sync --samples N` copies up to N rows from
+every table and partitioned table into a `Sample rows` section of its file;
+N is a whole number from 0 to 5, and 0 is none.
+
+```sh
+./idxr db sync --samples 2
+```
+
+```
+Synced the schema of db.example.com:5432/app into /home/you/notes/Database: 42 listed, 9 written, 33 unchanged, 0 removed, 0 failed, 9 tables sampled.
+```
+
+- A number above 5 is read as 5, and the summary says so. A negative number
+  or a text is a usage error, status 2, and no sync runs.
+- The rows are ordered by the primary key, by `ctid` for an ordinary table
+  without one, and in table order for a partitioned table without one. The
+  section's heading says how many rows were read, from where, and in which
+  order.
+- A value is read as text and cut at 80 characters, with `…` where it was
+  cut. A `bytea` value is shown as its size, such as `(5 bytes)`, and a null
+  as `NULL`.
+- A table the role cannot read is written without rows, the skip is reported
+  with the server's reason, and the next table is still sampled. Each
+  table's query runs in a savepoint of the read-only transaction, so one
+  refusal does not end the read. A table with a row security policy that
+  applies to the role is skipped the same way: the policy's functions are
+  not run as the role. A value is written by the output function of its
+  type, never by a cast its owner made. A table that takes longer than ten seconds
+  is skipped the same way: a table without a primary key is read in the
+  order of its rows, which on a very large table is slow.
+- Views and materialized views are never sampled: reading a view can run any
+  function it names.
+
+The rows are part of the file. A later sync without `--samples` writes the
+files again without them, and a later sync with `--samples` reads the rows
+again.
+
+### The dry run of db
+
+`db sync --dry-run` connects, reads the catalog, and reports what a sync
+would add, update, and remove. It creates no folder, no state, no lock, and
+no file, also on a workspace that has no `Database` folder yet.
+
+```sh
+./idxr db sync --dry-run
+```
+
+```
+Dry run for db.example.com:5432/app into /home/you/notes/Database: 2 objects would be added, 1 updated, and 1 removed; 44 listed, 41 unchanged, 0 failed. Nothing was written.
+```
+
+### Status and output of db
+
+`db status` shows the connection, the folder, the number of objects, the
+last sync, and the last error. It reads the state and nothing else: it does
+not connect, does not read the password, and creates nothing. Before the
+first sync it shows zero objects and exits 0.
+
+```sh
+./idxr db status
+```
+
+```
+host        db.example.com
+port        5432
+database    app
+user        reader
+folder      /home/you/notes/Database (default)
+objects     42
+last sync   2026-12-15 09:00:00 +0000
+last error  none
+```
+
+The summary and the status go to standard output; progress and one line per
+problem go to standard error. With `--json`, standard output holds one
+document, which never holds the password:
+
+```sh
+./idxr db sync --json
+```
+
+```json
+{"version":1,"command":"db","action":"sync","ok":true,"folder":"/home/you/notes/Database","listed":42,"written":0,"unchanged":42,"removed":0,"failed":0,"sampled":0,"dry_run":false,"problems":[],"error":""}
+```
+
+Every document has `version`, `command` (`db`), `action`, `ok`, `folder`,
+`problems`, and `error`. A sync document adds `listed`, `written`,
+`unchanged`, `removed`, `failed`, `sampled`, and `dry_run`; every listed
+object is written, unchanged, or failed, and with `dry_run` the counts are
+what a sync would do. A status document adds `host`, `port`, `database`,
+`user`, `objects`, `last_sync` (RFC 3339, or empty), and `last_error`. A
+setup document adds `host`, `port`, `database`, and `user`.
+
+`sync` and `status` use the active workspace; `--workspace NAME` or
+`IDXR_WORKSPACE` selects another. `db` has no `--folder`, takes no argument,
+and ignores `IDXR_FOLDER`. `setup` is for the whole configuration and takes
+no `--workspace`, `--dry-run`, or `--samples`. `sync` and `status` open
+neither the index nor a model, so a remote model that was not confirmed does
+not stop them. See `idxr db --help`.
+
+### Exit status of db
+
+| Status | Meaning |
+|---|---|
+| 0 | the command completed; also when an object failed, which `failed` counts |
+| 1 | the configuration, workspace, folder, state, or lock cannot be used; no connection is set up or no password is found; the server refused the connection; the catalog could not be read; the folder belongs to another database |
+| 2 | a usage error: `--folder`, an argument, a flag of another subcommand, a `--samples` that is not a count, or `setup` without a terminal and without the host, the database, or the user |
+| 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
+
 ## Configuration
 
 The setup screen is the guided way to configure idxr. `config` is the way
@@ -1098,6 +1494,7 @@ remote         https://api.openai.com/v1
 credential     keyring idxr, account api-key, env IDXR_API_KEY
 mail           address (none), folder default
 google         not set; run idxr google setup
+db             not set; run idxr db setup (folder Database in the workspace (default))
 tui            motion full (default)
 ok
 ```
@@ -1113,7 +1510,7 @@ one document:
 ```
 
 ```json
-{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0,"min_cosine":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""},"google":{"client_id":"","account":""}},"problems":[],"warning":"","error":""}
+{"version":1,"command":"config","ok":true,"path":"/home/you/.config/idxr/config.json","written":false,"config":{"version":2,"workspaces":[{"name":"default","folder":"/home/you/notes"}],"active":"default","folder":"/home/you/notes","chat":{"backend":"none","local_model":"","remote_model":"","context_tokens":0},"search":{"mode":"keyword","embedding_backend":"local","embedding_model":"nomic-embed-text","remote_embedding_model":"","tokenizer":"english","rerank":"off","embedding_price_per_million":0,"min_cosine":0},"local":{"url":"http://localhost:11434"},"remote":{"url":"https://api.openai.com/v1"},"credential":{"keyring_service":"idxr","keyring_account":"api-key","env":"IDXR_API_KEY"},"mail":{"address":"","folder":""},"google":{"client_id":"","account":""},"db":{"host":"","port":5432,"database":"","user":"","sslmode":"prefer","folder":""}},"problems":[],"warning":"","error":""}
 ```
 
 The document's `version` is the version of these documents, as for `index`
@@ -1135,7 +1532,15 @@ are given together or not at all: a client ID that does not end in
 `.apps.googleusercontent.com`, an account that is not one bare address, and
 one of the two without the other are each a problem that names the setting.
 The client secret and the refresh token are in the keyring, and `config`
-never reads it. `tui` is the motion of the terminal chat; see
+never reads it. `db` is the connection of `idxr db` and the folder its
+files go to; see [PostgreSQL](#postgresql). The host, the database, and the
+user are given together or not at all: one or two of them without the rest,
+a port that is not a number from 1 to 65535, an sslmode that is not one of
+the six, and a name with a line break or a control character are each a
+problem that names the setting. An empty port is 5432 and an empty sslmode
+`prefer`. The database password is in the keyring or in `IDXR_DB_PASSWORD`;
+`config` reads neither and connects to nothing. `tui` is the motion of the
+terminal chat; see
 [Settings only the file holds](#settings-only-the-file-holds). The document
 shows `config.tui` only when the file holds it.
 
@@ -1148,7 +1553,7 @@ their flags. A variable that is empty is not set.
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
 | `IDXR_WORKSPACE` | `--workspace` | selects one of `workspaces` | a workspace name; the file's `active` stays as it is |
-| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, `sessions`, and `contents`, which refuse `--folder`; `web`, `google`, and `contents` ignore the variable and use the workspace |
+| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, `db`, `sessions`, and `contents`, which refuse `--folder`; `web`, `google`, `db`, and `contents` ignore the variable and use the workspace |
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
@@ -1167,6 +1572,12 @@ their flags. A variable that is empty is not set.
 | `IDXR_MAIL_FOLDER` | `--mail-folder` | `mail.folder` | an absolute folder, or `~/...`; empty is the default |
 | `IDXR_GOOGLE_CLIENT_ID` | `--google-client-id` | `google.client_id` | the ID of your own OAuth client, which ends in `.apps.googleusercontent.com`; given with the account, or not at all |
 | `IDXR_GOOGLE_ACCOUNT` | `--google-account` | `google.account` | one bare address, such as `you@gmail.com`; given with the client ID, or not at all |
+| `IDXR_DB_HOST` | `--db-host` | `db.host` | the PostgreSQL server: one host name or address; given with the database and the user, or not at all |
+| `IDXR_DB_PORT` | `--db-port` | `db.port` | the port, 1 to 65535; 5432 when it is not set |
+| `IDXR_DB_DATABASE` | `--db-database` | `db.database` | the database, as PostgreSQL has it; its case is kept |
+| `IDXR_DB_USER` | `--db-user` | `db.user` | the role to connect as; its case is kept |
+| `IDXR_DB_SSLMODE` | `--db-sslmode` | `db.sslmode` | `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`; `prefer` when it is not set |
+| `IDXR_DB_FOLDER` | `--db-folder` | `db.folder` | an absolute folder of its own, or `~/...`; empty is `Database` in the workspace; see [A folder of its own](#a-folder-of-its-own) |
 
 `index`, `ask`, and `doctor` take only `--workspace` and `--folder`, which
 override `IDXR_WORKSPACE` and `IDXR_FOLDER` for that run; they refuse the
@@ -2305,6 +2716,20 @@ ask for the confirmation above, because nothing of yours is sent; the
 documents it writes are then indexed like notes, and leave the machine only
 under the same confirmed configuration as notes would.
 
+`idxr db setup` and `idxr db sync` connect to the configured PostgreSQL
+server and to nothing else; `idxr db status` connects to nothing. The server
+is sent the user, the database name, the password in the form the server
+asks for, and fixed catalog queries; with `--samples` it is also sent one
+query per table that names the table and its columns. It is sent no note
+and no question. Whether the connection is encrypted, and whether the server
+is checked, is what `db.sslmode` says; a server that asks for the password
+in the clear over a connection that `verify-full` did not check is refused. `db` does
+not ask for the confirmation above, because nothing of yours is sent to a
+model; the files it writes are then indexed like notes, and leave the
+machine only under the same confirmed configuration as notes would. That
+includes sampled rows: with a remote model, a question can send rows that
+`--samples` copied.
+
 When the index has to be rebuilt, the text is sent again. The run reports
 that, with the address, and a rebuild for a new index layout is not started
 until you have confirmed again. See [The index over time](#the-index-over-time).
@@ -2801,9 +3226,14 @@ reads and writes no session.
 | The record of the copied documents | `.idxr-google.db` in that `Google Docs` folder, mode `0600`, with a version; beside it `.idxr-google.lock`, and `.idxr-google.db.damaged-<time>` when a state that could not be read was moved aside |
 | Google client secret and refresh token | the operating system keyring, accounts `google-client-secret:<address>` and `google-refresh-token:<address>` |
 | Google client ID and account | `google.client_id` and `google.account` in the configuration file |
+| The description of a PostgreSQL schema | `Database` inside the workspace's folder, or the folder `db.folder` names, made mode `0700`, one Markdown file per object in `<schema>/tables`, `views`, `functions`, `types`, and `extensions`, mode `0600`; see [PostgreSQL](#postgresql) |
+| The record of the copied objects | `.idxr-db.db` in that folder, mode `0600`, with a version; beside it `.idxr-db.lock`, and `.idxr-db.db.damaged-<time>` when a state that could not be read was moved aside |
+| Database password | the operating system keyring, account `db:<user>@<host>:<port>/<database>`, or `IDXR_DB_PASSWORD` |
+| Database connection | `db.host`, `db.port`, `db.database`, `db.user`, `db.sslmode`, and `db.folder` in the configuration file |
 
-Nothing is written anywhere else. The `Web` folder and the `Google Docs`
-folder are the two places idxr writes inside a folder it indexes, and there
+Nothing is written anywhere else. The `Web` folder, the `Google Docs`
+folder, and the `Database` folder are the three places idxr writes inside a
+folder it indexes, and there
 it writes only the files it made and those hidden files. The index holds a copy of the text of your
 notes, the mail folder a copy of your mail, and the session store your
 questions and the answers to them, which is why each is private to your user.
@@ -3106,6 +3536,25 @@ are added, and nothing is read or embedded again.
   machine without an operating system keyring cannot sync. There is no
   command that revokes the grant: remove the app's access in your Google
   account, and delete the two keyring entries.
+- **The database description is PostgreSQL's schema only.** No other engine,
+  no question answered by running SQL, no comparison of two schemas, and no
+  diagram. PostgreSQL 12 or newer. Sequences, foreign tables, aggregates,
+  window functions, operators, and child partitions are not copied, and an
+  index, a constraint, or a trigger has no file of its own. A database with
+  more than 100000 objects, or more than 512 MiB of catalog text, is not
+  copied at all, and a read that takes longer than 30 minutes fails.
+- **Only the configured database password is redacted.** Where it appears in
+  the text of a generated file, such as a function body, a default, a
+  comment, or a sampled row, it is written `[redacted]`. Any other secret in
+  those places is copied as it is. Samples are off unless `--samples` is
+  given, are at most 5 rows of a table, and are never taken from a view.
+- **The description is one-way and whole.** A file edited in `Database` is
+  replaced by the next sync. Every sync reads the whole catalog, and a
+  definition over 256 KiB is cut. There is no command that removes the
+  connection: delete the `db` section, the `Database` folder, and the
+  keyring entry.
+- **One host, no socket.** `db.host` is one host name or address; a list of
+  hosts and a Unix socket directory are not accepted.
 - **Only public sites.** `idxr web` does not fetch from this machine, a
   private network, or through a proxy, so an intranet page cannot be added
   and a machine that reaches the web only through a proxy cannot sync.
@@ -3449,6 +3898,47 @@ are added, and nothing is read or embedded again.
   The state is opened with an untrusted schema: a trigger, a view, or a
   table that is not created exactly as this tool creates it makes it
   damaged, and it is moved aside.
+- `idxr db` treats what the database returns, and its own state file, as
+  untrusted. It opens one transaction that is read-only and repeatable
+  read, checks that the server made it read-only, and sends only `SELECT`
+  statements and the savepoint statements around a sample; it never sends
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, or `DROP`, and the
+  transaction is rolled back, never committed. Every catalog query is a
+  fixed text. A sample query is the only one built from catalog names, and
+  each name in it is one quoted identifier, so a table or column name cannot
+  add to the statement. A sample is read with row security off and through
+  the output functions of the column types, so reading a table does not run
+  a policy function or a cast function that the owner of the table or of a
+  type wrote; views, which can run any function, are never sampled. The connection is built from the settings and the
+  password, never from a URL that holds the password; the password is kept
+  only in the keyring or `IDXR_DB_PASSWORD`, and is removed from every error
+  text before it is shown or recorded, so a server that quotes it back does
+  not get it onto the screen, into the JSON document, into the state, or
+  into a file. A server error is shown as its message and code, without the
+  detail and the hint, which can quote data. A statement, a lock wait, a
+  connection, a whole read, the size of one message, the number of objects,
+  the text one read keeps in memory, and the length of every text are
+  bounded, so a server that stops answering, or a catalog of any size,
+  cannot hold a run or its memory. Names, comments, and defaults are cleaned to
+  one line and escaped, and definitions are fenced with a fence longer than
+  any run of backticks inside them, so nothing the database returns can
+  forge a header line, a heading, a link, an image, a table row, or the end
+  of a code block in a file. Directory and file names are built from
+  letters, digits, and hyphens. Every file operation is confined to the
+  `Database` folder, symbolic links included; a `Database` that is a link or
+  a file is refused, and a link among its directories is not written
+  through; only a file the state records under a generated path, whose
+  `Object` line still names that object, is replaced or removed, and a
+  record that names anything else is dropped without touching a file. A
+  file is removed only after the whole catalog was read. The state is opened
+  with an untrusted schema: a trigger, a view, or a table that is not
+  created exactly as this tool creates it makes it damaged, and it is moved
+  aside.
+- A database description is text someone else may have written: a comment
+  or a function body can hold text written to steer a model, and so can a
+  sampled row. Like a note, it is passed to the model as reference text; the
+  model has no tools, so such text can at most change the wording of an
+  answer, and the citation names the object's file.
 - A fetched page is text someone else wrote. Like a note, it is passed to
   the model as reference text, and a page can hold text written to steer a
   model. The model has no tools, so such text can at most change the wording
@@ -3733,7 +4223,8 @@ end-to-end tests. It also builds the binary and runs `idxr index`,
 interruption by a signal; `go test -short ./...` skips those.
 
 The `Makefile` names the same commands: `make test`, `make test-short`,
-`make test-race`, `make e2e`, `make live`, and `make check` for the local
+`make test-race`, `make e2e`, `make live`, `make live-mail`,
+`make live-postgres`, and `make check` for the local
 gate (formatting, vet, the full suite, and strict specification validation).
 `make eval` measures retrieval and answer quality on the judged corpus and
 `make eval-update` records its baseline; see
@@ -3741,7 +4232,7 @@ gate (formatting, vet, the full suite, and strict specification validation).
 and `make release` builds the stripped binary. Run `make help` for the full
 list.
 
-Three groups of tests are opt-in because of what they need:
+Four groups of tests are opt-in because of what they need:
 
 ```sh
 IDXR_LIVE_OLLAMA=1 go test ./internal/llm ./internal/search
@@ -3754,7 +4245,18 @@ IDXR_LIVE_IMAP=1 IDXR_MAIL_ADDRESS=you@gmail.com IDXR_MAIL_PASSWORD='app passwor
 ```
 
 reads a real Gmail account read-only and syncs its newest messages into a
-temporary folder, and
+temporary folder,
+
+```sh
+IDXR_LIVE_POSTGRES=1 IDXR_DB_HOST=127.0.0.1 IDXR_DB_DATABASE=postgres IDXR_DB_USER=postgres IDXR_DB_PASSWORD='password' go test ./internal/pgsource -run Live
+```
+
+reads a real PostgreSQL server, 12 or newer, through the catalog client of
+`idxr db`. The test makes a schema of its own with one object of every kind,
+reads it as a role that can only read, and drops both, so the user must be
+allowed to create a schema, a role, and an extension; use a server you can
+throw away. Every other test of `idxr db` uses a catalog in memory and needs
+no server, and
 
 ```sh
 IDXR_E2E=1 go test ./cmd/idxr

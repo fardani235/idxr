@@ -22,32 +22,44 @@ func MailSecrets(address string, secretsFor func(account string) llm.SecretStore
 	return llm.NewOSKeyring(llm.KeyringService, account)
 }
 
+func addCorpusFolder(out *[]string, seen map[string]bool, f string) {
+	f = strings.TrimSpace(f)
+	if f == "" {
+		return
+	}
+	if expanded, err := config.ExpandHome(f); err == nil {
+		f = expanded
+	}
+	if abs, err := filepath.Abs(f); err == nil {
+		f = abs
+	}
+	if !seen[f] {
+		seen[f] = true
+		*out = append(*out, f)
+	}
+}
+
+// WorkspaceFolders are the folders of every workspace, cleaned the same way
+// as CorpusFolders cleans the indexed folders.
+func WorkspaceFolders(cfg config.Config) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, w := range cfg.Workspaces {
+		addCorpusFolder(&out, seen, w.Folder)
+	}
+	return out
+}
+
 // CorpusFolders are the folders a mail folder may not overlap: every
 // workspace's folder, then the folder of the run when it is another one,
 // such as a folder given for one run. A "~" in the run's folder is expanded.
 func CorpusFolders(cfg config.Config) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(f string) {
-		f = strings.TrimSpace(f)
-		if f == "" {
-			return
-		}
-		if expanded, err := config.ExpandHome(f); err == nil {
-			f = expanded
-		}
-		if abs, err := filepath.Abs(f); err == nil {
-			f = abs
-		}
-		if !seen[f] {
-			seen[f] = true
-			out = append(out, f)
-		}
+	out := WorkspaceFolders(cfg)
+	seen := make(map[string]bool, len(out))
+	for _, f := range out {
+		seen[f] = true
 	}
-	for _, w := range cfg.Workspaces {
-		add(w.Folder)
-	}
-	add(cfg.Folder)
+	addCorpusFolder(&out, seen, cfg.Folder)
 	return out
 }
 

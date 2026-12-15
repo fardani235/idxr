@@ -10,6 +10,11 @@
 #          endpoint, and sends it the calibration corpus and nothing else
 #   live-mail needs a Gmail address and app password in IDXR_MAIL_ADDRESS
 #          and IDXR_MAIL_PASSWORD; it reads the account and changes nothing
+#   live-postgres needs a PostgreSQL server in IDXR_DB_HOST, IDXR_DB_PORT,
+#          IDXR_DB_DATABASE, IDXR_DB_USER, IDXR_DB_SSLMODE, and
+#          IDXR_DB_PASSWORD, and a user that may create a schema, a role, and
+#          an extension: the test makes a schema of its own, reads it through
+#          the read-only client as a role that can only read, and drops it
 #   spec-* need the openspec command
 #   eval   needs nothing; with IDXR_EVAL_LIVE=1 it also needs a running
 #          Ollama with the chat and embedding models
@@ -40,7 +45,7 @@ FUZZ     ?= FuzzMarkdownLocators
 FUZZTIME ?= 30s
 
 .DEFAULT_GOAL := help
-.PHONY: help build release install test test-short test-race e2e live live-mail fuzz \
+.PHONY: help build release install test test-short test-race e2e live live-mail live-postgres fuzz \
 	eval eval-update fmt fmt-check vet spec-validate check version clean
 
 help: ## Show this help
@@ -73,6 +78,9 @@ live: ## Run the tests that talk to a running Ollama
 
 live-mail: ## Sync a real Gmail account read-only (needs IDXR_MAIL_ADDRESS and IDXR_MAIL_PASSWORD)
 	IDXR_LIVE_IMAP=1 $(GO) test ./internal/mail -run Live -v
+
+live-postgres: ## Read a real PostgreSQL server through the catalog client (needs the IDXR_DB_ variables)
+	IDXR_LIVE_POSTGRES=1 $(GO) test ./internal/pgsource -run Live -count=1 -v
 
 eval: ## Measure retrieval and answers on the judged corpus; writes dist/eval.json
 	$(GO) test -tags eval ./internal/eval -count=1 -timeout $(EVAL_TIMEOUT)

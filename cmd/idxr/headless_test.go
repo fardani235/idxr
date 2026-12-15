@@ -27,6 +27,7 @@ import (
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/mail"
+	"idxr/internal/pgsource"
 	idxsession "idxr/internal/session"
 )
 
@@ -65,6 +66,10 @@ type desk struct {
 	googleOpen           func(target string) error
 	googleConsentTimeout time.Duration
 	googleConfirm        func(account string) (bool, error)
+	// dbCatalog replaces the PostgreSQL connection of the db command.
+	dbCatalog func(s pgsource.Settings, password string) (pgsource.Catalog, error)
+	// asked are the keyring accounts the commands looked up, in order.
+	asked []string
 }
 
 const (
@@ -190,6 +195,7 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		beforeIndex:          d.beforeIndex,
 		webTransport:         d.webTransport,
 		webWait:              d.webWait,
+		dbCatalog:            d.dbCatalog,
 	}
 	if e.stdin == nil && in.terminal != nil {
 		e.stdin = in.terminal
@@ -200,10 +206,12 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 	return e
 }
 
-// secretsFor is the desk's keyring. The entries of the google command are
-// kept apart by account; every other account shares one entry, as before.
+// secretsFor is the desk's keyring. The entries of the google and the db
+// commands are kept apart by account; every other account shares one entry,
+// as before.
 func (d *desk) secretsFor(account string) llm.SecretStore {
-	if !strings.HasPrefix(account, "google-") {
+	d.asked = append(d.asked, account)
+	if !strings.HasPrefix(account, "google-") && !strings.HasPrefix(account, "db:") {
 		return d.secrets
 	}
 	if d.noKeyring {

@@ -801,7 +801,7 @@ func TestReadmeContentsSection(t *testing.T) {
 		"| `ctrl+o` | contents:",
 		"In the contents screen (`ctrl+o`)",
 		"or the tree in the contents screen",
-		"`web`, `google`, and `contents` ignore the variable",
+		"`web`, `google`, `db`, and `contents` ignore the variable",
 		`"filters":{"folder":[],"file":[],"kind":[],"heading":[],"section":[],"after":"","before":""}`,
 		"A seventh, `idxr contents`",
 	} {

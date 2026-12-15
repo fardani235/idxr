@@ -34,6 +34,8 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		"IDXR_TOKENIZER": "trigram", "IDXR_EMBED_PRICE": "0.02", "IDXR_RERANK": "on",
 		"IDXR_MIN_COSINE":       "0.35",
 		"IDXR_GOOGLE_CLIENT_ID": "1-x.apps.googleusercontent.com", "IDXR_GOOGLE_ACCOUNT": "g@example.com",
+		"IDXR_DB_HOST": "DB.example.com", "IDXR_DB_PORT": "6543", "IDXR_DB_DATABASE": "App", "IDXR_DB_USER": "reader",
+		"IDXR_DB_SSLMODE": "verify-full", "IDXR_DB_FOLDER": "/schema",
 	}
 	if len(values) != len(EnvNames()) {
 		t.Fatalf("the test covers %d of %d variables", len(values), len(EnvNames()))
@@ -47,6 +49,7 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		Tokenizer: "trigram", EmbeddingPricePerMillion: 0.02, Rerank: "on", MinCosine: 0.35}
 	want.Mail = Mail{Address: "a@example.com", Folder: "/mail"}
 	want.Google = Google{ClientID: "1-x.apps.googleusercontent.com", Account: "g@example.com"}
+	want.DB = DB{Host: "DB.example.com", Port: 6543, Database: "App", User: "reader", SSLMode: "verify-full", Folder: "/schema"}
 
 	got, err := Apply(base(), env(values), Overrides{})
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -65,6 +68,8 @@ func TestApplyEveryVariableAndFlag(t *testing.T) {
 		Tokenizer: str("trigram"), EmbeddingPrice: str("0.02"), Rerank: str("on"),
 		MinCosine:      str("0.35"),
 		GoogleClientID: str("1-x.apps.googleusercontent.com"), GoogleAccount: str("g@example.com"),
+		DBHost: str("DB.example.com"), DBPort: str("6543"), DBDatabase: str("App"), DBUser: str("reader"),
+		DBSSLMode: str("verify-full"), DBFolder: str("/schema"),
 	}
 	got, err = Apply(base(), nil, o)
 	if err != nil || !reflect.DeepEqual(got, want) {

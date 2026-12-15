@@ -174,9 +174,9 @@ func StateDir(override string) string {
 // must exist, and it must not contain idxr's own cache, configuration, or
 // state directory, because the tool keeps those outside the folder it
 // indexes. Inside the folder it writes only in its managed source folders,
-// Web and Google Docs, and only the files it made there and the hidden state
-// each one owns; a folder that holds either or both is accepted like any
-// other. An empty stateDir means the user state directory.
+// Web, Google Docs, and Database, and only the files it made there and the
+// hidden state each one owns; a folder that holds any or all of them is
+// accepted like any other. An empty stateDir means the user state directory.
 func CheckFolder(folder, cacheBase, configPath, stateDir string) (string, error) {
 	root, err := index.ResolveRoot(folder)
 	if err != nil {

@@ -181,9 +181,12 @@ assigned; any remaining collision appends the catalog object id, and a schema
 directory collision appends a short hash of the original schema name. Only a
 name that matches the generated form (directory segments and file name) is
 ever written or removed. Document file operations go through `os.Root` on the
-managed folder; the state, its damaged copy, and the lock are opened by path
-inside the verified folder, as `internal/web` and `internal/gdocs` do, because
-SQLite needs a path.
+managed folder; the lock is opened through that `os.Root`, while the state and
+its damaged copy are opened by path inside the verified folder, as
+`internal/web` and `internal/gdocs` do, because SQLite needs a path. The folder
+is checked again just before the state path is opened and after it opens; a
+swap of the folder for a link in that narrow interval remains a residual window
+inherited from the same pattern.
 
 Files are written through a hidden temporary file at mode 0600 and renamed
 into place. The managed folder is created 0700.
@@ -227,10 +230,13 @@ database name as PostgreSQL has it (a quoted database name is case-sensitive).
 A sync for another connection refuses before it creates the lock or changes any
 file, naming both connections. The check is made read-only before the lock is
 taken when no lock exists, and repeated after the lock for a state that appears
-in between; a refusal leaves no hidden file. The password is not part of the
-identity. `db status` reads the state without a lock or the connection; a
-damaged or newer state makes it exit 1 without changing a file, and a damaged
-state points to the next sync for repair.
+in between; a refusal leaves no hidden file. A state from a newer build is also
+refused from a read-only check before the lock is made, and the state's mode is
+narrowed only after its check succeeds, so a refusal leaves no lock and changes
+no mode. The password is not part of the identity. `db status` reads the state
+without a lock or the connection; a damaged or newer state makes it exit 1
+without changing a file, and a damaged state points to the next sync for
+repair.
 
 A state row whose file is outside the generated directory and file form is
 dropped without touching a file. The folder itself must be a real folder; a
@@ -280,7 +286,10 @@ keyring entry of the previous identity after the new one is stored.
 `db status` needs the `db` section, not the password: it reads the state and
 never connects or reads the keyring. Setup, sync, and status scrub the password
 from every error and never print it in the text or JSON output or store it in a
-generated file.
+generated file. The rendered content of each object is passed through the same
+scrubber before it is hashed and written, so the configured database password
+never appears in a generated file. Other secrets in comments, defaults, bodies,
+and samples are copied as they are.
 
 ### D9. The commands
 
@@ -302,12 +311,14 @@ generated file.
   with `failed` counted. A failed run exits 1; an interrupted run exits 128 plus
   the signal number (`130` for `SIGINT`, `143` for `SIGTERM`).
 
-A `db.folder` that is set is checked against every workspace folder, the run
-folder, the file system root and the home directory, the mail folder, and the
-cache and configuration directories, at setup, at sync, at `idxr config`, and
+A `db.folder` that is set is checked against every workspace folder, the file
+system root and the home directory, the mail folder, and the cache,
+configuration, and state directories, at setup, at sync, at `idxr config`, and
 when a workspace is added, as the mail folder is; the mail folder is checked
-against `db.folder` in the same places. The default `<workspace>/Database`
-needs no such check because it is inside its own workspace.
+against `db.folder` in the same places. `idxr config` also checks the folder of
+a run, while the `db` commands ignore `IDXR_FOLDER` and so do not treat it as
+an indexed folder. The default `<workspace>/Database` needs no such check
+because it is inside its own workspace.
 
 ### D10. The JSON documents
 
@@ -353,6 +364,103 @@ apply; it connects only to the configured PostgreSQL server.
   or leave `db.folder` empty to keep the schema in the workspace.
 - **No live PostgreSQL in the default test suite** → catalog work is behind a
   small interface with a fake for tests, plus an opt-in live test.
+
+## Decisions made during apply
+
+Choices the design left open, decided while implementing and verified by
+the tests named in `tasks.md`:
+
+- **One host.** `db.host` is one host name or address. A host list, a Unix
+  socket directory, and a URL are refused by the configuration, so the
+  keyring entry and the connection identity read back in one way.
+- **Port and sslmode defaults.** An empty port or sslmode is always filled
+  (5432, `prefer`), also for a section that is not set. A port the file
+  writes as `0`, out of range, or not a number is refused, not defaulted.
+- **Password precedence in setup.** A sync reads the keyring first, as
+  specified. Setup also reads the keyring first, with or without a terminal:
+  on a terminal, typing a password replaces the stored one, while Enter keeps
+  the keyring password when it is set, or `IDXR_DB_PASSWORD` otherwise;
+  without a terminal the keyring password is used when set, and
+  `IDXR_DB_PASSWORD` otherwise. The password is taken as it is; it is not
+  trimmed.
+- **Generated content is scrubbed of the database password.** The rendered
+  content of every object passes through the password scrubber before it is
+  hashed and written, so the configured database password never appears in a
+  generated file, including in a comment, default, body, or sampled row. Other
+  secrets are not redacted.
+- **A newer state is refused before the lock or a mode change.** The state
+  version is read read-only before the lock is made, and the state mode is
+  narrowed only after the check succeeds. The lock is opened through the
+  verified folder's `os.Root`; the state and damaged copy still use a path
+  because SQLite needs one, with the folder checked before and after that
+  open.
+- **Procedures include volatility.** A procedure's file has the `Volatility`
+  line like a function's; only `Returns` is omitted for a procedure.
+- **The keyring entry is unique per connection.** A `@` or `%` in a
+  database name is written `%40` or `%25` in the entry name. Without that, a
+  configuration could be edited to name another server and still find this
+  connection's password.
+- **No password in the clear on an unverified connection.** In every sslmode
+  but `verify-full`, a server that asks for a cleartext password is refused:
+  `require` checks no certificate and `verify-ca` no host name. A challenge
+  the password is hashed for (`md5`, `scram-sha-256`) is answered, as every
+  PostgreSQL client answers it; refusing `md5` would lock out the default
+  setup of PostgreSQL 13 and older. Setup says so when sslmode is not
+  `verify-full` and the host is not this machine.
+- **Sampling runs no code of a table's or a type's owner.** Row security is
+  off in the session, so a table whose policy applies to the role is refused
+  by the server and reported as not sampled, and a value is written by the
+  output function of its type (`format('%s', …)`), not by a cast.
+- **`db.folder` and the state directory.** Beyond the cache and the
+  configuration directory, a `db.folder` inside idxr's state directory, or
+  holding it, is refused, as a workspace that holds it is.
+- **Setup without a password exits 1**, like `mail setup`; status 2 is for
+  a missing host, database, or user.
+- **The connection takes its target only from idxr's settings.** Host, port,
+  database, user, and sslmode never come from the `PG*` variables;
+  `PGOPTIONS`, `PGTZ`, and `PGAPPNAME` are not sent. The TLS certificate
+  variables of libpq are honored.
+- **A fixed session.** The search path is `pg_catalog` only and the date,
+  interval, time zone, and float output are fixed, so a definition and a
+  sampled value do not depend on the role's settings and an unchanged schema
+  gives an unchanged file.
+- **Bounds.** A catalog statement has 2 minutes, a sample statement 10
+  seconds, a lock wait 5 seconds, a connection check 1 minute, and a whole
+  read 30 minutes. One protocol message is at most 64 MiB, one read keeps at
+  most 512 MiB of text, and a database lists at most 100000 objects; past a
+  bound the read fails as a whole and nothing is removed. A table without a
+  primary key is ordered by `ctid`, which scans it; the 10 seconds are what
+  keeps a very large one from holding the run, and it is skipped and
+  reported.
+- **PostgreSQL 12 or newer.** Older servers are refused by name. The live
+  test passed against 12 and 18.
+- **Function identity.** The identity and the file name use the input
+  argument types (`oidvectortypes`). A function PostgreSQL made as a part of
+  another object, such as the constructors of a range type, is not copied.
+- **Rename and move.** The state is keyed by the identity, so a renamed
+  object is a new object and a removal in one run. A move is the same
+  identity with another file, which happens when a name collision is
+  resolved differently; an object whose file name is still held by another
+  object's file waits until that object has moved in the same run.
+- **A link among the generated directories** fails the objects that would
+  go through it and lets the run go on; only the managed folder itself is a
+  refusal of the whole run. A directory left empty by a removal is removed.
+- **The cap note of `--samples`** is on standard error and in the text
+  summary; the JSON document keeps the keys of the specification.
+- **The setup document's `folder`** is `db.folder` when it is set, else the
+  `Database` folder of the active workspace, else empty.
+- **The live test** runs with `IDXR_LIVE_POSTGRES=1` and takes the server
+  from the `IDXR_DB_*` variables the tool itself reads (`make live-postgres`).
+
+## Archive order
+
+This change must be archived before `corpus-contents` and `google-drive-pdfs`.
+Both of those changes were written against the main `headless-commands` and
+`corpus-indexing` specs as they were before this change, and each modifies
+requirements this change also modifies. After this change archives, rebase
+`corpus-contents`'s `headless-commands` delta and `google-drive-pdfs`'s
+`corpus-indexing` delta on the new main spec, so `db`, `contents`, `Database`,
+and `Drive PDFs` all survive.
 
 ## Migration Plan
 

@@ -1168,11 +1168,11 @@ func TestReadmeGoogleSection(t *testing.T) {
 	// The README names both places where it says where idxr writes, the
 	// storage table has the rows, and the command list has the command.
 	for _, want := range []string{
-		"The two places it writes inside a workspace are the `Web` folder of\n  `idxr web` and the `Google Docs` folder of `idxr google`",
-		"only `idxr web` and `idxr google` write inside a workspace",
-		"Two commands are the exception to both rules",
-		"`web` is one of the two commands that write inside a folder idxr indexes",
-		"The `Web` folder and the `Google Docs`\nfolder are the two places idxr writes inside a folder it indexes",
+		"The three places it writes inside a workspace are the `Web` folder of\n  `idxr web`, the `Google Docs` folder of `idxr google`, and the `Database`\n  folder of `idxr db`",
+		"only `idxr web`, `idxr google`, and `idxr db` write inside a\n  workspace",
+		"Three commands are the exception to both rules",
+		"`web` is one of the three commands that write inside a folder idxr indexes",
+		"The `Web` folder, the `Google Docs`\nfolder, and the `Database` folder are the three places idxr writes inside a\nfolder it indexes",
 		"| Google Docs | `Google Docs` inside the workspace's folder",
 		"| The record of the copied documents | `.idxr-google.db`",
 		"| Google client secret and refresh token | the operating system keyring",
@@ -1191,7 +1191,7 @@ func TestReadmeGoogleSection(t *testing.T) {
 		}
 	}
 	// The help of the program and of web say the same.
-	if strings.Contains(webHelp, "the one place") || !strings.Contains(webHelp, "one of the two places") {
+	if strings.Contains(webHelp, "the one place") || !strings.Contains(webHelp, "one of the three places") {
 		t.Error("idxr web --help still names one place")
 	}
 
@@ -1257,9 +1257,9 @@ func TestHeadlessGoogle(t *testing.T) {
 	if exists(filepath.Join(m.notes, "Google Docs")) {
 		t.Fatal("a refused run made the folder")
 	}
-	// The usage text of idxr names the command and the two places.
+	// The usage text of idxr names the command and the three places.
 	r = m.run("", "--help")
-	for _, want := range []string{"idxr google setup|sync|status", "./google", "the two places idxr writes inside a\nfolder it indexes", "idxr\ngoogle --help"} {
+	for _, want := range []string{"idxr google setup|sync|status", "./google", "the three places idxr writes inside a\nfolder it indexes", "idxr\ngoogle --help"} {
 		if !strings.Contains(r.stdout+r.stderr, want) {
 			t.Errorf("idxr --help lacks %q", want)
 		}

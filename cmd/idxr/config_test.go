@@ -199,6 +199,7 @@ func TestConfigShowsTheSettings(t *testing.T) {
 		"credential     keyring idxr, account api-key, env IDXR_API_KEY",
 		"mail           address (none), folder default",
 		"google         not set; run idxr google setup",
+		"db             not set; run idxr db setup (folder Database in the workspace (default))",
 		"tui            motion full (default)",
 		"ok", "",
 	}, "\n")
@@ -857,7 +858,7 @@ func TestConfigOutputIsSafeForATerminal(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n") {
 				label, _, _ := strings.Cut(line, " ")
 				switch label {
-				case "", "configuration", "workspaces", "folder", "chat", "search", "local", "remote", "credential", "mail", "google", "tui", "overrides",
+				case "", "configuration", "workspaces", "folder", "chat", "search", "local", "remote", "credential", "mail", "google", "db", "tui", "overrides",
 					"ok", "written", "not":
 				default:
 					t.Errorf("%v %q: a line of standard output is not idxr's own: %q", environ, args, line)

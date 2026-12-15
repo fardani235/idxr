@@ -41,7 +41,8 @@ func finish(cfg config.Config) (config.Config, error) {
 // AddWorkspace adds a workspace named name for folder. The folder must be
 // usable as CheckFolder decides; it is stored resolved. It may not be the
 // folder of another workspace, and may not overlap the mail folder when mail
-// is set up. Adding to an empty list makes the workspace active.
+// is set up, or a folder named with db.folder. Adding to an empty list makes
+// the workspace active.
 func AddWorkspace(cfg config.Config, name, folder string, p Places) (config.Config, error) {
 	cfg = begin(cfg)
 	if err := config.CheckWorkspaceName(name); err != nil {
@@ -58,6 +59,9 @@ func AddWorkspace(cfg config.Config, name, folder string, p Places) (config.Conf
 		return config.Config{}, fmt.Errorf("the folder %s is the folder of the workspace %s already", root, other)
 	}
 	if err := checkMailOverlap(cfg, root, p); err != nil {
+		return config.Config{}, err
+	}
+	if err := checkDBOverlap(cfg, root, p); err != nil {
 		return config.Config{}, err
 	}
 	cfg.Workspaces = append(cfg.Workspaces, config.Workspace{Name: name, Folder: root})
@@ -96,6 +100,25 @@ func checkMailOverlap(cfg config.Config, root string, p Places) error {
 	}
 	if err := CheckMailFolder(mailFolder, isDefault, []string{root}, p.CacheBase, p.ConfigPath); err != nil {
 		return fmt.Errorf("mail.folder: %w", err)
+	}
+	return nil
+}
+
+// checkDBOverlap refuses a folder that overlaps a folder named with
+// db.folder: the sync writes the generated description there, outside every
+// workspace, and removes the files it recorded. It also refuses a db.folder
+// that overlaps the mail folder.
+func checkDBOverlap(cfg config.Config, root string, p Places) error {
+	if cfg.DB.Folder == "" {
+		return nil
+	}
+	if err := CheckDBFolder(cfg.DB.Folder, []string{root}, p.CacheBase, p.ConfigPath, p.StateDir); err != nil {
+		return fmt.Errorf("db.folder: %w", err)
+	}
+	// The mail folder and db.folder are checked against each other
+	// wherever either is: a file edited by hand is found here as well.
+	if err := CheckMailAndDBFolders(ConfiguredMailFolder(cfg, p.DataBase), cfg.DB.Folder); err != nil {
+		return fmt.Errorf("db.folder: %w", err)
 	}
 	return nil
 }

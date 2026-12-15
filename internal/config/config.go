@@ -75,6 +75,8 @@ type Config struct {
 	Mail Mail `json:"mail"`
 	// Google is the Google account idxr google copies documents from.
 	Google Google `json:"google"`
+	// DB is the PostgreSQL database idxr db copies the schema of.
+	DB DB `json:"db"`
 	// Chunking overrides the chunk settings. It is absent by default and is
 	// only set by editing the file.
 	Chunking *Chunking `json:"chunking,omitempty"`
@@ -185,6 +187,7 @@ func Default() Config {
 			KeyringAccount: llm.KeyringAccount,
 			Env:            llm.KeyEnvVar,
 		},
+		DB: DB{Port: DefaultDBPort, SSLMode: DefaultDBSSLMode},
 	}
 }
 
@@ -242,6 +245,9 @@ func (c *Config) Normalize() error {
 		return err
 	}
 	if err := c.Google.normalize(); err != nil {
+		return err
+	}
+	if err := c.DB.normalize(); err != nil {
 		return err
 	}
 	if c.Credential.KeyringService != llm.KeyringService {

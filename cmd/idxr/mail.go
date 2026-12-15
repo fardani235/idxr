@@ -258,7 +258,8 @@ func (e *cmdEnv) loadMail(over config.Overrides) (mailSettings, error) {
 }
 
 // resolveFolder finds the mail folder and checks that it does not overlap
-// any workspace's folder, the folder of the run, or idxr's own directories.
+// any workspace's folder, the folder of the run, idxr's own directories, or
+// a folder named with db.folder.
 func (e *cmdEnv) resolveFolder(s *mailSettings) error {
 	folder, isDefault, err := s.cfg.MailFolder(e.dataBase)
 	if err != nil {
@@ -268,6 +269,11 @@ func (e *cmdEnv) resolveFolder(s *mailSettings) error {
 	// sync writes generated notes, and any corpus may be indexed.
 	notes := idxsession.CorpusFolders(s.cfg)
 	if err := idxsession.CheckMailFolder(folder, isDefault, notes, e.cacheBase, s.path); err != nil {
+		return fmt.Errorf("mail.folder: %w", err)
+	}
+	// A folder named with db.folder is generated as well, and each source
+	// removes files it recorded: neither may hold the other.
+	if err := idxsession.CheckMailAndDBFolders(folder, s.cfg.DB.Folder); err != nil {
 		return fmt.Errorf("mail.folder: %w", err)
 	}
 	s.folder, s.isDefault = folder, isDefault

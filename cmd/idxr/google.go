@@ -72,7 +72,9 @@ IDXR_WORKSPACE selects another. google has no --folder and ignores
 IDXR_FOLDER: a folder given for one run is not a workspace. It opens no
 index and no model, so a remote model that was not confirmed does not stop
 it. It connects to Google's token endpoint and to the Drive API, and to
-nothing else.
+nothing else. The Google Docs folder is one of the three places idxr writes
+inside a folder it indexes; the others are the Web folder of idxr web and
+the Database folder of idxr db.
 
 The summary and the status go to standard output; progress and one line per
 problem go to standard error.

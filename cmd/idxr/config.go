@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"idxr/internal/config"
@@ -87,6 +88,13 @@ Flags, each with the environment variable that sets the same value:
   Google Docs
     --google-client-id id       IDXR_GOOGLE_CLIENT_ID    the OAuth client idxr google asks with
     --google-account address    IDXR_GOOGLE_ACCOUNT      the Google account whose documents are copied
+  PostgreSQL
+    --db-host host              IDXR_DB_HOST             the server idxr db reads: a host name or an address
+    --db-port port              IDXR_DB_PORT             its port; 5432 when it is not given
+    --db-database name          IDXR_DB_DATABASE         the database whose schema is copied
+    --db-user name              IDXR_DB_USER             the role to connect as
+    --db-sslmode mode           IDXR_DB_SSLMODE          disable, allow, prefer, require, verify-ca, or verify-full
+    --db-folder folder          IDXR_DB_FOLDER           where the description is written; empty is Database in the workspace
   Output
     --json                                               write one JSON document to standard output
 
@@ -102,6 +110,15 @@ public values: the client secret and the refresh token are never settings and
 are kept in the operating system keyring by idxr google setup. Writing the
 two values here does not complete that setup; idxr google sync still asks for
 it.
+
+The database host, database, and user are given together or not at all;
+three empty flags clear the connection, and an empty --db-folder selects the
+Database folder of the workspace. The database password is not a setting: it
+is kept in the operating system keyring by idxr db setup, or read from
+IDXR_DB_PASSWORD. Writing the connection here does not complete that setup,
+and checks nothing against the server; idxr db sync still asks for it. A
+folder named with --db-folder must be a folder of its own, outside every
+workspace, the mail folder, and idxr's own directories.
 
 The tokenizer decides how keyword search reads words: english stems English
 words, unicode matches whole words of any language as written, and trigram
@@ -158,6 +175,12 @@ var configFlags = []configFlag{
 	{"mail-folder", true, func(o *config.Overrides) **string { return &o.MailFolder }},
 	{"google-client-id", true, func(o *config.Overrides) **string { return &o.GoogleClientID }},
 	{"google-account", true, func(o *config.Overrides) **string { return &o.GoogleAccount }},
+	{"db-host", true, func(o *config.Overrides) **string { return &o.DBHost }},
+	{"db-port", false, func(o *config.Overrides) **string { return &o.DBPort }},
+	{"db-database", true, func(o *config.Overrides) **string { return &o.DBDatabase }},
+	{"db-user", true, func(o *config.Overrides) **string { return &o.DBUser }},
+	{"db-sslmode", false, func(o *config.Overrides) **string { return &o.DBSSLMode }},
+	{"db-folder", true, func(o *config.Overrides) **string { return &o.DBFolder }},
 }
 
 // configDocument is the --json output of the config command. Its keys are a
@@ -427,6 +450,16 @@ func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path
 			add("mail.folder: " + ferr.Error())
 		}
 	}
+	if err == nil && cfg.DB.Folder != "" {
+		// A folder named with db.folder is generated too. It may not overlap
+		// any workspace's folder, the folder of the run, idxr's own
+		// directories, or the mail folder, and need not exist yet. Nothing
+		// is asked of the server, and the keyring is not read.
+		places := idxsession.Places{CacheBase: e.cacheBase, ConfigPath: path, StateDir: e.stateDir, DataBase: e.dataBase}
+		if ferr := idxsession.CheckConfiguredDBFolder(cfg, places); ferr != nil {
+			add(ferr.Error())
+		}
+	}
 	return cfg, problems
 }
 
@@ -500,6 +533,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 			", env " + cfg.Credential.Env},
 		{"mail", mailText(cfg, mailFolder, mailDefault)},
 		{"google", googleText(cfg)},
+		{"db", dbText(cfg)},
 		{"tui", motionText(cfg)},
 	}...)
 	if len(sources) > 0 {
@@ -586,4 +620,19 @@ func googleText(cfg config.Config) string {
 		return "not set; run idxr google setup"
 	}
 	return "client ID " + orNone(cfg.Google.ClientID) + ", account " + orNone(cfg.Google.Account)
+}
+
+// dbText is the db row of the settings: the connection and the folder its
+// description goes to, or that they are not set. The password is in the
+// keyring or the environment and is not read here.
+func dbText(cfg config.Config) string {
+	folder := "folder Database in the workspace (default)"
+	if cfg.DB.Folder != "" {
+		folder = "folder " + cfg.DB.Folder
+	}
+	if !cfg.DB.Set() {
+		return "not set; run idxr db setup (" + folder + ")"
+	}
+	return "host " + cfg.DB.Host + ", port " + strconv.Itoa(cfg.DB.Port) + ", database " + cfg.DB.Database +
+		", user " + cfg.DB.User + ", sslmode " + cfg.DB.SSLMode + ", " + folder
 }

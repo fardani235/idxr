@@ -863,7 +863,7 @@ func TestReadmeWebSection(t *testing.T) {
 		strings.Contains(string(readme), "The commands write nothing inside the\nfolder") {
 		t.Error("the README still promises that nothing is written inside the folder")
 	}
-	for _, want := range []string{"The `Web` folder and the `Google Docs`\nfolder are the two places idxr writes inside a folder it indexes", "`idxr web sync` connects to the sites of the URLs you added"} {
+	for _, want := range []string{"The `Web` folder, the `Google Docs`\nfolder, and the `Database` folder are the three places idxr writes inside a\nfolder it indexes", "`idxr web sync` connects to the sites of the URLs you added"} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("the README lacks %q", want)
 		}
