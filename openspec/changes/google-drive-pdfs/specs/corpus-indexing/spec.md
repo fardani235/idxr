@@ -27,6 +27,12 @@ source folders and the hidden files they own inside them.
 - **THEN** the indexed folder gains `Web`, `Google Docs`, and the hidden files
   of each, and nothing else
 
+#### Scenario: Three managed folders
+
+- **WHEN** `web sync`, `google sync --no-pdfs`, and `db sync` write their files
+- **THEN** the indexed folder gains `Web`, `Google Docs`, `Database`, and the
+  hidden files of each, and nothing else
+
 #### Scenario: A PDF source writes its files
 
 - **WHEN** the PDF pass writes its files

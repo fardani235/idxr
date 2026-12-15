@@ -201,12 +201,13 @@ problems are still printed.
   them, instead of inventing one combined time.
 - **A mirror of Drive folders is not kept.** The Drive folder path is in the
   state; a later change can mirror it without downloading again.
-- **`corpus-indexing` conflicts with `postgres-source`.** Both modify the
-  `Index location` requirement. Archive `postgres-source` first, then rebase
-  this change's delta so `Database` and `Drive PDFs` both survive. In that
-  rebase, keep the `Two managed folders` and `Three managed folders` scenarios
-  true by using `google sync --no-pdfs` where they mean Web, Google Docs, and
-  Database, and keep the PDF scenario.
+- **`corpus-indexing` was rebased after `postgres-source` archived.** Both
+  modify the `Index location` requirement. The `postgres-source` change is
+  archived first, and this change's delta now carries its `Three managed
+  folders` scenario, so `Database` and `Drive PDFs` both survive. In the
+  rebase, the `Two managed folders` and `Three managed folders` scenarios use
+  `google sync --no-pdfs` where they mean Web, Google Docs, and Database, and
+  the PDF scenario stays.
 - **No live Drive in the default tests.** The fake Drive server extends to the
   PDF fields, and the state and command tests use it.
 
@@ -218,11 +219,11 @@ None for existing data. `Google Docs` and its state are unchanged. The first
 state; the Docs source keeps working. No configuration key or OAuth scope is
 added or removed.
 
-The `corpus-indexing` delta must be rebased after `postgres-source` archives, or
-written to include its `Database` folder, so the managed-source requirement
-keeps every folder. In that rebase, the `Two managed folders` and `Three managed
-folders` scenarios use `google sync --no-pdfs` where they mean Web, Google Docs,
-and Database, and the PDF scenario stays.
+The `corpus-indexing` delta is rebased on the main spec after `postgres-source`
+archived, so the managed-source requirement keeps every folder: the `Two
+managed folders` and `Three managed folders` scenarios use `google sync
+--no-pdfs` where they mean Web, Google Docs, and Database, and the PDF scenario
+stays.
 
 ## Open Questions
 

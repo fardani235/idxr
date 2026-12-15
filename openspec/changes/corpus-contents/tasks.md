@@ -38,12 +38,12 @@
 
 ## Apply notes
 
-- Applied on main as it was at `d2b2b24`, where `postgres-source` is proposed but not implemented (0 of its tasks are done). The code therefore has no `db` command, while this change's `headless-commands` delta names `db` in three requirements. The delta was left as written and the code follows everything in it that concerns `contents`. Before this change is archived, either `postgres-source` is applied and archived first, or the delta is rebased to drop `db`; archiving it as it is would put `db` into the main spec without the command. See "Decisions made while applying" in `design.md`.
+- Applied on main as it was at `d2b2b24`, where `postgres-source` was proposed but not implemented (0 of its tasks are done). The code therefore has no `db` command, while this change's `headless-commands` delta names `db` in three requirements. The delta was left as written and the code follows everything in it that concerns `contents`. `postgres-source` is now applied and archived first, and this change's delta is aligned with the new main spec, so `db` and `contents` both survive. See "Decisions made while applying" in `design.md`.
 - 7.1 ran as written, with one environment note: the tmux tests need a short socket directory here (`TMUX_TMPDIR=/run/user/$UID`), because the session's temporary directory is longer than a Unix socket path may be. `TestRecallIsMemoryOnly` in `internal/tui` fails intermittently on the base commit too (7 of 15 runs before this change, 5 of 15 after); it is not touched by this change.
 - Recorded screens that changed, all in the hint row only: `internal/tui/testdata/program_keyword.golden`, `program_local.golden`, and `cmd/idxr/testdata/e2e_keyword.txt`, `e2e_local.txt`, `e2e_field.txt`.
 
 ## Workflow follow-up
 
 - Review the change before implementation.
-- Archive `postgres-source` first, then rebase this change's `headless-commands` delta on the new main spec, so both `db` and `contents` survive.
+- `postgres-source` is archived first, and this change's `headless-commands` delta is aligned with the new main spec, so both `db` and `contents` survive.
 - Apply the change, then archive it after review and verification.

@@ -33,5 +33,5 @@
 ## Workflow follow-up
 
 - Review the change before implementation.
-- Archive `postgres-source` first, then rebase this change's `corpus-indexing` delta on the new main spec, so `Database` and `Drive PDFs` both survive. In the rebase, use `google sync --no-pdfs` in the existing `Two managed folders` and `Three managed folders` scenarios where they mean Web, Google Docs, and Database, and keep the PDF scenario, then run `openspec validate google-drive-pdfs --strict` again.
+- `postgres-source` is archived, and this change's `corpus-indexing` delta is rebased on the new main spec, so `Database` and `Drive PDFs` both survive. The `Two managed folders` and `Three managed folders` scenarios use `google sync --no-pdfs` where they mean Web, Google Docs, and Database, and the PDF scenario stays.
 - Apply the change, then archive it after review and verification.

@@ -279,10 +279,11 @@ damaged index is reported, not repaired, because repairing writes.
 These were open when the change was applied. Each was decided then, without
 a further question, and is recorded here for review.
 
-- **A1. `postgres-source` is not on main.** The `headless-commands` delta was
-  written as if `db` existed. The apply did not implement `db` and did not
-  edit the delta. The archive step must do one of the two things the
-  workflow note names.
+- **A1. `postgres-source` was not on main when this change was applied.** The
+  `headless-commands` delta was written as if `db` existed. The apply did not
+  implement `db` and did not edit the delta. `postgres-source` is now applied
+  and archived first, and this change's delta matches the new main spec, so
+  `db` and `contents` both survive.
 - **A2. A section with no heading.** The index stores `""` for the text
   before a file's first heading. The node keeps `heading` `""` and takes the
   name `(no heading)`. Its scoped question uses `section:""`, the exact empty
@@ -373,9 +374,9 @@ a further question, and is recorded here for review.
   it would write the index and apply the egress rule. A small resolver and
   `index.OpenReadOnly` keep it read-only and offline.
 - **This change and `postgres-source` touch the same `headless-commands`
-  requirements.** Implement and archive `postgres-source` first, then rebase
-  this change's headless delta on the new main spec, so both `db` and
-  `contents` survive.
+  requirements.** `postgres-source` is archived first, and this change's
+  headless delta is aligned with the new main spec, so both `db` and `contents`
+  survive.
 
 ## Migration Plan
 
@@ -385,9 +386,8 @@ older supported schema is not upgraded by contents: the command reports it and
 names `idxr index`, which upgrades it. An existing index requires no re-index
 for the current schema.
 
-The `headless-commands` delta is written against the main spec after
-`postgres-source` is archived, or it must be rebased then, so the two changes
-do not overwrite each other.
+The `headless-commands` delta is aligned with the main spec after
+`postgres-source` archived, so the two changes do not overwrite each other.
 
 ## Open Questions
 
