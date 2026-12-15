@@ -138,6 +138,12 @@ source folders and the hidden files they own inside them.
 - **THEN** the indexed folder gains `Web`, `Google Docs`, and the hidden files
   of each, and nothing else
 
+#### Scenario: Three managed folders
+
+- **WHEN** `web sync`, `google sync`, and `db sync` write their files
+- **THEN** the indexed folder gains `Web`, `Google Docs`, `Database`, and the
+  hidden files of each, and nothing else
+
 ### Requirement: Incremental update
 
 On a later run the tool SHALL skip a file whose size and modification time are
