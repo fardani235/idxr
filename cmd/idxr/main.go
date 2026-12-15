@@ -6,8 +6,9 @@
 // command brings a Gmail mailbox into a folder of files to index, the
 // sessions command manages the stored conversations, the web command keeps
 // local copies of web pages in a workspace, the google command keeps local
-// copies of the owned Google Docs in a workspace, and the cache command lists
-// the indexes and removes one.
+// copies of the owned Google Docs in a workspace, the contents command prints
+// the table of contents of an index, and the cache command lists the indexes
+// and removes one.
 package main
 
 import (
@@ -53,6 +54,7 @@ Usage:
   idxr sessions list|show|export|delete  manage the stored conversations
   idxr web add|remove|sync|status  keep local copies of web pages in a workspace
   idxr google setup|sync|status  keep local copies of your Google Docs in a workspace
+  idxr contents [flags]        print the folders, files, and sections of the index
   idxr cache list|size|remove  see the index cache and remove one index
 
 With no configuration, idxr opens a setup screen and indexes nothing until
@@ -61,28 +63,34 @@ folder given here is opened for this run and is not saved. In the chat,
 ctrl+g opens the workspace screen, where a workspace is chosen, added,
 renamed, or removed. The chat keeps each conversation of a workspace in
 sessions.db under the state directory; ctrl+l opens the history screen, where
-one is resumed, exported, or deleted.
+one is resumed, exported, or deleted. ctrl+o opens the contents screen: the
+folders, files, and sections of the index, to browse, open, and ask about.
 
-index, ask, doctor, config, mail, workspace, sessions, web, google, and cache
-run without a terminal, except google setup, which needs one, and are
-commands only as the first argument; a folder with one of those names is
+index, ask, doctor, config, mail, workspace, sessions, web, google, contents,
+and cache run without a terminal, except google setup, which needs one, and
+are commands only as the first argument; a folder with one of those names is
 given as ./index, ./ask, ./doctor, ./config, ./mail, ./workspace,
-./sessions, ./web, ./google, or ./cache. index, ask, web, google sync, and
-google status need a saved configuration: the one the setup screen saves, or
-one written with idxr config set or idxr workspace add. doctor and config run
-without one, cache reads none and takes no --workspace or --folder, and only
-config set, mail setup, google setup, and workspace change it. web writes the
+./sessions, ./web, ./google, ./contents, or ./cache. index, ask, web, google
+sync, google status, and contents need a saved configuration: the one the
+setup screen saves, or one written with idxr config set or idxr workspace
+add. doctor and config run without one, cache reads none and takes no
+--workspace or --folder, and only config set, mail setup, google setup, and
+workspace change it. contents only reads the index: it runs no indexing and
+opens no model. web writes the
 pages it fetches into the Web folder of the workspace, and google the documents it
 exports into the Google Docs folder: the two places idxr writes inside a
 folder it indexes. The
 commands use the active workspace; --workspace NAME or IDXR_WORKSPACE
 selects another for a run, and --folder or IDXR_FOLDER gives a folder for a
-run, which wins over a workspace; web, google, and sessions refuse a folder.
-Neither is saved. The commands also read
+run, which wins over a workspace; web, google, sessions, and contents refuse
+a folder. Neither is saved. A question can be narrowed with filters, such as
+folder:notes, file:"notes/plan.md", or section:"Pricing / Decision"; see idxr
+ask --help. The commands also
+read
 settings from IDXR_ variables; the terminal chat does not. See idxr index
 --help, idxr ask --help, idxr doctor --help, idxr config --help, idxr mail
 --help, idxr workspace --help, idxr sessions --help, idxr web --help, idxr
-google --help, and idxr cache --help.
+google --help, idxr contents --help, and idxr cache --help.
 
 Flags:
 `)

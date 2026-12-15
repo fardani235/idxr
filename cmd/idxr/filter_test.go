@@ -28,13 +28,13 @@ func TestAskFilters(t *testing.T) {
 	defer srv.Close()
 	d.configure(localChat(srv))
 
-	q := "folder:projects/alpha/ kind:md heading:pricing after:2000-01-01 before:2999-01-01 pricing floor"
+	q := "folder:projects/alpha/ kind:md heading:pricing section:\"Alpha / Pricing\" after:2000-01-01 before:2999-01-01 pricing floor"
 	r := d.run("ask", "--json", q)
 	wantStatus(t, r, exitOK)
 	doc, _ := document(t, r.stdout)
 	want := map[string]any{
-		"folder": []any{"projects/alpha"}, "kind": []any{"markdown"}, "heading": []any{"pricing"},
-		"after": "2000-01-01", "before": "2999-01-01",
+		"folder": []any{"projects/alpha"}, "file": []any{}, "kind": []any{"markdown"}, "heading": []any{"pricing"},
+		"section": []any{"Alpha / Pricing"}, "after": "2000-01-01", "before": "2999-01-01",
 	}
 	if !reflect.DeepEqual(doc["filters"], want) {
 		t.Fatalf("filters %v\nwant %v", doc["filters"], want)
@@ -47,7 +47,7 @@ func TestAskFilters(t *testing.T) {
 			t.Fatalf("a citation outside the filter: %v", p)
 		}
 	}
-	line := "idxr: Filters: folder:projects/alpha kind:markdown heading:pricing after:2000-01-01 before:2999-01-01.\n"
+	line := "idxr: Filters: folder:projects/alpha kind:markdown heading:pricing section:\"Alpha / Pricing\" after:2000-01-01 before:2999-01-01.\n"
 	if strings.Count(r.stderr, line) != 1 {
 		t.Fatalf("standard error with --json:\n%s", r.stderr)
 	}
@@ -82,7 +82,7 @@ func TestAskFilters(t *testing.T) {
 		t.Fatalf("a line with no filter:\n%s", r.stderr)
 	}
 	doc, _ = document(t, r.stdout)
-	if !reflect.DeepEqual(doc["filters"], map[string]any{"folder": []any{}, "kind": []any{}, "heading": []any{}, "after": "", "before": ""}) {
+	if !reflect.DeepEqual(doc["filters"], map[string]any{"folder": []any{}, "file": []any{}, "kind": []any{}, "heading": []any{}, "section": []any{}, "after": "", "before": ""}) {
 		t.Fatalf("filters %v", doc["filters"])
 	}
 }
@@ -171,7 +171,7 @@ func TestAskRefusesAFilter(t *testing.T) {
 			if doc["outcome"] != outcomeError || !strings.Contains(doc["error"].(string), c.says) {
 				t.Fatalf("%q: %v", c.q, doc)
 			}
-			if !reflect.DeepEqual(doc["filters"], map[string]any{"folder": []any{}, "kind": []any{}, "heading": []any{}, "after": "", "before": ""}) {
+			if !reflect.DeepEqual(doc["filters"], map[string]any{"folder": []any{}, "file": []any{}, "kind": []any{}, "heading": []any{}, "section": []any{}, "after": "", "before": ""}) {
 				t.Fatalf("%q: filters %v", c.q, doc["filters"])
 			}
 		}

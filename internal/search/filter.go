@@ -15,8 +15,10 @@ import (
 // The filter fields a question may carry.
 const (
 	FieldFolder  = "folder"
+	FieldFile    = "file"
 	FieldKind    = "kind"
 	FieldHeading = "heading"
+	FieldSection = "section"
 	FieldAfter   = "after"
 	FieldBefore  = "before"
 )
@@ -59,24 +61,33 @@ func shown(v string) string { return safetext.Truncate(safetext.Line(v), 60) }
 // left, which is what is searched for and what a model sees, and the filter.
 //
 // A filter is a field name, a colon, and a value: folder:projects/alpha,
-// kind:pdf, heading:"Release plan", after:2026-01-01, before:2026-02-01. The
+// file:"notes/plan.md", kind:pdf, heading:"Release plan",
+// section:"Pricing / Decision", after:2026-01-01, before:2026-02-01. The
 // name is case-insensitive and is recognised at the start of the question or
 // after whitespace, and only outside a quoted phrase, so "folder:notes" and a
-// URL that holds a field name stay text. A value is a double-quoted string,
-// with no escape, or a bare run of characters that ends at whitespace or at
-// one of ,.;:!?)]}" followed by whitespace, the end, or a quote; punctuation
-// inside a bare value is refused, so it is quoted. A filter and the whitespace after it are removed; every
-// other character is left as written, and the text is trimmed. An unbalanced
-// quote in the text is not a phrase, as in BuildMatch.
+// URL that holds a field name stay text. A value is a double-quoted string or
+// a bare run of characters that ends at whitespace or at one of
+// ,.;:!?)]}" followed by whitespace, the end, or a quote; punctuation
+// inside a bare value is refused, so it is quoted. Inside a quoted value a
+// backslash before a quote or a backslash writes that character itself, so a
+// value can hold a quote; a backslash before anything else is a backslash,
+// and a bare value has no escape. A filter and the whitespace after it are
+// removed; every other character is left as written, and the text is
+// trimmed. An unbalanced quote in the text is not a phrase, as in
+// BuildMatch.
 //
-// Repeated folder, kind, or heading values are alternatives; the latest after
-// and the earliest before are the bounds. kind:md is kind:markdown, and the
-// trailing slashes of a folder are dropped. A date is the first instant of that
-// local calendar date.
+// Repeated folder, file, kind, heading, or section values are alternatives;
+// the latest after and the earliest before are the bounds. kind:md is
+// kind:markdown, and the trailing slashes of a folder are dropped. A file is
+// an exact path and is used as written. A section is a whole heading path,
+// compared byte for byte, and the empty quoted value selects the text before
+// a file's first heading. A date is the first instant of that local calendar
+// date.
 //
 // err is a *FilterError for an unknown kind, a date that is not YYYY-MM-DD, an
-// empty or unterminated value, too many values, an empty date range, and a
-// question that holds filters and no word.
+// empty or unterminated value, a quoted value that ends inside an escape, too
+// many values, an empty date range, and a question that holds filters and no
+// word.
 func Parse(question string) (text string, f index.Filter, err error) {
 	var (
 		b             strings.Builder
@@ -158,7 +169,7 @@ func atWordStart(s string, i int) bool {
 // fieldAt returns the filter field s begins with and the length of its name
 // and colon, or 0 when s does not begin with one.
 func fieldAt(s string) (field string, n int) {
-	for _, name := range []string{FieldFolder, FieldKind, FieldHeading, FieldAfter, FieldBefore} {
+	for _, name := range []string{FieldFolder, FieldFile, FieldKind, FieldHeading, FieldSection, FieldAfter, FieldBefore} {
 		if len(s) > len(name) && s[len(name)] == ':' && strings.EqualFold(s[:len(name)], name) {
 			return name, len(name) + 1
 		}
@@ -170,11 +181,7 @@ func fieldAt(s string) (field string, n int) {
 // used, quotes included.
 func valueAt(field, s string) (value string, used int, err error) {
 	if strings.HasPrefix(s, `"`) {
-		j := strings.IndexByte(s[1:], '"')
-		if j < 0 {
-			return "", 0, &FilterError{Field: field, Value: s[1:], Reason: "the quoted value has no closing quote"}
-		}
-		return s[1 : 1+j], j + 2, nil
+		return quotedAt(field, s)
 	}
 	end := strings.IndexFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(valueEnd, r)
@@ -200,12 +207,48 @@ func valueAt(field, s string) (value string, used int, err error) {
 	return s[:end], end, nil
 }
 
+// quotedAt reads the quoted value s begins with, and returns it and the
+// bytes it used, both quotes included. A backslash before a quote or a
+// backslash writes that character; before anything else it is a backslash,
+// so a value written before there was an escape, such as "C:\notes" with one
+// backslash, reads as it did. A value that ends before its closing quote is
+// refused. The reason names the escape when one may be why: the text ends at
+// a backslash, or a quote in it was escaped and so did not close the value.
+func quotedAt(field, s string) (value string, used int, err error) {
+	var b strings.Builder
+	quoteEscaped := false
+	for i := 1; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"':
+			return b.String(), i + 1, nil
+		case c == '\\' && i+1 == len(s):
+			return "", 0, &FilterError{Field: field, Value: s[1:],
+				Reason: `the quoted value ends inside an escape; write \\ for a backslash, and close the value with a quote`}
+		case c == '\\' && (s[i+1] == '"' || s[i+1] == '\\'):
+			i++
+			b.WriteByte(s[i])
+			quoteEscaped = quoteEscaped || s[i] == '"'
+		default:
+			b.WriteByte(c)
+		}
+	}
+	reason := "the quoted value has no closing quote"
+	if quoteEscaped {
+		reason = `the quoted value ends inside an escape and has no closing quote: \" is a quote inside the value; write \\ for a backslash`
+	}
+	return "", 0, &FilterError{Field: field, Value: s[1:], Reason: reason}
+}
+
 // add puts one value into the filter. after and before keep the latest and
 // the earliest date as typed; they are turned into instants once the whole
 // question is read.
 func add(f *index.Filter, after, before *string, field, value string) error {
 	fail := func(reason string) error { return &FilterError{Field: field, Value: value, Reason: reason} }
-	if strings.TrimSpace(value) == "" {
+	// A file is an exact path: it is not trimmed, and a name that is only
+	// spaces is a name. A section is a whole heading path, and an empty
+	// value is the text before a file's first heading. Every other value
+	// needs something besides space.
+	if field != FieldSection && (value == "" || (field != FieldFile && strings.TrimSpace(value) == "")) {
 		return fail("the value is empty")
 	}
 	appendValue := func(list *[]string, v string) error {
@@ -229,6 +272,8 @@ func add(f *index.Filter, after, before *string, field, value string) error {
 			return fail("the value is empty")
 		}
 		return appendValue(&f.Folders, v)
+	case FieldFile:
+		return appendValue(&f.Files, value)
 	case FieldKind:
 		switch strings.ToLower(value) {
 		case "markdown", "md":
@@ -239,6 +284,10 @@ func add(f *index.Filter, after, before *string, field, value string) error {
 		return fail("the kind must be markdown, md, or pdf")
 	case FieldHeading:
 		return appendValue(&f.Headings, value)
+	case FieldSection:
+		// An empty value is the heading path of the text before a file's
+		// first heading, and is kept as written.
+		return appendValue(&f.Sections, value)
 	case FieldAfter, FieldBefore:
 		if !validDate(value) {
 			return fail("the date must be written YYYY-MM-DD, as in 2026-01-31")
@@ -328,8 +377,10 @@ func FilterDate(t time.Time) string {
 
 // FilterText writes a filter in the syntax of a question, one field after
 // another: folder:projects/alpha kind:markdown after:2026-01-01. A value that
-// a bare value could not hold is quoted. It is "" for an empty filter. The
-// values come from the user: a caller escapes the text before showing it.
+// a bare value could not hold is quoted, and a quote or a backslash inside a
+// quoted value is written with a backslash before it, so Parse reads the
+// value back as it is. It is "" for an empty filter. The values come from the
+// user or from the index: a caller escapes the text before showing it.
 func FilterText(f index.Filter) string {
 	var parts []string
 	put := func(field string, values ...string) {
@@ -337,14 +388,16 @@ func FilterText(f index.Filter) string {
 			if v == "" || strings.IndexFunc(v, func(r rune) bool {
 				return unicode.IsSpace(r) || strings.ContainsRune(valueEnd, r)
 			}) >= 0 {
-				v = `"` + v + `"`
+				v = `"` + quoteEscaper.Replace(v) + `"`
 			}
 			parts = append(parts, field+":"+v)
 		}
 	}
 	put(FieldFolder, f.Folders...)
+	put(FieldFile, f.Files...)
 	put(FieldKind, f.Kinds...)
 	put(FieldHeading, f.Headings...)
+	put(FieldSection, f.Sections...)
 	if d := FilterDate(f.After); d != "" {
 		put(FieldAfter, d)
 	}
@@ -353,6 +406,9 @@ func FilterText(f index.Filter) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// quoteEscaper writes the two characters a quoted value escapes.
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
 // CleanQuestion is the text of a question without its filters, for a
 // question whose filters are not applied: an earlier question in a

@@ -227,7 +227,7 @@ func (tm *session) recorded(name string) {
 // chat waits for the chat screen with the question field focused.
 func (tm *session) chat() {
 	tm.t.Helper()
-	tm.wait("enter ask · ctrl+l history")
+	tm.wait("enter ask · ctrl+o contents")
 }
 
 // events opens the event panel, waits for text, and closes it.
@@ -792,7 +792,7 @@ func TestEndToEndSessions(t *testing.T) {
 	// A second start: the transcript is empty, and the history screen has
 	// the conversation.
 	tm.launch()
-	tm.wait("enter ask · ctrl+l history")
+	tm.wait("enter ask · ctrl+o contents")
 	if s := tm.screen(); strings.Contains(s, "what did we decide about pricing") {
 		t.Fatalf("the second start shows the conversation before it was resumed:\n%s", s)
 	}
@@ -877,5 +877,93 @@ func TestEndToEndSessions(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
 		t.Fatalf("the notes folder changed: %s", got)
+	}
+}
+
+// corpus-contents: the contents screen in a real terminal. ctrl+o opens the
+// tree, the arrows fold and move, enter opens a section's source without a
+// citation number, the search line narrows, a starts a scoped question in
+// the field without sending it, and the command prints the same tree.
+func TestEndToEndContents(t *testing.T) {
+	bin := buildBinary(t)
+	tm := startTerm(t, bin, deadPort, 90, 30, copyFixtures(t))
+	tm.wait("[ Start indexing ]")
+	tm.wait("not reachable at 127.0.0.1:9")
+	tm.keys("Down", "Down", "Down", "Enter")
+	tm.chat()
+	tm.typeText("a draft")
+
+	tm.keys("C-o")
+	s := tm.wait("idxr · contents · default · 6 files · 9 sections")
+	for _, want := range []string{"> ▸ projects/  2 files, 5 sections", "paper.pdf  3 pages", "▸ pricing.md  4 sections", "scan.pdf  no text"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the tree lacks %q:\n%s", want, s)
+		}
+	}
+	// Unfold the folder and a file, and open a section.
+	tm.keys("Right", "Down", "Right", "Down", "Down")
+	s = tm.wait(">     · Deploy checklist / Health check  lines 5–15")
+	tm.keys("Enter")
+	s = tm.wait("projects/deploy.md · Deploy checklist / Health check · lines 5–15")
+	if strings.Contains(s, "citation") || strings.Contains(s, "y copy") || !strings.Contains(s, "▌  5 │ ## Health check") {
+		t.Fatalf("the source view:\n%s", s)
+	}
+	tm.keys("Escape")
+	tm.wait(">     · Deploy checklist / Health check  lines 5–15")
+
+	// The search line: a typed a is text, and esc clears the line and stays.
+	tm.keys("/")
+	tm.typeText("floor")
+	s = tm.wait("· Pricing / Floor  lines 11–16")
+	if strings.Contains(s, "deploy.md") || !strings.Contains(s, "/ floor") {
+		t.Fatalf("the search:\n%s", s)
+	}
+	tm.keys("Escape")
+	tm.wait(">     · Deploy checklist / Health check  lines 5–15")
+
+	// A file with no text says its status.
+	tm.keys("End", "Up", "Enter")
+	tm.wait("scan.pdf has no text to open: the index recorded it as no text")
+
+	// a puts the scoped question in the field and sends nothing.
+	tm.keys("Home", "Down", "a")
+	s = tm.wait(`> file:"projects/deploy.md" what does this say?`)
+	if strings.Contains(s, "Sources") || strings.Contains(s, "idxr · contents") {
+		t.Fatalf("the question was sent, or the screen stayed:\n%s", s)
+	}
+	// The draft is recalled, and the question is sent with enter.
+	tm.keys("Up")
+	tm.wait("> a draft")
+	tm.keys("Down")
+	tm.wait(`> file:"projects/deploy.md" what does this say?`)
+	// The words are a start: with keyword search they are replaced by words
+	// of the note before the question is sent.
+	for range "what does this say?" {
+		tm.keys("BSpace")
+	}
+	tm.typeText("how is a rollback done")
+	tm.keys("Enter")
+	s = tm.wait("Sources")
+	if !strings.Contains(s, `filters: file:"projects/deploy.md"`) || !strings.Contains(s, "deploy.md  lines") || strings.Contains(s, "pricing.md  lines") {
+		t.Fatalf("the scoped answer:\n%s", s)
+	}
+	tm.keys("C-c")
+	if code := tm.exitCode(); code != "0" {
+		t.Fatalf("exit status %s", code)
+	}
+
+	// The command prints the tree of the same index, and writes nothing.
+	run := exec.Command(bin, "contents", "--depth", "2")
+	run.Env = append(tm.env, "XDG_STATE_HOME="+filepath.Join(tm.base, "home", ".local", "state"))
+	var stdout, stderr strings.Builder
+	run.Stdout, run.Stderr = &stdout, &stderr
+	if err := run.Run(); err != nil {
+		t.Fatalf("idxr contents: %v\n%s", err, stderr.String())
+	}
+	want := "projects/  (2 files, 5 sections)\n  deploy.md  (3 sections)\n  meeting.markdown  (2 sections)\npaper.pdf  (3 pages)\n" +
+		"pricing.md  (4 sections)\n  Pricing  (lines 1-4)\n  Pricing / Decision  (lines 5-10)\n  Pricing / Floor  (lines 11-16)\n" +
+		"  Pricing / Open questions  (lines 17-20)\nscan.pdf  (no text)\ntiny.md  (no text)\n"
+	if stdout.String() != want || stderr.String() != "" {
+		t.Fatalf("idxr contents --depth 2:\n%s\nstandard error:\n%s", stdout.String(), stderr.String())
 	}
 }

@@ -101,6 +101,7 @@ const (
 	scrFatal
 	scrWorkspaces
 	scrHistory
+	scrContents
 )
 
 type focus int
@@ -174,6 +175,11 @@ type App struct {
 	src       sourceView
 	srcSeq    int
 	srcCancel context.CancelFunc
+
+	// cm is the contents screen, and cmCancel stops the read of the index it
+	// waits for.
+	cm       contentsModel
+	cmCancel context.CancelFunc
 
 	// flash is one line about the last copy, export, or editor run. It
 	// takes the place of the key hints until the next key is pressed.
@@ -267,6 +273,7 @@ func (a *App) fail(text string) {
 func (a *App) Close() {
 	a.stopMotion()
 	a.stopSourceLoad()
+	a.stopContentsLoad()
 	if a.cancelAsk != nil {
 		a.cancelAsk()
 	}
@@ -826,6 +833,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case bookmarkMsg:
 		a.bookmarked(msg)
 		return a, nil
+	case contentsLoadedMsg:
+		a.contentsLoaded(msg)
+		return a, nil
 	}
 
 	switch a.screen {
@@ -854,6 +864,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.updateWorkspaces(msg)
 	case scrHistory:
 		return a, a.updateHistory(msg)
+	case scrContents:
+		return a, a.updateContents(msg)
 	}
 	return a, nil
 }
@@ -937,6 +949,8 @@ func (a *App) View() tea.View {
 		}
 	case a.screen == scrHistory:
 		content = a.historyView()
+	case a.screen == scrContents:
+		content = a.contentsView()
 	default:
 		content = a.chatView()
 	}

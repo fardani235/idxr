@@ -43,6 +43,10 @@ see [Workspaces](#workspaces).
 - Numbers every citation, then opens it in a full-screen source view, at the
   section the passage sits in: line numbers for Markdown, page numbers for
   PDF.
+- Shows what the index holds as a table of contents: the folders, the files,
+  and the sections of each Markdown file, in the chat's contents screen
+  (`ctrl+o`) and with `idxr contents`. From a row you open the source or
+  start a question about that folder, file, or section.
 - Takes a citation or an answer out of the chat: opens the cited note in your
   editor at its line, copies a citation as Markdown, and saves an answer with
   its sources to a file, from the chat or with `idxr ask --out`.
@@ -275,9 +279,10 @@ Flags go before the folder or the question. Both commands take `--workspace`,
 `--folder`, `--json`, and `--quiet`, and `ask` takes `--out` and `--force`;
 see `./idxr index --help` and `./idxr ask --help`. `--workspace` and a
 folder together are a usage error, because each names the corpus.
-`index`, `ask`, `doctor`, `config`, `mail`, and `workspace` are commands only
-as the first argument, so a folder with one of those names is opened in the
-chat as `./idxr ./index` or `./idxr ./workspace`.
+`index`, `ask`, `doctor`, `config`, `mail`, `workspace`, and `contents` are
+commands only as the first argument, so a folder with one of those names is
+opened in the chat as `./idxr ./index`, `./idxr ./workspace`, or
+`./idxr ./contents`.
 
 ### Output for scripts
 
@@ -333,7 +338,7 @@ interrupted, or whose backend failed, still carries what it set out to embed.
 ```
 
 ```json
-{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","filters":{"folder":[],"kind":[],"heading":[],"after":"","before":""},"session":"","warnings":[],"error":""}
+{"version":1,"command":"ask","question":"what did we decide about pricing","outcome":"answered","mode":"keyword","answer":"We decided on usage tiers with a floor of twenty dollars a month [1].","model":"llama3.2","citations":[{"number":1,"path":"pricing.md","locator":"lines 5-10","first_line":5,"last_line":10,"page":0,"heading":"Pricing / Decision","text":"## Decision\n\nWe decided on usage tiers with a floor."}],"prompt_tokens":287,"context_tokens":131072,"answer_tokens":4096,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","filters":{"folder":[],"file":[],"kind":[],"heading":[],"section":[],"after":"","before":""},"session":"","warnings":[],"error":""}
 ```
 
 `error` is empty exactly when the status is 0. `outcome` is one of `answered`,
@@ -433,7 +438,9 @@ copies of web pages in the workspace; see [Web pages](#web-pages). Without `--se
 nothing to the session store. A fifth, `idxr cache`, lists the indexes in
 the cache and removes one; see [The index cache](#the-index-cache). A sixth,
 `idxr google`, keeps local copies of the Google Docs you own in the
-workspace; see [Google Docs](#google-docs).
+workspace; see [Google Docs](#google-docs). A seventh, `idxr contents`,
+prints the folders, files, and sections of the index and only reads it; see
+[Contents](#contents).
 
 The safety rules of the chat apply. `index` and `ask` write nothing inside
 the folder, refuse a folder that contains idxr's own cache, configuration, or
@@ -1141,7 +1148,7 @@ their flags. A variable that is empty is not set.
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
 | `IDXR_WORKSPACE` | `--workspace` | selects one of `workspaces` | a workspace name; the file's `active` stays as it is |
-| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, and `sessions`, which refuse it |
+| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, `sessions`, and `contents`, which refuse `--folder`; `web`, `google`, and `contents` ignore the variable and use the workspace |
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
@@ -1346,11 +1353,13 @@ or the folder is refused, the name does not exist, or the file cannot be read
 or written), and 2 for a usage error, including no subcommand.
 
 A run selects a workspace without changing the active one. `index`, `ask`,
-`doctor`, and `config` take `--workspace NAME`, and read `IDXR_WORKSPACE`; the
-flag wins over the variable. A folder for one run, from `--folder`, the
-argument of `index`, or `IDXR_FOLDER`, wins over both and is not saved; with
-`--workspace` on the same command line it is a usage error, so one choice
-cannot silently replace the other.
+`doctor`, `config`, and `contents` take `--workspace NAME`, and read
+`IDXR_WORKSPACE`; the flag wins over the variable. A folder for one run, from
+`--folder`, the argument of `index`, or `IDXR_FOLDER`, wins over both and is
+not saved; with `--workspace` on the same command line it is a usage error,
+so one choice cannot silently replace the other. `contents` prints the index
+of a workspace, so it refuses `--folder` and an argument even without
+`--workspace`, and ignores `IDXR_FOLDER`.
 
 In the chat, `ctrl+g` opens the workspace screen; the setup screen opens it
 with the same key. `enter` makes the highlighted workspace active and opens
@@ -1628,14 +1637,18 @@ folder, write filters in the question, in the chat or with `ask`:
 | Filter | Value | Keeps the passages |
 | --- | --- | --- |
 | `folder:` | a path prefix, such as `folder:projects/alpha` | whose file is that path or below it |
+| `file:` | an exact path, such as `file:"projects/alpha/plan.md"` | of that one file |
 | `kind:` | `markdown`, `md`, or `pdf` | of files of that kind |
 | `heading:` | a part of a heading, such as `heading:pricing` | whose heading path contains it |
+| `section:` | a whole heading path, such as `section:"Pricing / Decision"` | whose heading path is exactly that; `section:""` is the text before the first heading |
 | `after:` | a date, `YYYY-MM-DD` | of files changed on or after that date |
 | `before:` | a date, `YYYY-MM-DD` | of files changed before that date |
 
 ```text
 folder:projects/alpha kind:md what did we decide about pricing
 heading:"Release plan" after:2026-01-01 before:2026-02-01 who signed off
+file:"projects/alpha/plan.md" heading:pricing what is the floor
+file:"projects/alpha/plan.md" section:"Pricing / Decision" what does it say
 ```
 
 - **Where a filter is.** A field name, in any case, followed by a colon, at
@@ -1646,20 +1659,46 @@ heading:"Release plan" after:2026-01-01 before:2026-02-01 who signed off
   where the word ends, as in `folder:notes, what was decided`. A value that
   holds a space or one of those characters is quoted: `folder:"My Notes"`,
   `folder:"notes/v1.2"`, `folder:".obsidian"`. Written bare, such a value is
-  refused rather than cut short. The quotes are not part of the
-  value, and there is no escape inside them. A value is one line: a line
-  break typed inside the quotes becomes part of the value, which then matches
-  nothing. In a shell, quote the whole
+  refused rather than cut short. A file name nearly always holds a dot, so
+  a `file:` value is nearly always quoted. The quotes are not part of the
+  value. Inside them, `\"` is a quote and `\\` is a backslash, so a path or
+  a heading that holds a quote can be written: `file:"the \"big\" plan.md"`.
+  Nothing else is an escape: a backslash before any other character is a
+  backslash, so `folder:"C:\notes"` reads as written, and a bare value has
+  no escape at all. A quoted value that ends in an unfinished escape, as in
+  `file:"plan.md\"` with nothing after it, is refused. A value is one line:
+  a line break typed inside the quotes becomes part of the value, which then
+  matches nothing. In a shell, quote the whole
   question with single quotes so the double quotes reach idxr:
   `./idxr ask 'folder:"My Notes" what is due'`.
-- **Repeating.** Two `folder`, `kind`, or `heading` values are alternatives:
-  `kind:md kind:pdf` keeps both kinds. Different fields all apply. Of two
+- **Repeating.** Two `folder`, `file`, `kind`, `heading`, or `section` values
+  are alternatives: `kind:md kind:pdf` keeps both kinds, and two `file` values
+  keep both files. Different fields all apply. Of two
   `after` dates the later counts, and of two `before` dates the earlier. A
   question takes at most 16 values of one field.
 - **Folders** are compared with the path as the index stores it, relative to
   the indexed folder, with `/` between the parts, and with case:
   `folder:notes` keeps `notes/a.md` and `notes/2026/b.md`, and not
   `notes-old/c.md` or `Notes/d.md`. A trailing `/` is ignored.
+- **Files** are one path each, whole and exact: the path as the index stores
+  it, relative to the indexed folder, with `/` between the parts, and case
+  for case. `file:"notes/plan.md"` keeps that file and no other: not
+  `notes/plan.md.bak`, not `Notes/Plan.md`, and not a folder named
+  `notes/plan.md`. `file:notes/plan` without the extension is another path
+  and finds nothing; `folder:` is the filter for a prefix. The value is used
+  as written: nothing is trimmed, and no `./` or trailing `/` is dropped.
+  `idxr contents` prints the paths, and the contents screen writes the filter
+  for you; see [Contents](#contents). A file and a heading combine:
+  `file:"notes/plan.md" heading:pricing` is that file's passages under a
+  heading path that holds `pricing`. A file and a section combine:
+  `file:"notes/plan.md" section:"Pricing / Decision"` is that file's
+  passages under that whole heading path.
+- **Sections** are whole heading paths as the index stores them, the same
+  text the contents screen shows, compared case for case. `section:"Pricing
+  / Decision"` keeps that section and no other: not `Pricing` above it, not
+  `Pricing / Decision notes`, and not `Pricing / Decision / Budget`.
+  `section:""` is the text before a file's first heading. Use `heading:` for
+  a part of a heading path.
 - **Headings** are compared without case for the letters A to Z only; other
   scripts are compared as written.
 - **Dates** are the file's modification time, which the index already
@@ -1680,7 +1719,7 @@ heading:"Release plan" after:2026-01-01 before:2026-02-01 who signed off
   even with `--quiet`, and `ask --json` carries them in `filters`.
 - **Refused.** An unknown kind, a date that is not `YYYY-MM-DD` or not a
   date, an empty value, a bare value with punctuation inside it, a quoted
-  value with no closing quote, and a question
+  value with no closing quote or one that ends inside an escape, and a question
   of filters with no other word are refused with a message that names the
   filter, before anything is searched or sent. `ask` exits with status 2.
 - **Follow-up questions** do not keep the filters of the question before:
@@ -1696,6 +1735,189 @@ a page at a time. A narrow filter is fast; a broad one, such as `kind:md`
 over a large folder of notes, reads nearly every embedding on each question
 and can be slower than an unfiltered question that the approximate index
 answers. The result is exact in both cases.
+
+## Contents
+
+A workspace that has grown is hard to question when you cannot see what is
+in it. The index already records every file and every heading, so idxr shows
+it as a table of contents: folders, the files in them, and the sections of
+each Markdown file. It reads the index and nothing else: no file of the
+folder is opened to draw it, no model is used, and nothing is written.
+
+### The contents screen
+
+In the chat, `ctrl+o` opens the contents screen for the workspace that is
+open. The title names the workspace and counts its files and sections.
+
+```text
+ idxr · contents · default · 6 files · 9 sections
+  / search paths and headings
+────────────────────────────────────────────────────────────────────────────
+> ▾ projects/  2 files, 5 sections
+    ▾ deploy.md  3 sections
+      · Deploy checklist  lines 1–4
+      · Deploy checklist / Health check  lines 5–15
+      · Deploy checklist / Rollback  lines 16–23
+    ▸ meeting.markdown  2 sections
+    paper.pdf  3 pages
+  ▸ pricing.md  4 sections
+    scan.pdf  no text
+────────────────────────────────────────────────────────────────────────────
+ ↑/↓ move · ←/→ fold · enter open · a ask · / search · esc back
+```
+
+- **The tree.** Folders come first, then files, each by name without case. A
+  folder row counts the files and the sections below it, at any depth. A
+  Markdown file row counts its sections, which are listed in file order by
+  their heading path, as in `Pricing / Decision`, with their lines. A PDF is
+  one row with its page count: its pages are not listed. A file that
+  produced no text is still listed, with the reason in place of a count: `no
+  text`, `unreadable`, or `too large`. Text before the first heading of a
+  file is the section `(no heading)`.
+- **Folding.** Everything is folded when the screen opens. `right` unfolds a
+  folder or a file and `left` folds it; `left` on a row that is already
+  folded, or on a section, moves to the row that holds it. `enter` folds or
+  unfolds a folder.
+- **Searching.** `/` moves the keyboard to the search line. The tree narrows
+  as you type, to the files whose path holds the text and the sections whose
+  heading path holds it, without case for the letters A to Z. The folders
+  and the file that hold a match are shown, unfolded. `enter` keeps the line
+  and returns to the tree, `esc` clears it, and `ctrl+u` clears it and keeps
+  typing. Clearing the line brings back the folding and the selection from
+  before the search. A line that matches nothing says so.
+- **Opening.** `enter` on a section opens the source view at that section,
+  on a Markdown file at its first section, and on a PDF at page 1. The view
+  shows the file as it is now, with the section's lines marked. It is not a
+  citation: there is no citation number, no copy of a citation, and no
+  notice that the file changed since it was indexed. `e` opens the file in
+  your editor, and `esc` returns to the tree with the same row selected. A
+  file with no text has nothing to open: the screen says its status instead.
+- **Asking.** `a` writes a question about the selected row in the question
+  field and returns to the chat with the cursor after the words. It is not
+  sent: change the words to what you want to know, then press `enter`.
+
+  | Row | The field holds |
+  | --- | --- |
+  | a folder | `folder:projects/alpha what is in this folder?` |
+  | a file | `file:"notes/plan.md" what does this say?` |
+  | a section | `file:"notes/plan.md" section:"Pricing / Decision" what does this say?` |
+
+  The filters are the ones of [Narrowing a question](#narrowing-a-question):
+  a value with a space or punctuation is quoted, and a quote or a backslash
+  inside it is written `\"` or `\\`. A section with no heading is asked
+  about with `section:""`. With keyword search alone, the words must be
+  words of the notes: `what does this say?` shares none with most files and
+  finds nothing, so replace it. What was in the field before is recalled with
+  `up`. A name the field cannot hold exactly, one with a line break or of
+  more than 2,000 characters with the words, is not written, and the screen
+  says so.
+- **The mouse.** The wheel scrolls the tree. A click on a folder or a file
+  row selects it and folds or unfolds it; a click on a section selects it. A
+  double click on a file or a section opens it, as `enter` does; the second
+  click of a double click on a folder does not fold it again. The scrollbar
+  pages when its track is clicked and scrolls when its thumb is dragged. The
+  terminal reports single clicks only, so two clicks on one row within half
+  a second are a double click.
+- **What it shows.** The tree is read once, when the screen opens, from the
+  index as the last indexing run left it. A file added since is not in it
+  until the folder is indexed again, with `ctrl+r` in the chat, and the
+  screen is opened again. An index with no file says so and names
+  `idxr index`. Opening the screen does not stop an answer that is being
+  written, and closing it, with `esc` or `ctrl+o`, leaves the question field
+  and the conversation as they were.
+
+### The contents command
+
+`idxr contents` prints the same tree without a terminal:
+
+```sh
+./idxr contents
+```
+
+```text
+projects/  (2 files, 5 sections)
+  deploy.md  (3 sections)
+    Deploy checklist  (lines 1-4)
+    Deploy checklist / Health check  (lines 5-15)
+    Deploy checklist / Rollback  (lines 16-23)
+  meeting.markdown  (2 sections)
+    Standup notes  (lines 1-6)
+    Standup notes / Action items  (lines 7-11)
+paper.pdf  (3 pages)
+pricing.md  (4 sections)
+  Pricing  (lines 1-4)
+  Pricing / Decision  (lines 5-10)
+  Pricing / Floor  (lines 11-16)
+  Pricing / Open questions  (lines 17-20)
+scan.pdf  (no text)
+tiny.md  (no text)
+```
+
+A row is indented two spaces per level and ends with its count in brackets.
+`--depth N` prints N levels: 1 is the top entries, 2 adds what is in them.
+
+```sh
+./idxr contents --depth 1
+```
+
+```text
+projects/  (2 files, 5 sections)
+paper.pdf  (3 pages)
+pricing.md  (4 sections)
+scan.pdf  (no text)
+tiny.md  (no text)
+```
+
+With `--json` the tree is one document on one line, and always whole:
+`--depth` with `--json` is a usage error.
+
+```sh
+./idxr contents --json
+```
+
+```json
+{"version":1,"command":"contents","ok":true,"workspace":"default","folder":"/home/you/notes","nodes":[{"type":"folder","name":"projects","path":"projects","files":2,"sections":5,"children":[{"type":"file","name":"deploy.md","path":"projects/deploy.md","kind":"markdown","status":"ok","pages":0,"children":[{"type":"section","name":"Deploy checklist","file":"projects/deploy.md","heading":"Deploy checklist","first_line":1,"last_line":4,"page":0}]}]},{"type":"file","name":"paper.pdf","path":"paper.pdf","kind":"pdf","status":"ok","pages":3,"children":[]}],"error":""}
+```
+
+The example is shortened to one section and two top entries. Every node has
+`type` (`folder`, `file`, or `section`) and `name`. A folder has `path`,
+`files` and `sections`, which count everything below it, and `children`. A
+file has `path`, `kind` (`markdown` or `pdf`), `status` (`ok`, `no_text`,
+`unreadable`, or `too_large`), `pages` (0 for Markdown), and `children`, its
+sections. A section has `file`, `heading` (the heading path, and `""` for
+text before the first heading, whose `name` is `(no heading)`),
+`first_line`, `last_line`, and `page` (0: the sections are a Markdown
+file's). A `path` and a `file` are the values the `file:` filter takes, and a
+folder's `path` the value of `folder:`. A failure, a usage error included,
+still writes the document, with `ok` false, `error` set, and `nodes` empty.
+
+The command uses the active workspace; `--workspace NAME` or
+`IDXR_WORKSPACE` selects another, and the active one stays as it is. It has
+no `--folder`, takes no argument, and ignores `IDXR_FOLDER`: a folder given
+for one run is not a workspace. `./idxr contents --help` shows all of this in
+the terminal.
+
+- **It only reads.** The index is opened as a file that is not written: no
+  lock is taken, nothing is created next to it, and nothing in the folder,
+  the configuration, or the state directory changes.
+- **It runs no indexing.** The tree is what the last `idxr index` made of
+  the folder. Run `./idxr index` first to see a file that was added since.
+- **It opens no model and sends nothing,** so a workspace whose remote model
+  was not confirmed on this machine is still listed; `ask` would be refused.
+- **An index it cannot read is reported and left as it is.** No index yet,
+  an index of an older idxr, and an index with a write-ahead log pending,
+  which means another run is writing it or an indexing run was interrupted,
+  each name `idxr index`, which makes, upgrades, or finishes it. A damaged
+  index names `idxr cache remove`. The command repairs nothing, because a
+  repair writes.
+- **The tree goes to standard output,** and a warning or an error to standard
+  error. An index with no file prints no row, says so on standard error, and
+  exits 0.
+
+Exit status: 0 the tree was printed; 1 the configuration, workspace, folder,
+or index cannot be used; 2 usage error, such as `--folder`, an argument, a
+`--depth` that is not a positive number, or `--depth` with `--json`; 130 or
+143 interrupted.
 
 ## The token budget
 
@@ -2173,12 +2395,13 @@ In the chat:
 | `alt+enter` or `ctrl+j` | start a new line in the question |
 | `up` / `down` | recall an earlier question of this run / go forward again |
 | `pgup` / `pgdn` | scroll the transcript; in a few steps with full motion, see [Settings only the file holds](#settings-only-the-file-holds) |
-| mouse wheel | scroll the transcript, or the source text in the source view; it never recalls a question |
+| mouse wheel | scroll the transcript, the source text in the source view, or the tree in the contents screen; it never recalls a question and never changes the question field |
 | `ctrl+c`, or `esc` in the question field, while an answer is being written | stop; the partial text stays |
 | `tab` | move focus to the transcript (and from there into the source view) |
 | `ctrl+s` | settings |
 | `ctrl+g` | workspaces: choose, add, rename, or remove one; see [Workspaces](#workspaces) |
 | `ctrl+l` | history: the stored conversations and the bookmarks; see [Sessions](#sessions) |
+| `ctrl+o` | contents: the folders, files, and sections of the index; see [Contents](#contents). An answer that is being written goes on |
 | `ctrl+r` | re-index |
 | `ctrl+x` | show or hide the event panel: indexing summaries, settings notes, and backend notes |
 | `ctrl+c` | quit |
@@ -2190,8 +2413,9 @@ while dragging to select text with the mouse; the copy keys above still work.
 
 The question field and the question you sent are full-width blocks in two
 different background colours, so the field and the transcript are told apart.
-The transcript and the source view show a scrollbar on the right when the text
-is longer than the window. Click the track to move a page, or drag the thumb.
+The transcript, the source view, and the contents screen show a scrollbar on
+the right when the text is longer than the window. Click the track to move a
+page, or drag the thumb.
 
 The event panel is hidden by default. `ctrl+x` shows it above the question
 field; while it is hidden, the hint row says how many events are unread. The
@@ -2223,6 +2447,23 @@ In the history screen (`ctrl+l`):
 | `d` | Sessions: delete the conversation, after `y`; any other key cancels. Bookmarks: remove the bookmark |
 | `x` | export the conversation to a new file and show its path |
 | `esc` or `ctrl+l` | back to the chat |
+
+In the contents screen (`ctrl+o`); see [Contents](#contents):
+
+| Key | Action |
+| --- | --- |
+| `up` / `down`, or `k` / `j` | move over the visible rows |
+| `pgup` / `pgdn`, `home` / `end` | move a page, or to the first or last row |
+| `right` | unfold the folder or file |
+| `left` | fold it; on a folded row, or on a section, go to the row that holds it |
+| `enter` | fold or unfold a folder; open a file or a section in the source view |
+| `a` | start a question about the folder, file, or section, in the question field |
+| `/` | type in the search line |
+| `esc` or `ctrl+o` | back to the chat |
+
+While the search line has the keyboard, every letter is text: `enter` keeps
+the line and returns to the tree, `esc` clears it and returns to the tree,
+`ctrl+u` clears it, and `ctrl+o` still closes the screen.
 
 ### The question field
 
@@ -2892,6 +3133,26 @@ are added, and nothing is read or embedded again.
   The sizes, the number of lists read, and the recall floor are fixed: there
   is no setting for the kind of vector index, and no HNSW index or external
   vector database.
+- **The table of contents is what the index holds.** A section is a heading
+  path that produced a passage; the index stores `A / B` as one text, not
+  heading levels, so sections are a flat list under their file and not a
+  tree. A PDF is one row, with no row per page and no `page:` filter. An
+  empty folder is not shown: the index holds files. Sections of an index
+  upgraded from an old version are the ones rebuilt from its passages.
+- **The contents screen is a picture of one moment.** It is read when it is
+  opened; a file indexed afterwards, by this run or another, appears when
+  the screen is opened again. A source opened from it is the file as it is
+  now, so after an edit the marked lines are the lines the index recorded,
+  which may hold other text until the folder is indexed again.
+- **A scoped question starts with general words.** `what does this say?` and
+  `what is in this folder?` are a start for you to change. Meaning-based
+  search can answer them as they are; keyword search needs words that are in
+  the notes, and finds nothing for them otherwise.
+- **`file:` is exact and takes what the question field takes.** It names one
+  path, with its case. A path that holds a control character or a line break
+  cannot be typed in a question, in the chat or with `ask`, because both
+  clean the question; such a file is still reached by `folder:` on its
+  folder.
 - **The recall of questions lasts for one run.** `up` and `down` in the
   question field walk the questions asked since the program started; the
   list is not saved. A conversation is: see [Sessions](#sessions). A line ending
@@ -3076,6 +3337,22 @@ are added, and nothing is read or embedded again.
   field's own copy and select keys are turned off; nothing in it writes to
   the clipboard.
 - Links in answers are not clickable and images are never loaded.
+- The contents screen and `idxr contents` show names from the index: file
+  names, folder names, and headings, which come from the folder. They are
+  drawn as one clean line each, in the tree, the search line, and the text
+  form, and written as escapes in the JSON form, so a file name cannot move
+  the cursor, set the window title, or write to the clipboard. Both only
+  read the index: the command opens it as a file that is not written, takes
+  no lock, opens no model, and sends nothing. A source opened from the tree
+  is read through the indexed folder, like a citation's, so a path in the
+  index cannot lead outside the folder.
+- A filter value is data. `file:`, like every filter, reaches the index as a
+  bound parameter and is compared whole: no wildcard, no pattern, and no SQL
+  in it has any effect. The question the contents screen writes is built
+  from the stored path and heading with the quote and the backslash escaped,
+  so a name cannot end its own filter and start another, and a name the
+  question field cannot hold exactly, such as one with a line break, is
+  refused rather than written changed. The question is never sent for you.
 - Notes are passed to the model as reference text. The model has no tools, so
   a note that contains instructions can at most change the wording of an
   answer. Check a claim against its citation.

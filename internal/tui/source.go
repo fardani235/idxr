@@ -61,6 +61,10 @@ type sourceView struct {
 	// the place of the source and holds no passage text, so the file is
 	// shown as it is now.
 	stored bool
+	// contents says the view was opened from the contents screen: the hit
+	// names a file and a section of the index, not a citation. The file is
+	// shown as it is now, with no citation number and no citation actions.
+	contents bool
 	// from is the screen esc returns to.
 	from screen
 }
@@ -238,6 +242,10 @@ const minHeadingWidth = 8
 // way in a narrow terminal: it is shortened to the room the rest leaves, and
 // left out when that is too little, so the location and the citation number
 // are not what is cut.
+//
+// A view opened from the contents screen is not a citation: it names the
+// file, the section, and the place, and no citation number. A file opened
+// with no section has no place to name.
 func (v *sourceView) header(w int) string {
 	h := v.hit
 	loc := locator(h)
@@ -246,11 +254,21 @@ func (v *sourceView) header(w int) string {
 	}
 	path := safetext.Line(h.Path)
 	rest := fmt.Sprintf("%s · citation [%d]", loc, v.number)
-	heading := strings.TrimSpace(safetext.Line(v.heading()))
-	if room := w - width(path+" · "+" · "+rest); heading != "" && room >= minHeadingWidth {
-		return path + " · " + elideMiddle(heading, room) + " · " + rest
+	if v.contents {
+		rest = loc
+		if h.Page == 0 && h.LastLine < h.FirstLine {
+			rest = ""
+		}
 	}
-	return path + " · " + rest
+	tail := ""
+	if rest != "" {
+		tail = " · " + rest
+	}
+	heading := strings.TrimSpace(safetext.Line(v.heading()))
+	if room := w - width(path+" · "+tail); heading != "" && room >= minHeadingWidth {
+		return path + " · " + elideMiddle(heading, room) + tail
+	}
+	return path + tail
 }
 
 // view renders the source view at w by h. A flash takes the place of the
@@ -271,6 +289,10 @@ func (v *sourceView) view(w, h int, th theme, flash string) string {
 	out = append(out, th.dim.Render(strings.Repeat("─", w)))
 
 	footer := " e edit · y copy · j/k scroll · g cited passage · G end · esc back"
+	if v.contents {
+		// Not a citation: there is none to copy.
+		footer = " e edit · j/k scroll · g section · G end · esc back"
+	}
 	if v.data.stale {
 		if v.current {
 			footer = " c indexed passage · r re-index · e edit · y copy · j/k scroll · esc back"
@@ -343,9 +365,16 @@ type sourceLoadedMsg struct{ data sourceData }
 // A citation of a stored conversation has no passage text and no hash to
 // compare with: the file is shown as it is now, at the place that was cited,
 // and the view says so.
-func loadSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int, stored bool) tea.Cmd {
+//
+// An entry of the contents screen is not a citation either: the file is
+// shown as it is now, at the section, with nothing compared.
+func loadSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, v sourceView) tea.Cmd {
+	hit, id := v.hit, v.id
 	return func() tea.Msg {
-		if stored {
+		switch {
+		case v.contents:
+			return sourceLoadedMsg{data: buildContentsSource(ctx, root, pdf, hit, id)}
+		case v.stored:
 			return sourceLoadedMsg{data: buildStoredSource(ctx, root, pdf, hit, id)}
 		}
 		return sourceLoadedMsg{data: buildSource(ctx, root, pdf, hit, id)}
@@ -360,10 +389,34 @@ const storedBanner = "From a stored conversation: the passage was not kept, so t
 // through the folder root, like any citation's, so a path from the store
 // cannot reach outside the indexed folder.
 func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) sourceData {
+	return buildPlaceSource(ctx, root, pdf, hit, id, placeTexts{
+		banner: storedBanner,
+		gone:   " A stored conversation keeps the place of a source, not its text.",
+		short:  "The file is shorter now than the cited lines.",
+	})
+}
+
+// placeTexts are the sentences of a view that shows a place in a file and
+// has no passage text to compare it with: banner is said above the file and
+// may be empty, gone is added to the reason a file cannot be shown, and
+// short is said when the file ends before the lines of the place, and is
+// empty for a place that names no lines.
+type placeTexts struct {
+	banner, gone, short string
+}
+
+// buildPlaceSource shows the file of hit as it is now: a Markdown file with
+// the lines from FirstLine to LastLine marked, or the text of page Page of a
+// PDF. Nothing is compared with the index.
+func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int, texts placeTexts) sourceData {
 	d := sourceData{id: id}
 	gone := func(why string) sourceData {
-		d.indexed = sourceDoc{banner: []string{why + " A stored conversation keeps the place of a source, not its text."}}
+		d.indexed = sourceDoc{banner: []string{why + texts.gone}}
 		return d
+	}
+	var banner []string
+	if texts.banner != "" {
+		banner = []string{texts.banner}
 	}
 	isPDF := hit.Kind == string(extract.KindPDF) || hit.Page > 0
 	limit := int64(index.MaxMarkdownBytes)
@@ -379,13 +432,13 @@ func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtrac
 		if perr != nil {
 			return gone("The page text could not be extracted (" + errText(perr) + ").")
 		}
-		d.indexed = sourceDoc{lines: plainLines(page), banner: []string{storedBanner}}
+		d.indexed = sourceDoc{lines: plainLines(page), banner: banner}
 		return d
 	}
 	if !utf8.Valid(data) {
 		return gone("This file is no longer UTF-8 text.")
 	}
-	doc := sourceDoc{lines: numberedLines(string(data), 1), banner: []string{storedBanner}}
+	doc := sourceDoc{lines: numberedLines(string(data), 1), banner: banner}
 	marked := false
 	for i := range doc.lines {
 		n := doc.lines[i].num
@@ -396,8 +449,8 @@ func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtrac
 			}
 		}
 	}
-	if !marked {
-		doc.banner = append(doc.banner, "The file is shorter now than the cited lines.")
+	if !marked && texts.short != "" {
+		doc.banner = append(doc.banner, texts.short)
 	}
 	doc.section = doc.first
 	d.indexed = doc

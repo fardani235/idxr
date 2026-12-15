@@ -24,8 +24,12 @@ browse and question.
 - Add a `file:` question filter: an exact relative path, matched case for case,
   repeatable as alternatives, applied before ranking in both keyword and
   meaning-based search.
+- Add a `section:` question filter: a whole heading path, matched case for case,
+  exact rather than a prefix or substring. `section:""` is the text before a
+  file's first heading. The existing `heading:` filter keeps its substring
+  meaning.
 - A scoped question uses `folder:` for a folder, `file:` for a file, and
-  `file:` plus `heading:` for a section, followed by real words.
+  `file:` plus `section:` for a section, followed by real words.
 - The tree shows PDFs as files with a page count, and files that produced no
   text with their status. Sections are the heading paths the index stores, in
   file order.
@@ -43,7 +47,8 @@ browse and question.
 ### Modified Capabilities
 
 - `corpus-indexing`: the filter grammar gains `file:`, an exact relative path,
-  and an escape for a quote or backslash inside a quoted value.
+  `section:`, a whole heading path, and an escape for a quote or backslash
+  inside a quoted value.
 - `headless-commands`: `contents` joins the non-interactive entry points; its
   standard output and safety rules; the `ask` JSON `filters` object gains
   `file`.
@@ -59,9 +64,9 @@ browse and question.
 - A new `internal/contents` package: the outline model built from the index and
   the text and JSON forms.
 - `internal/index`: a read-only query that returns files and their sections for
-  the outline, and the `file:` field in the filter predicate.
-- `internal/search`: `file:` in the filter parser, the quoted-value escape, and
-  the filter text.
+  the outline, and the `file:` and `section:` fields in the filter predicate.
+- `internal/search`: `file:` and `section:` in the filter parser, the
+  quoted-value escape, and the filter text.
 - `internal/ask`: the filter carried in the outcome.
 - `cmd/idxr/ask.go`: the `file` value in the JSON `filters` object and the
   filter help text.
@@ -73,11 +78,11 @@ browse and question.
 - `internal/tui`: the contents screen, its keys, its search line, and its mouse
   handling; `ctrl+o` opens it from the chat; the source view gains an entry for
   a contents location and returns to it.
-- The README: the contents screen and command, the `file:` filter row and
-  prose, the `ask --json` example, the key and mouse tables, and the folder
-  variable exception.
+- The README: the contents screen and command, the `file:` and `section:`
+  filter rows and prose, the `ask --json` example, the key and mouse tables, and
+  the folder variable exception.
 - The index schema needs no change: the files and `chunk_sections` tables
   already hold what the outline shows.
 - Tests for the outline query, the tree, folding, search, keys, mouse, the
-  scoped question, `file:` in both search paths, the quoted-value escape, and
-  the command.
+  scoped question, `file:` and `section:` in both search paths, the
+  quoted-value escape, and the command.

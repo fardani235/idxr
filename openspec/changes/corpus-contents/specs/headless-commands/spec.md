@@ -105,19 +105,21 @@ message, except a command that sends no note to a model: a source command or
 ### Requirement: The ask document carries the filters
 
 With `--json`, an `ask` document SHALL carry `filters` with the active
-`folder`, `file`, `kind`, `heading`, `after`, and `before` values, each an empty
-list or string when not set; `after` and `before` are `YYYY-MM-DD` strings.
-`question` SHALL keep the text the user typed.
+`folder`, `file`, `kind`, `heading`, `section`, `after`, and `before` values,
+each an empty list or string when not set; `after` and `before` are
+`YYYY-MM-DD` strings. `question` SHALL keep the text the user typed.
 
 #### Scenario: The document names the filters
 
 - **WHEN** `ask --json` answers a question with a filter
 - **THEN** the document's `filters` object holds the values that were applied
 
-#### Scenario: A file filter is reported
+#### Scenario: A file and a section are reported
 
-- **WHEN** `ask --json` answers a question with `file:notes/plan.md`
-- **THEN** the document's `filters.file` holds `notes/plan.md`
+- **WHEN** `ask --json` answers a question with `file:notes/plan.md` and
+  `section:"Pricing / Decision"`
+- **THEN** the document's `filters.file` and `filters.section` hold those
+  values
 
 #### Scenario: No filters
 

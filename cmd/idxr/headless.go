@@ -115,11 +115,11 @@ func (e *cmdEnv) indexer(sess *idxsession.Session, quiet bool) *index.Indexer {
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
 // like a command is given as ./index, ./ask, ./doctor, ./config, ./mail,
-// ./workspace, ./sessions, ./web, ./google, or ./cache.
+// ./workspace, ./sessions, ./web, ./google, ./contents, or ./cache.
 func dispatch(args []string) (command string, rest []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "index", "ask", "doctor", "config", "mail", "workspace", "sessions", "web", "google", "cache":
+		case "index", "ask", "doctor", "config", "mail", "workspace", "sessions", "web", "google", "contents", "cache":
 			return args[0], args[1:]
 		}
 	}
@@ -145,6 +145,8 @@ func runCommand(e *cmdEnv, command string, args []string) int {
 		return runWeb(e, args)
 	case "google":
 		return runGoogle(e, args)
+	case "contents":
+		return runContents(e, args)
 	case "cache":
 		return runCache(e, args)
 	}

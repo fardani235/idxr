@@ -925,10 +925,10 @@ func TestAskJSON(t *testing.T) {
 		t.Fatalf("keys %v\nwant %v", keys, wantKeys)
 	}
 	// query-filters 5.1: with no filter, every list is [] and every date "".
-	if got := fmt.Sprint(doc["filters"]); got != "map[after: before: folder:[] heading:[] kind:[]]" {
+	if got := fmt.Sprint(doc["filters"]); got != "map[after: before: file:[] folder:[] heading:[] kind:[] section:[]]" {
 		t.Errorf("filters = %s", got)
 	}
-	if !strings.Contains(r.stdout, `"filters":{"folder":[],"kind":[],"heading":[],"after":"","before":""}`) {
+	if !strings.Contains(r.stdout, `"filters":{"folder":[],"file":[],"kind":[],"heading":[],"section":[],"after":"","before":""}`) {
 		t.Errorf("the filters object is not written with empty lists: %s", r.stdout)
 	}
 	for k, want := range map[string]any{

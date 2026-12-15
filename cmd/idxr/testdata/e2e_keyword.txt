@@ -59,7 +59,7 @@ idxr · first-run setup
     removed).
 ────────────────────────────────────────────────────────────────────────────────
   > Ask about your notes
-  enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit
+  enter ask · ctrl+o contents · ctrl+l history · ctrl+g workspaces · ctrl+c quit
   ~/notes · 4 files · 12 passages · keyword                       no chat model
 
 === answer: ranked passages ===

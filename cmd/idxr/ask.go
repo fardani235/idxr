@@ -56,11 +56,16 @@ cosine reaches the relevance floor, which follows the embedding model of the
 index unless search.min_cosine sets it; idxr doctor names the floor in use.
 
 A question can be narrowed with filters, written anywhere in it:
-folder:projects/alpha (a path prefix), kind:md or kind:pdf, heading:pricing
-(part of the heading path), and after:2026-01-01 or before:2026-02-01 (the
-file's modification date). Quote a value that holds a space, and quote the
-whole question for the shell:
+folder:projects/alpha (a path prefix), file:"notes/plan.md" (one file, by its
+exact path below the folder, case for case), kind:md or kind:pdf,
+heading:pricing (part of the heading path), section:"Pricing / Decision" (one
+section, by its whole heading path, case for case; section:"" is the text
+before the file's first heading), and after:2026-01-01 or before:2026-02-01
+(the file's modification date). Quote a value that holds a space or
+punctuation, as a file name with its dot does; inside the quotes,
+\" is a quote and \\ a backslash. Quote the whole question for the shell:
   idxr ask 'folder:"My Notes" kind:md what did we decide about pricing'
+  idxr ask 'file:"notes/plan.md" section:"Pricing / Decision" what does this say'
 The filters are applied to both searches and removed from the question the
 model sees; a line on standard error names them. An invalid filter, or
 filters with no question, is a usage error.
@@ -155,8 +160,10 @@ type askDocument struct {
 // dates are YYYY-MM-DD, local calendar dates.
 type filtersDocument struct {
 	Folder  []string `json:"folder"`
+	File    []string `json:"file"`
 	Kind    []string `json:"kind"`
 	Heading []string `json:"heading"`
+	Section []string `json:"section"`
 	After   string   `json:"after"`
 	Before  string   `json:"before"`
 }
@@ -165,8 +172,8 @@ type filtersDocument struct {
 // written as [] and not as null.
 func newFiltersDocument(f index.Filter) filtersDocument {
 	list := func(v []string) []string { return append([]string{}, v...) }
-	return filtersDocument{Folder: list(f.Folders), Kind: list(f.Kinds), Heading: list(f.Headings),
-		After: search.FilterDate(f.After), Before: search.FilterDate(f.Before)}
+	return filtersDocument{Folder: list(f.Folders), File: list(f.Files), Kind: list(f.Kinds), Heading: list(f.Headings),
+		Section: list(f.Sections), After: search.FilterDate(f.After), Before: search.FilterDate(f.Before)}
 }
 
 // filtersLine names the filters a question applied, for standard error.

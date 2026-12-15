@@ -235,12 +235,13 @@ SHALL do nothing.
 
 ### Requirement: The scoped question
 
-From the contents screen, `a` SHALL put a scoped question in the question field
-without sending it, and SHALL focus the field with the cursor after the words. A
-folder SHALL use `folder:`, a file `file:`, and a section `file:` and `heading:`,
-each followed by words. The heading SHALL be the heading path the index stores.
-A value that holds a space or punctuation SHALL be quoted, and a quote or
-backslash inside a quoted value SHALL be escaped with a backslash.
+From the contents screen, `a` SHALL put a scoped question in the field without
+sending it, and SHALL focus the field after the words. A folder SHALL use
+`folder:`, a file `file:`, and a section `file:` and `section:`, each followed
+by words. `section:` SHALL be the whole heading path the index stores;
+`section:""` SHALL be the text before the first heading. A value with a space or
+punctuation SHALL be quoted, and a quote or backslash inside it escaped with a
+backslash.
 
 #### Scenario: A folder question
 
@@ -256,8 +257,15 @@ backslash inside a quoted value SHALL be escaped with a backslash.
 
 - **WHEN** the user presses `a` on the section `Pricing / Decision` of
   `notes/plan.md`
-- **THEN** the field holds `file:"notes/plan.md" heading:"Pricing / Decision"
+- **THEN** the field holds `file:"notes/plan.md" section:"Pricing / Decision"
   what does this say?`
+
+#### Scenario: A section with no heading
+
+- **WHEN** the user presses `a` on the section with no heading of
+  `notes/inbox.md`
+- **THEN** the field holds `file:"notes/inbox.md" section:"" what does this
+  say?`
 
 #### Scenario: A value that needs quoting
 

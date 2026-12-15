@@ -168,12 +168,15 @@ func (a *App) updateMouseWheel(msg tea.MouseWheelMsg) tea.Cmd {
 		a.scroll(n)
 	case scrSource:
 		a.src.scroll(n)
+	case scrContents:
+		a.cm.scroll(n, a.contentsBody())
 	}
 	return nil
 }
 
 // mouseClick starts a scrollbar drag on the thumb, or moves a page when the
-// track above or below it is clicked. A click elsewhere is ignored.
+// track above or below it is clicked. A click elsewhere is ignored, except
+// on the contents screen, where a click on a row selects and folds it.
 func (a *App) mouseClick(msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
@@ -225,6 +228,8 @@ func (a *App) mouseClick(msg tea.MouseClickMsg) tea.Cmd {
 		} else {
 			a.src.scroll(page)
 		}
+	case scrContents:
+		return a.contentsClick(msg)
 	}
 	return nil
 }
@@ -245,6 +250,8 @@ func (a *App) mouseMotion(msg tea.MouseMotionMsg) tea.Cmd {
 		a.scroll(delta)
 	case scrSource:
 		a.src.scroll(delta)
+	case scrContents:
+		a.contentsDrag(delta)
 	}
 	return nil
 }
@@ -298,6 +305,10 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 		// Open while an answer is written too: resuming a conversation, or
 		// starting a new one, stops it.
 		return a.openHistory()
+	case contentsKey:
+		// Open while an answer is written too, and that answer goes on: the
+		// screen only reads the index.
+		return a.openContents()
 	case "ctrl+r":
 		if !a.asking {
 			return a.startIndexing()
@@ -758,7 +769,7 @@ func (a *App) showSource(hit search.Hit, n int, stored bool, from screen) tea.Cm
 	a.stopSourceLoad()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.srcCancel = cancel
-	return loadSource(ctx, a.root, a.env.PDF, a.src.hit, a.src.id, a.src.stored)
+	return loadSource(ctx, a.root, a.env.PDF, a.src)
 }
 
 func (a *App) stopSourceLoad() {
@@ -780,10 +791,16 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 	switch key.String() {
 	case "esc", "q":
 		// Back to the transcript, on the same citation, or to the history
-		// screen when the view was opened from a bookmark there.
+		// screen when the view was opened from a bookmark there, or to the
+		// contents screen when it was opened from the tree.
 		a.stopSourceLoad()
 		if a.src.from == scrHistory {
 			a.screen = scrHistory
+			return nil
+		}
+		if a.src.from == scrContents {
+			// The tree is as it was left: the same folding and selection.
+			a.screen = scrContents
 			return nil
 		}
 		a.screen = scrChat
@@ -811,6 +828,10 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 	case "e":
 		return a.editSource()
 	case "y":
+		// An entry of the contents screen is not a citation to copy.
+		if a.src.contents {
+			return nil
+		}
 		return a.copyCitation(a.src.number, a.src.hit)
 	case "r":
 		if a.src.data.stale && !a.asking {
@@ -877,11 +898,41 @@ func (a *App) hints() string {
 		return "j/k source · [/] answer · y copy · w export · b/B mark · enter open · esc back"
 	case a.tr.selectedExchange() != nil:
 		// ctrl+r and ctrl+c are left out here for room; the hint with no
-		// answer names them.
-		return "tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings"
+		// answer names them. The contents key is named where the row has
+		// room for it.
+		return a.roomiest(
+			"tab sources · pgup/pgdn · ctrl+o contents · ctrl+l history · ctrl+g workspaces · ctrl+s settings",
+			"tab sources · pgup/pgdn · ctrl+l history · ctrl+g workspaces · ctrl+s settings")
 	}
-	// ctrl+s is left out here for room; the hint with an answer names it.
-	return "enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit"
+	// Before any answer the contents screen is the map of what can be asked,
+	// so its key comes second, where a narrow row still shows it. ctrl+s is
+	// left out for room, and the hint with an answer names it; ctrl+r is
+	// named where the row has room for it, and the contents screen names it
+	// for an index with no file.
+	return a.roomiest(
+		"enter ask · ctrl+o contents · ctrl+l history · ctrl+g workspaces · ctrl+r reindex · ctrl+c quit",
+		"enter ask · ctrl+o contents · ctrl+l history · ctrl+g workspaces · ctrl+c quit")
+}
+
+// roomiest is the first of the hints that fits the row, after the count of
+// unread events when the row starts with it, and the last when none does.
+func (a *App) roomiest(hints ...string) string {
+	lead := panelIndent + a.hintLead()
+	for _, h := range hints {
+		if width(lead+h) <= a.w {
+			return h
+		}
+	}
+	return hints[len(hints)-1]
+}
+
+// hintLead is what the hint row says before the keys: the count of unread
+// events while their panel is hidden, and nothing otherwise.
+func (a *App) hintLead() string {
+	if !a.showEvents && a.events.unread > 0 && !a.asking && a.focus == focusInput {
+		return a.eventHint()
+	}
+	return ""
 }
 
 // waitingLine is what the row under the input says while an answer is being
@@ -900,11 +951,7 @@ func (a *App) hintRow() string {
 	if a.flash != "" {
 		return a.th.accent.Render(fit(panelIndent+elideMiddle(a.flash, a.w-2*len(panelIndent)), a.w))
 	}
-	hint := a.hints()
-	if !a.showEvents && a.events.unread > 0 && !a.asking && a.focus == focusInput {
-		hint = a.eventHint() + hint
-	}
-	return a.th.dim.Render(fit(panelIndent+hint, a.w))
+	return a.th.dim.Render(fit(panelIndent+a.hintLead()+a.hints(), a.w))
 }
 
 func (a *App) chatView() string {

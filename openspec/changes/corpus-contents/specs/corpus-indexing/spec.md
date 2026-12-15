@@ -28,13 +28,13 @@ escape SHALL be refused.
 
 ### Requirement: A question can be filtered
 
-Six filters SHALL be recognised outside quoted phrases: `folder:` a path prefix,
-`file:` an exact relative path, `kind:` `markdown`, `md`, or `pdf`, `heading:`
-part of the heading path, and `after:`/`before:` a `YYYY-MM-DD` date on the
-file's modification time. Values may be quoted. Repeated folder, file, kind, or
-heading values are alternatives; the latest `after` and the earliest `before`
-are the bounds; fields combine. The filter SHALL be removed before retrieval
-and generation.
+Seven filters SHALL be recognised outside quoted phrases: `folder:` a path
+prefix, `file:` an exact relative path, `kind:` `markdown`, `md`, or `pdf`,
+`heading:` part of the heading path, `section:` a whole heading path, and
+`after:`/`before:` a `YYYY-MM-DD` modification date. Values may be quoted.
+Repeated folder, file, kind, heading, or section values are alternatives; the
+latest `after` and earliest `before` are the bounds; fields combine. It SHALL be
+removed before retrieval and generation.
 
 #### Scenario: A folder narrows the question
 
@@ -93,6 +93,24 @@ and generation.
 
 - **WHEN** the question carries two `file` values
 - **THEN** passages of either file are searched
+
+#### Scenario: Repeated section values are alternatives
+
+- **WHEN** the question carries two `section` values
+- **THEN** passages of either section are searched
+
+#### Scenario: A section narrows to one section
+
+- **WHEN** a file holds `Pricing`, `Pricing / Decision`, `Pricing / Decision
+  notes`, and `Pricing / Decision / Budget`, and the question carries
+  `file:notes/plan.md section:"Pricing / Decision"`
+- **THEN** only passages whose heading path is exactly `Pricing / Decision` are
+  searched
+
+#### Scenario: The empty section
+
+- **WHEN** the question carries `section:""`
+- **THEN** only passages before a file's first heading are searched
 
 #### Scenario: A file and a heading combine
 

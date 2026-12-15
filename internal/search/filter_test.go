@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -99,8 +100,8 @@ func TestParse(t *testing.T) {
 }
 
 func filterEqual(a, b index.Filter) bool {
-	return reflect.DeepEqual(a.Folders, b.Folders) && reflect.DeepEqual(a.Kinds, b.Kinds) &&
-		reflect.DeepEqual(a.Headings, b.Headings) && a.After.Equal(b.After) && a.Before.Equal(b.Before)
+	return reflect.DeepEqual(a.Folders, b.Folders) && reflect.DeepEqual(a.Files, b.Files) && reflect.DeepEqual(a.Kinds, b.Kinds) &&
+		reflect.DeepEqual(a.Headings, b.Headings) && reflect.DeepEqual(a.Sections, b.Sections) && a.After.Equal(b.After) && a.Before.Equal(b.Before)
 }
 
 // query-filters 1.2: what is refused, and what the message names.
@@ -317,7 +318,8 @@ func TestCleanQuestion(t *testing.T) {
 }
 
 func FuzzParse(f *testing.F) {
-	for _, s := range []string{`folder:"My Notes" pricing`, `"folder:x" kind:md y`, `after:2026-01-01 z`, `a"b folder:"c`, "kind:\xff x"} {
+	for _, s := range []string{`folder:"My Notes" pricing`, `"folder:x" kind:md y`, `after:2026-01-01 z`, `a"b folder:"c`, "kind:\xff x",
+		`file:"a\"b.md" x`, `file:"a\\b.md" heading:"q \" r" x`, `file:a\b x`, `file:"a\`, `file:" " file:"\\\"" x`, `heading:"\n\\" x`} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, q string) {
@@ -452,6 +454,335 @@ func TestSearchWithFilters(t *testing.T) {
 		}
 		if _, err := e.Search(ctx, "what does it cost"); err != nil || e.VectorIndex() != vecindex.IVF {
 			t.Fatalf("unfiltered: %v, %v", e.VectorIndex(), err)
+		}
+	})
+}
+
+// corpus-contents 1.2: file: is an exact path, kept as written, and a quoted
+// value escapes a quote and a backslash, and nothing else.
+func TestParseFileAndEscapes(t *testing.T) {
+	withLocal(t, "UTC")
+	files := func(v ...string) index.Filter { return index.Filter{Files: v} }
+	cases := []struct {
+		name, in, text string
+		want           index.Filter
+	}{
+		{"a bare file", "file:README pricing", "pricing", files("README")},
+		{"a bare path", "file:projects/alpha/plan pricing", "pricing", files("projects/alpha/plan")},
+		{"a quoted path", `file:"projects/alpha/plan.md" pricing`, "pricing", files("projects/alpha/plan.md")},
+		{"a path with a space", `file:"My Notes/plan.md" pricing`, "pricing", files("My Notes/plan.md")},
+		{"field name case", `FILE:"a.md" File:b pricing`, "pricing", files("a.md", "b")},
+		{"repeated files", `file:"a.md" file:"b.md" file:"a.md" pricing`, "pricing", files("a.md", "b.md")},
+		{"the case is kept", `file:"Notes/Plan.md" pricing`, "pricing", files("Notes/Plan.md")},
+		{"a trailing slash is kept", `file:a/ pricing`, "pricing", files("a/")},
+		{"spaces are kept", `file:" a .md " pricing`, "pricing", files(" a .md ")},
+		{"a name that is a space", `file:" " pricing`, "pricing", files(" ")},
+		{"file at the end", `pricing file:"a.md"`, "pricing", files("a.md")},
+		{"file and heading", `file:"notes/plan.md" heading:"Pricing" what`, "what",
+			index.Filter{Files: []string{"notes/plan.md"}, Headings: []string{"Pricing"}}},
+		{"file inside a phrase is text", `"file:a.md" pricing`, `"file:a.md" pricing`, index.Filter{}},
+		{"file inside a word is text", `profile:a pricing`, `profile:a pricing`, index.Filter{}},
+
+		{"an escaped quote", `file:"a\"b.md" pricing`, "pricing", files(`a"b.md`)},
+		{"an escaped backslash", `file:"a\\b.md" pricing`, "pricing", files(`a\b.md`)},
+		{"a backslash before another character", `file:"C:\notes\x.md" pricing`, "pricing", files(`C:\notes\x.md`)},
+		{"an escaped backslash then the closing quote", `file:"dir\\" pricing`, "pricing", files(`dir\`)},
+		{"an escaped quote then the closing quote", `file:"say \"" pricing`, "pricing", files(`say "`)},
+		{"escapes in a row", `file:"\\\"\\" pricing`, "pricing", files(`\"\`)},
+		{"an escaped quote in a heading", `heading:"The \"big\" plan" pricing`, "pricing", index.Filter{Headings: []string{`The "big" plan`}}},
+		{"an escaped quote in a folder", `folder:"a\"b" pricing`, "pricing", index.Filter{Folders: []string{`a"b`}}},
+		{"a bare value has no escape", `file:a\\b pricing`, "pricing", files(`a\\b`)},
+		{"a bare backslash", `file:a\b pricing`, "pricing", files(`a\b`)},
+		{"an escaped quote does not start a phrase", `file:"a\"b" "c d" e`, `"c d" e`, files(`a"b`)},
+		{"text after the value", `file:"a\\"b pricing`, "b pricing", files(`a\`)},
+		{"a non-ascii path", `file:"ñotes/café.md" pricing`, "pricing", files("ñotes/café.md")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			text, f, err := Parse(c.in)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", c.in, err)
+			}
+			if text != c.text {
+				t.Errorf("text %q, want %q", text, c.text)
+			}
+			if !filterEqual(f, c.want) {
+				t.Errorf("filter %+v, want %+v", f, c.want)
+			}
+		})
+	}
+
+	refused := []struct {
+		in   string
+		says []string
+	}{
+		{`file:"a\`, []string{"file:", "ends inside an escape"}},
+		{`file:"a.md\" pricing`, []string{"file:", "ends inside an escape", "no closing quote"}},
+		{`pricing file:"dir\`, []string{"ends inside an escape"}},
+		{`heading:"x\\\`, []string{"heading:", "ends inside an escape"}},
+		{`file:"a.md pricing`, []string{"no closing quote"}},
+		{`file:"" pricing`, []string{"empty"}},
+		{`file: pricing`, []string{"empty"}},
+		{`file:notes/plan.md pricing`, []string{`file:"notes/plan.md"`, "must be quoted"}},
+		{`file:"a.md"`, []string{"no words"}},
+		{manyFiles(17) + " pricing", []string{"at most 16"}},
+	}
+	for _, c := range refused {
+		_, f, err := Parse(c.in)
+		var ferr *FilterError
+		if !errors.As(err, &ferr) || !f.Empty() {
+			t.Errorf("Parse(%q) = %+v, %v", c.in, f, err)
+			continue
+		}
+		for _, want := range c.says {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Parse(%q): %q does not say %q", c.in, err, want)
+			}
+		}
+	}
+	// A message that quotes the value is one clean line.
+	_, _, err := Parse("file:\"a\x1b[2J\nb\\")
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\n") {
+		t.Fatalf("%q", err)
+	}
+}
+
+func manyFiles(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "file:f%d ", i)
+	}
+	return b.String()
+}
+
+// FilterText writes every value so that Parse reads it back: a file is
+// quoted when it holds a dot or a space, and a quote or a backslash inside a
+// quoted value is escaped.
+func TestFilterTextFilesAndEscapes(t *testing.T) {
+	withLocal(t, "UTC")
+	for _, c := range []struct {
+		f    index.Filter
+		want string
+	}{
+		{index.Filter{Files: []string{"notes/plan.md"}}, `file:"notes/plan.md"`},
+		{index.Filter{Files: []string{"README"}}, `file:README`},
+		{index.Filter{Folders: []string{"projects/alpha"}}, `folder:projects/alpha`},
+		{index.Filter{Files: []string{"notes/plan.md"}, Headings: []string{"Pricing / Decision"}},
+			`file:"notes/plan.md" heading:"Pricing / Decision"`},
+		{index.Filter{Folders: []string{"a"}, Files: []string{"b"}, Kinds: []string{"pdf"}, Headings: []string{"c"}},
+			`folder:a file:b kind:pdf heading:c`},
+		{index.Filter{Files: []string{`a"b.md`}}, `file:"a\"b.md"`},
+		{index.Filter{Files: []string{`a\b.md`}}, `file:"a\\b.md"`},
+		{index.Filter{Files: []string{`a\b`}}, `file:a\b`},
+		{index.Filter{Files: []string{`dir\ x`}}, `file:"dir\\ x"`},
+		{index.Filter{Headings: []string{`The "big" plan`}}, `heading:"The \"big\" plan"`},
+		{index.Filter{Folders: []string{`we\"ird`}}, `folder:"we\\\"ird"`},
+		{index.Filter{Files: []string{" "}}, `file:" "`},
+	} {
+		got := FilterText(c.f)
+		if got != c.want {
+			t.Errorf("FilterText(%+v) = %s, want %s", c.f, got, c.want)
+		}
+		text, again, err := Parse(got + " what does this say?")
+		if err != nil || !filterEqual(again, c.f) || text != "what does this say?" {
+			t.Errorf("%s parsed to %+v, %q, %v", got, again, text, err)
+		}
+	}
+}
+
+// Any value a path or a heading can hold is written so that it reads back as
+// the same value, and the words after it stay the question.
+func FuzzFilterTextRoundTrip(f *testing.F) {
+	for _, s := range []string{"notes/plan.md", `a"b`, `a\b`, `\`, `"`, `\"`, ` `, "a b", "tab\there", "ñ/é.md", "x\x00y", `a\\"`, "folder:x", `"quoted"`, "a\nb"} {
+		f.Add(s, s)
+	}
+	f.Fuzz(func(t *testing.T, file, heading string) {
+		if file == "" || strings.TrimSpace(heading) == "" {
+			t.Skip()
+		}
+		want := index.Filter{Files: []string{file}, Headings: []string{heading}}
+		text, got, err := Parse(FilterText(want) + " what does this say?")
+		if err != nil {
+			t.Fatalf("%q, %q: %v", file, heading, err)
+		}
+		if !filterEqual(got, want) || text != "what does this say?" {
+			t.Fatalf("%q, %q read back as %+v and %q", file, heading, got, text)
+		}
+	})
+}
+
+// corpus-contents 1.2: a file filter narrows both search paths to one exact
+// path, and the result carries it.
+func TestSearchWithAFileFilter(t *testing.T) {
+	ctx := context.Background()
+	t.Run("keyword", func(t *testing.T) {
+		c := newCorpus(t, filterNotes)
+		c.index(t)
+		e := &Engine{Store: c.store, Options: DefaultOptions()}
+		for q, want := range map[string][]string{
+			`file:"projects/beta/pricing.md" pricing`:                                 {"projects/beta/pricing.md"},
+			`file:"projects/beta/pricing.md" file:"notes/pricing.md" pricing`:         {"notes/pricing.md", "projects/beta/pricing.md"},
+			`file:"projects/alpha/pricing.md" heading:"Pricing" floor`:                {"projects/alpha/pricing.md"},
+			`file:"projects/alpha/pricing.md" heading:"Rollback" floor`:               nil,
+			`file:projects/beta/pricing pricing`:                                      nil,
+			`file:"Projects/Beta/Pricing.md" pricing`:                                 nil,
+			`file:"projects/beta" pricing`:                                            nil,
+			`file:"projects/beta/pricing.md" folder:projects/alpha pricing`:           nil,
+			`file:"projects/beta/pricing.md" folder:projects kind:md pricing account`: {"projects/beta/pricing.md"},
+		} {
+			r, err := e.Search(ctx, q)
+			if err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			got := hitPaths(r)
+			slices.Sort(got)
+			if got = slices.Compact(got); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: hits %q, want %q", q, got, want)
+			}
+		}
+		r, err := e.Search(ctx, `file:"projects/beta/pricing.md" pricing`)
+		if err != nil || !reflect.DeepEqual(r.Filters.Files, []string{"projects/beta/pricing.md"}) {
+			t.Fatalf("filters %+v, %v", r.Filters, err)
+		}
+	})
+	t.Run("hybrid", func(t *testing.T) {
+		c := newCorpus(t, filterNotes)
+		emb := &llmtest.Embedder{}
+		c.ix.Embedder = emb
+		c.index(t)
+		e := &Engine{Store: c.store, Embedder: emb, Options: DefaultOptions()}
+		// No word of the question is in the note: only the meaning-based
+		// path finds it, and only in the named file.
+		r, err := e.Search(ctx, `file:"projects/alpha/pricing.md" what does it cost`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Mode != ModeHybrid || len(r.Hits) == 0 {
+			t.Fatalf("hits %q, mode %v, notice %q", hitPaths(r), r.Mode, r.Notice)
+		}
+		for _, h := range r.Hits {
+			if h.Path != "projects/alpha/pricing.md" || !h.InVector {
+				t.Fatalf("hit %+v", h)
+			}
+		}
+		if e.VectorIndex() != "" {
+			t.Fatalf("a filtered question opened the %s index", e.VectorIndex())
+		}
+		for _, q := range []string{`file:projects/alpha/pricing what does it cost`, `file:"PROJECTS/alpha/pricing.md" what does it cost`} {
+			r, err := e.Search(ctx, q)
+			if err != nil || len(r.Hits) != 0 || r.Mode != ModeHybrid {
+				t.Fatalf("%s: %q, %v, %v", q, hitPaths(r), r.Mode, err)
+			}
+		}
+	})
+}
+
+// corpus-contents: a section filter is a whole heading path, including the
+// empty path of the text before a file's first heading.
+func TestParseSection(t *testing.T) {
+	cases := []struct {
+		name, in, text string
+		want           index.Filter
+	}{
+		{"a bare section", "section:Pricing floor", "floor", index.Filter{Sections: []string{"Pricing"}}},
+		{"a quoted section", `section:"Pricing / Decision" floor`, "floor", index.Filter{Sections: []string{"Pricing / Decision"}}},
+		{"an empty section", `section:"" floor`, "floor", index.Filter{Sections: []string{""}}},
+		{"repeated sections", `section:A section:B section:A floor`, "floor", index.Filter{Sections: []string{"A", "B"}}},
+		{"an escaped quote", `section:"The \"big\" one" floor`, "floor", index.Filter{Sections: []string{`The "big" one`}}},
+		{"a file and a section", `file:"notes/plan.md" section:"Pricing / Decision" floor`, "floor",
+			index.Filter{Files: []string{"notes/plan.md"}, Sections: []string{"Pricing / Decision"}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			text, f, err := Parse(c.in)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", c.in, err)
+			}
+			if text != c.text || !filterEqual(f, c.want) {
+				t.Errorf("Parse(%q) = %q, %+v, want %q, %+v", c.in, text, f, c.text, c.want)
+			}
+		})
+	}
+}
+
+func TestFilterTextSections(t *testing.T) {
+	for _, c := range []struct {
+		f    index.Filter
+		want string
+	}{
+		{index.Filter{Sections: []string{"Pricing / Decision"}}, `section:"Pricing / Decision"`},
+		{index.Filter{Sections: []string{""}}, `section:""`},
+		{index.Filter{Files: []string{"notes/plan.md"}, Sections: []string{"Pricing"}},
+			`file:"notes/plan.md" section:Pricing`},
+	} {
+		got := FilterText(c.f)
+		if got != c.want {
+			t.Errorf("FilterText(%+v) = %s, want %s", c.f, got, c.want)
+		}
+		text, again, err := Parse(got + " what does this say?")
+		if err != nil || !filterEqual(again, c.f) || text != "what does this say?" {
+			t.Errorf("%s parsed to %+v, %q, %v", got, again, text, err)
+		}
+	}
+}
+
+// A section filter keeps exactly that section: a parent, child, or sibling
+// whose heading path shares the prefix is not returned.
+func TestSearchWithASectionFilter(t *testing.T) {
+	ctx := context.Background()
+	files := map[string]string{
+		"plan.md": "shared intro.\n\n# Pricing\n\nshared pricing.\n\n## Decision\n\nshared decision.\n\n### Budget\n\nshared budget.\n\n## Decision notes\n\nshared notes about the decision.\n",
+	}
+	check := func(t *testing.T, r Result, section string) {
+		t.Helper()
+		if len(r.Hits) == 0 {
+			t.Fatalf("no hit for section %q", section)
+		}
+		for _, h := range r.Hits {
+			if h.HeadingPath != section {
+				t.Fatalf("section %q returned a passage of %q", section, h.HeadingPath)
+			}
+		}
+	}
+	t.Run("keyword", func(t *testing.T) {
+		c := newCorpus(t, files)
+		c.index(t)
+		e := &Engine{Store: c.store, Options: DefaultOptions()}
+		for section, q := range map[string]string{
+			"":                         `file:"plan.md" section:"" shared`,
+			"Pricing":                  `file:"plan.md" section:Pricing shared`,
+			"Pricing / Decision":       `file:"plan.md" section:"Pricing / Decision" shared`,
+			"Pricing / Decision notes": `file:"plan.md" section:"Pricing / Decision notes" shared`,
+		} {
+			r, err := e.Search(ctx, q)
+			if err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			check(t, r, section)
+		}
+		// The word "decision" is in both the section and its sibling.
+		r, err := e.Search(ctx, `file:"plan.md" section:"Pricing / Decision" decision`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, r, "Pricing / Decision")
+	})
+	t.Run("hybrid", func(t *testing.T) {
+		c := newCorpus(t, files)
+		emb := &llmtest.Embedder{}
+		c.ix.Embedder = emb
+		c.index(t)
+		e := &Engine{Store: c.store, Embedder: emb, Options: DefaultOptions()}
+		r, err := e.Search(ctx, `file:"plan.md" section:"Pricing / Decision" decision`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Mode != ModeHybrid {
+			t.Fatalf("mode %v", r.Mode)
+		}
+		check(t, r, "Pricing / Decision")
+		if e.VectorIndex() != "" {
+			t.Fatalf("a filtered question opened the %s index", e.VectorIndex())
 		}
 	})
 }

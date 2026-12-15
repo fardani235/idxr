@@ -362,10 +362,11 @@ func (e *cmdEnv) webRoot(workspace string) (root, failure string) {
 }
 
 // sourceRoot loads the configuration, lays the workspace selection over it,
-// and resolves the workspace's folder, for a source command: web or google.
-// It opens no index and builds no model client, and it does not apply the
-// egress rule: a source sends no note to a model. A folder given for one
-// run with IDXR_FOLDER is not used.
+// and resolves the workspace's folder, for a command that works on a
+// workspace and sends no note to a model: a source command, web or google,
+// and contents. It opens no index and builds no model client, and it does
+// not apply the egress rule. A folder given for one run with IDXR_FOLDER is
+// not used.
 func (e *cmdEnv) sourceRoot(workspace string) (cfg config.Config, path, root, failure string) {
 	return e.sourceRootFor(workspace, openFailure(idxsession.ErrNoConfig))
 }

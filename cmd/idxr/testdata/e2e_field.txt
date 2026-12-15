@@ -27,7 +27,7 @@
   > what did we decide
     about pricing
     zyzzyvamarker
-  ! 5 events · ctrl+x · enter ask · ctrl+l history · ctrl+g workspaces · ctrl+r…
+  ! 5 events · ctrl+x · enter ask · ctrl+o contents · ctrl+l history · ctrl+g w…
   ~/notes · 4 files · 12 passages · keyword                       no chat model
 
 === a long question ===

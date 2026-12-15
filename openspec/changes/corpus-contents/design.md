@@ -150,7 +150,7 @@ source text: the screen shows its status and does not open the view.
 |---|---|---|
 | Folder | `folder:<path>` | `what is in this folder?` |
 | File | `file:<path>` | `what does this say?` |
-| Section | `file:<path>` and `heading:<heading>` | `what does this say?` |
+| Section | `file:<path>` and `section:<heading>` | `what does this say?` |
 
 `FilterText` leaves a plain value bare and quotes one that holds whitespace or
 punctuation; it escapes a quote or a backslash inside a quoted value. A folder
@@ -160,16 +160,25 @@ put in the field, not sent. The field is focused and the cursor is at the end.
 A stored path or heading path is one line, so a line break cannot reach this
 writer from the index.
 
-### D7. The `file:` filter
+### D7. The `file:` and `section:` filters
 
 A file filter is an exact path as the index stores it: relative to the indexed
 folder, with `/` between parts, compared case for case. It is not a prefix;
 `folder:` already means a prefix. Repeated file values are alternatives. A file
 filter combines with every other field by AND. The predicate is a bound
 parameter in the same SQL condition the other fields use, so the keyword search
-and the exact vector scan see it with no change to either path. `file:` joins
-`FilterText`, the JSON `filters` object, the text filter line, and the README
-table.
+and the exact vector scan see it with no change to either path.
+
+A section filter is a whole heading path as the index stores it, also compared
+case for case. It is exact, not a prefix or a substring: `section:"Pricing"`
+does not match `Pricing / Decision`, and `section:"Pricing / Decision"` does not
+match `Pricing / Decision notes`. An empty quoted value, `section:""`, is the
+text before a file's first heading. The existing `heading:` filter keeps its
+meaning as a part of a heading path; a section question uses `section:` so it
+cannot reach a parent, child, or sibling.
+
+`file:` and `section:` join `FilterText`, the JSON `filters` object, the text
+filter line, and the README table.
 
 The contents starter uses `file:` so a selected file is exact even when another
 file shares a heading. A PDF has no heading, so its starter uses `file:` alone.
@@ -264,6 +273,85 @@ upgraded when it opened and indexed.
 A missing index is an error with the next step (`idxr index`). A pending
 write-ahead log is the same error the read-only index path already gives. A
 damaged index is reported, not repaired, because repairing writes.
+
+## Decisions made while applying
+
+These were open when the change was applied. Each was decided then, without
+a further question, and is recorded here for review.
+
+- **A1. `postgres-source` is not on main.** The `headless-commands` delta was
+  written as if `db` existed. The apply did not implement `db` and did not
+  edit the delta. The archive step must do one of the two things the
+  workflow note names.
+- **A2. A section with no heading.** The index stores `""` for the text
+  before a file's first heading. The node keeps `heading` `""` and takes the
+  name `(no heading)`. Its scoped question uses `section:""`, the exact empty
+  heading path.
+- **A3. A `file:` value is used as written.** Nothing is trimmed and no `./`
+  or trailing `/` is dropped; only an empty value is refused, so a name that
+  is only spaces can be named. A value that needs it is quoted by
+  `FilterText`; a bare value has no escape.
+- **A4. The escape.** Inside a quoted value `\"` and `\\` are the two
+  escapes. A backslash before any other character is a backslash, so a value
+  written before this change, such as `folder:"C:\notes"`, reads as it did.
+  The one value that reads differently is one that holds `\\` or `\"`
+  already. A value that ends at a backslash, or whose only quote was
+  escaped, is refused, and the reason names the escape.
+- **A5. The text form.** A row ends with its count in brackets: a folder's
+  files and sections, a file's sections or pages or its status in words, a
+  section's lines. An index with no file prints no row, says so on standard
+  error, and exits 0; the document then holds an empty `nodes`.
+- **A6. Values in the document are exact.** `path`, `file`, `name`, and
+  `heading` are the stored values, written with JSON escapes by the shared
+  document writer, so a path in the document is the value `file:` takes. The
+  text form and the screen clean them for display.
+- **A7. The screen reads the index in a command.** `Update` never blocks in
+  this program, and the outline of a large index takes a moment, so the
+  screen opens with "Reading the index…" and fills when the read returns. A
+  result that arrives after the screen was closed is dropped.
+- **A8. The search.** A file that matches by its path is shown folded and
+  keeps all its sections; a section that matches by its heading path unfolds
+  its file and its folders. A fold made during a search is discarded when
+  the line is cleared, with the rest of the search state. `up` and `down`
+  move the selection while the line has the keyboard, and a paste goes to
+  the line. The line holds at most 200 characters.
+- **A9. More keys than the spec lists.** `k`/`j`, `h`/`l`, `pgup`/`pgdn`,
+  and `home`/`end` also move, as in the other screens. `ctrl+c` quits, as it
+  does from the history screen.
+- **A10. The double click.** Two left clicks on the same screen row within
+  500 ms. The second belongs to the row the first was on, even when the
+  first click folded it and another row slid under the pointer in a scrolled
+  tree. A key or a scroll between the two ends the pair, and a third click
+  is the first of the next pair.
+- **A11. The scoped question replaces the field.** The spec says what the
+  field holds, so the text that was there is replaced; it is added to the
+  recall, so `up` brings it back. A name the field cannot hold exactly (a
+  line break, a control character, or more than the field's 2,000
+  characters with the words) is not written, and the screen says so: a
+  filter with a changed value would name another file. The question is
+  also parsed before it is written, and refused when it does not read back
+  as the row's filter, as for a folder whose name is only spaces.
+- **A12. The hint row.** Before any answer the row reads `enter ask ·
+  ctrl+o contents · ctrl+l history · ctrl+g workspaces · ctrl+c quit` at 80
+  columns, and names `ctrl+r reindex` again from 97 columns. `ctrl+r` gave
+  way because the empty chat is where the map is wanted. With an answer the
+  row is as before and names `ctrl+o` from 98 columns.
+- **A13. A source opened from the tree.** The file as it is now, through the
+  folder root. It has a notice only when the file cannot be read, or is
+  shorter than the section's lines. `y` does nothing there. A file whose
+  status is not `ok` shows its status in words in the footer line; the
+  reason the index recorded is not shown, since the outline does not read
+  it.
+- **A14. The starter words and keyword search.** `what does this say?` is
+  what the spec puts in the field. With keyword search alone those words
+  match almost no note, so sending the starter unchanged finds nothing; a
+  meaning-based search answers it. The words were kept, and the README says
+  to replace them. A later change could choose words per search mode.
+- **A15. The thumb drag is proportional.** The tree moves as far through its
+  rows as the pointer moved along the track, and at least a row per row.
+- **A16. `filters.file` in the `ask` document** is a new key in a version 1
+  document. It is an addition, so the version stays 1; a test that pinned
+  the exact object was updated.
 
 ## Risks / Trade-offs
 

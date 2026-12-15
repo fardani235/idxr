@@ -23,11 +23,20 @@ type Filter struct {
 	// one when its path is the prefix or lies below it, at a "/" boundary.
 	// The comparison is case-sensitive.
 	Folders []string
+	// Files are exact paths as the index stores them: relative to the indexed
+	// folder, with "/" between the parts. A passage matches one when its path
+	// is that path, byte for byte: the comparison is case-sensitive and is
+	// not a prefix.
+	Files []string
 	// Kinds are file kinds as the index stores them: "markdown" or "pdf".
 	Kinds []string
 	// Headings are parts of a heading path, matched as substrings with ASCII
 	// case folding.
 	Headings []string
+	// Sections are whole heading paths as the index stores them, including
+	// the empty path of the text before a file's first heading. They are
+	// compared byte for byte, so a section is not a prefix of another.
+	Sections []string
 	// After is the first instant a file's modification time may have, and
 	// Before the first it may not. A zero time is no bound.
 	After  time.Time
@@ -36,7 +45,8 @@ type Filter struct {
 
 // Empty reports that f narrows nothing.
 func (f Filter) Empty() bool {
-	return len(f.Folders) == 0 && len(f.Kinds) == 0 && len(f.Headings) == 0 && f.After.IsZero() && f.Before.IsZero()
+	return len(f.Folders) == 0 && len(f.Files) == 0 && len(f.Kinds) == 0 && len(f.Headings) == 0 &&
+		len(f.Sections) == 0 && f.After.IsZero() && f.Before.IsZero()
 }
 
 // predicate compiles f into one SQL condition over the passage table c and
@@ -65,6 +75,13 @@ func (f Filter) predicate() (string, []any) {
 		args = append(args, v, v+"/")
 		return "(c.path = ? OR instr(c.path, ?) = 1)"
 	})
+	// The file is the whole path. The column has SQLite's default binary
+	// collation, so the comparison is byte for byte: a path that differs in
+	// case, or is only a prefix, is another path.
+	anyOf(f.Files, func(v string) string {
+		args = append(args, v)
+		return "c.path = ?"
+	})
 	if len(f.Kinds) > 0 {
 		parts = append(parts, "f.kind IN (?"+strings.Repeat(", ?", len(f.Kinds)-1)+")")
 		for _, k := range f.Kinds {
@@ -74,6 +91,14 @@ func (f Filter) predicate() (string, []any) {
 	anyOf(f.Headings, func(v string) string {
 		args = append(args, v)
 		return "instr(lower(c.heading_path), lower(?)) > 0"
+	})
+	// A section is the whole heading path. The column has SQLite's default
+	// binary collation, so the comparison is byte for byte: a section named
+	// "Pricing" does not match "Pricing / Decision", and the empty path of
+	// the text before a file's first heading matches only that text.
+	anyOf(f.Sections, func(v string) string {
+		args = append(args, v)
+		return "c.heading_path = ?"
 	})
 	if !f.After.IsZero() {
 		parts = append(parts, "f.mtime_ns >= ?")
