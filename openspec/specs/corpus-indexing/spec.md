@@ -603,18 +603,34 @@ relevance.
 
 ### Requirement: A question can be filtered
 
-Five filters SHALL be recognised outside quoted phrases: `folder:` a path
-prefix, `kind:` `markdown`, `md`, or `pdf`, `heading:` a part of the heading
-path, and `after:`/`before:` a `YYYY-MM-DD` date on the file's modification
-time. Values may be quoted. Repeated folder, kind, or heading values are
-alternatives; repeated `after` keeps the latest and `before` the earliest;
-fields combine. The filter SHALL be removed from the question sent for
-retrieval and generation.
+Seven filters SHALL be recognised outside quoted phrases: `folder:` a path
+prefix, `file:` an exact relative path, `kind:` `markdown`, `md`, or `pdf`,
+`heading:` part of the heading path, `section:` a whole heading path, and
+`after:`/`before:` a `YYYY-MM-DD` modification date. Values may be quoted.
+Repeated folder, file, kind, heading, or section values are alternatives; the
+latest `after` and earliest `before` are the bounds; fields combine. It SHALL be
+removed before retrieval and generation.
 
 #### Scenario: A folder narrows the question
 
 - **WHEN** a question carries `folder:projects/alpha`
 - **THEN** only passages whose path is that folder or below it are searched
+
+#### Scenario: A file narrows the question
+
+- **WHEN** a question carries `file:projects/alpha/plan.md`
+- **THEN** only passages of that file are searched
+
+#### Scenario: A file path is exact
+
+- **WHEN** the file filter is `projects/alpha/plan` without the extension
+- **THEN** no file matches and no passage is returned
+
+#### Scenario: A file path keeps its case
+
+- **WHEN** the file filter is `Notes/Plan.md` and the stored path is
+  `notes/plan.md`
+- **THEN** it is another path and no passage is returned
 
 #### Scenario: A short kind is the same as the long one
 
@@ -630,8 +646,8 @@ retrieval and generation.
 
 #### Scenario: A quoted value may hold a space
 
-- **WHEN** the question carries `folder:"My Notes"`
-- **THEN** that folder is used and the quotes are not part of the value
+- **WHEN** the question carries `folder:"My Notes"` or `file:"My Notes/plan.md"`
+- **THEN** that value is used and the quotes are not part of it
 
 #### Scenario: A filter inside a phrase is text
 
@@ -647,6 +663,35 @@ retrieval and generation.
 
 - **WHEN** the question carries two `folder` values or two `heading` values
 - **THEN** a passage matching either value is searched
+
+#### Scenario: Repeated file values are alternatives
+
+- **WHEN** the question carries two `file` values
+- **THEN** passages of either file are searched
+
+#### Scenario: Repeated section values are alternatives
+
+- **WHEN** the question carries two `section` values
+- **THEN** passages of either section are searched
+
+#### Scenario: A section narrows to one section
+
+- **WHEN** a file holds `Pricing`, `Pricing / Decision`, `Pricing / Decision
+  notes`, and `Pricing / Decision / Budget`, and the question carries
+  `file:notes/plan.md section:"Pricing / Decision"`
+- **THEN** only passages whose heading path is exactly `Pricing / Decision` are
+  searched
+
+#### Scenario: The empty section
+
+- **WHEN** the question carries `section:""`
+- **THEN** only passages before a file's first heading are searched
+
+#### Scenario: A file and a heading combine
+
+- **WHEN** the question carries `file:notes/plan.md heading:"Pricing"`
+- **THEN** only that file's passages under a heading path holding `Pricing` are
+  searched
 
 #### Scenario: An inverted date range is refused
 
@@ -696,3 +741,25 @@ re-ranking SHALL see only the filtered passages.
 
 - **WHEN** a question carries no filter
 - **THEN** both paths run as they did before
+
+### Requirement: A quoted filter value escapes a quote
+
+Inside a quoted filter value, a backslash before a double quote or a backslash
+SHALL write that character itself, so a path or heading that holds a quote can
+be filtered. No other escape SHALL be recognised. A value that ends inside an
+escape SHALL be refused.
+
+#### Scenario: A quote in a path
+
+- **WHEN** a question carries `file:"a\"b.md"`
+- **THEN** the filter value is `a"b.md` and that file is searched
+
+#### Scenario: A backslash in a path
+
+- **WHEN** a question carries `file:"a\\b.md"`
+- **THEN** the filter value is `a\b.md` and that file is searched
+
+#### Scenario: An incomplete escape
+
+- **WHEN** a quoted value ends with a backslash
+- **THEN** the question is refused and the message names the filter

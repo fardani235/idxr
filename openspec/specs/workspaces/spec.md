@@ -102,9 +102,9 @@ that index.
 
 ### Requirement: A run selects one workspace
 
-`index`, `ask`, `doctor`, and `config` SHALL use the active workspace unless
-`--workspace NAME` or `IDXR_WORKSPACE` names another. The flag SHALL win over
-the variable, and neither SHALL be saved.
+`index`, `ask`, `doctor`, `config`, and `contents` SHALL use the active
+workspace unless `--workspace NAME` or `IDXR_WORKSPACE` names another. The flag
+SHALL win over the variable, and neither SHALL be saved.
 
 #### Scenario: The flag selects
 
@@ -137,17 +137,30 @@ the variable, and neither SHALL be saved.
 - **WHEN** `index` runs with an empty list and `--folder` names a folder
 - **THEN** that folder is indexed for the run and the file is unchanged
 
+#### Scenario: Contents selects a workspace
+
+- **WHEN** `idxr contents --workspace work` runs
+- **THEN** the work workspace's outline is printed and the active workspace is
+  unchanged
+
 ### Requirement: A workspace and a folder are not mixed by a run
 
-`index`, `ask`, and `doctor` SHALL refuse `--workspace` together with a folder,
-as `--folder` or, for `index`, as the only argument, with a usage error (2).
-`config` SHALL accept both and show the folder for that run; `config set` SHALL
-accept both and write the folder into the named workspace.
+`index`, `ask`, `doctor`, and `contents` SHALL refuse `--workspace` together
+with a folder, as `--folder` or, for `index`, as the only argument, with a
+usage error (2). `contents` SHALL refuse a folder even when no workspace is
+named. `config` SHALL accept both and show the folder for that run; `config
+set` SHALL accept both and write the folder into the named workspace.
 
 #### Scenario: A workspace and a folder are given
 
-- **WHEN** `--workspace` and a folder are given to `index`, `ask`, or `doctor`
+- **WHEN** `--workspace` and a folder are given to `index`, `ask`, `doctor`, or
+  `contents`
 - **THEN** the status is 2 and nothing runs
+
+#### Scenario: Contents refuses a folder
+
+- **WHEN** `contents --folder notes` runs without `--workspace`
+- **THEN** the status is 2 and no tree is printed
 
 #### Scenario: The config command accepts both
 
