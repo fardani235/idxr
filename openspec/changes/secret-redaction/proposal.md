@@ -17,20 +17,22 @@ outbound prompt and make that hiding visible.
 - Apply the scan only when the chat backend is a remote endpoint that is not
   on this machine. A local chat model and a remote endpoint on a loopback
   address are not scanned. Only the outbound prompt copies change; the index,
-  local citations, and stored passages keep the original text.
+  local citations, in-memory exchange hits, and stored citation records keep
+  the original text. The conversation store keeps citation places and answer
+  text, not passage text.
 - Tell the model in the prompt that `[redacted]` replaces removed text and that
   it must not guess the removed value.
 - Tell the reader in the chat and in `ask` that secret text was redacted before
   sending, with the number of values replaced. The notice never contains a
   removed value. A question with no redaction shows no notice.
 - Add an optional `redaction.allow` list of regular expressions in the
-  configuration file. A candidate matched by a whole-pattern entry is left
-  unchanged; invalid or oversized entries are refused.
+  configuration file. A candidate matched as a whole by an allowlist pattern is
+  left unchanged; invalid or oversized entries are refused.
 - Redact before prompt fitting, token counting, re-ranking fit, and the egress
   log, so the counts describe the request that was actually sent.
-- Keep remote embedding batches, questions, and earlier turns in the scope of
-  this change. Only the retrieved passages offered to a remote chat model are
-  redacted.
+- Only the passage text and headings offered to a remote chat model are
+  scanned. Questions, earlier conversation turns, and remote embedding
+  batches are out of scope for this change and are sent unchanged.
 
 ## Capabilities
 
@@ -54,9 +56,9 @@ outbound prompt and make that hiding visible.
   redacted copies.
 - `internal/llm`: the prompt and re-ranking prompt text names `[redacted]` and
   tells the model not to guess it.
-- `internal/session`, `internal/config`, and `cmd/idxr`: build the redactor for
-  a remote chat session, expose the `redaction.allow` setting, and show the
-  warning in the terminal chat and `ask` output.
+- `internal/session`, `internal/config`, `internal/tui`, and `cmd/idxr`: build
+  the redactor for a remote chat session, expose the `redaction.allow` setting,
+  and show the warning in the terminal chat and `ask` output.
 - Tests for key shapes, high-entropy values, allowlist exceptions, local and
   loopback no-scan behavior, re-ranking, token and egress counts, reader
   notices, configuration validation, and the unchanged local index and
