@@ -22,6 +22,12 @@
 //
 // The package uses the history it is given. Which earlier exchanges belong in
 // a prompt is the caller's choice.
+//
+// With a Redactor, the passages are scanned for secret values as they are
+// copied into a request, and each value is replaced there. Only the copies
+// change: the hits this package returns, and so every citation, hold the
+// text as the index has it. The question and the history are sent as they
+// are.
 package ask
 
 import (
@@ -59,6 +65,24 @@ type Options struct {
 	// on this machine; the caller decides that, not this package. Only the
 	// counts and the hash of the cleaned question reach it.
 	Recorder egress.Recorder
+	// Redactor, when set, replaces the secret values in the text and the
+	// heading of every passage copied into a request to the chat model: the
+	// prompt of an answer and the request of a re-ranking call. It is set
+	// only when the chat model is not on this machine; the caller decides
+	// that, not this package. The copies are redacted before a request is
+	// fitted, counted, or recorded, so each of those describes what is sent.
+	Redactor Redactor
+}
+
+// Redactor replaces secret values in a text. *redact.Redactor is one.
+//
+// out is text with each value replaced by redact.Placeholder, and marks the
+// byte offset in out of each placeholder it wrote, in order. RedactPassage
+// is for the text of a passage, which can begin or end inside a value, and
+// RedactMarked for a heading, which cannot.
+type Redactor interface {
+	RedactMarked(text string) (out string, marks []int)
+	RedactPassage(text string) (out string, marks []int)
 }
 
 // The reasons a re-ranking call did not order the passages, as
@@ -126,6 +150,12 @@ const (
 	Retrieved EventKind = iota + 1
 	// Token carries one piece of the answer as it arrives.
 	Token
+	// Redacted says that a re-ranking request with replaced values is about
+	// to be sent. It is emitted at most once, before Retrieved, and only
+	// when the request holds at least one replacement, so a caller that
+	// stops the question during the call, and so never sees Retrieved, has
+	// still been told. Retrieved carries the final number.
+	Redacted
 )
 
 // Event is one step of answering, passed to the emit callback.
@@ -158,6 +188,11 @@ type Event struct {
 	// prompt was built.
 	Cost  llm.Cost
 	Token string // set for Token
+	// Redacted is the number of secret values replaced in the requests of
+	// this question. For Redacted it is the number in the re-ranking request
+	// about to be sent. For Retrieved it is the final number, as in Outcome:
+	// that request's and the answer prompt's. It is 0 without a Redactor.
+	Redacted int
 }
 
 // OutcomeKind says how a question ended.
@@ -220,6 +255,15 @@ type Outcome struct {
 	// one. A question whose filter does not parse ends as SearchFailed with
 	// a *search.FilterError, before any search or model call.
 	Filters index.Filter
+	// Redacted is the number of secret values replaced in the requests this
+	// question made for the chat model: in the re-ranking request, when one
+	// was sent, and in the sources of the answer prompt, when one was built
+	// with a source in it. A value in both requests counts in each. A source
+	// the token budget dropped, a passage a re-ranking request left out, and
+	// the part of a passage that request cut off do not count: they were not
+	// sent. It is 0 without a Redactor, and whatever the question ended as
+	// it says what left: a failure after a request does not clear it.
+	Redacted int
 }
 
 // Service answers questions with one searcher and one chat model.
@@ -249,7 +293,9 @@ var errNoSearcher = errors.New("ask: no searcher")
 // Answer runs the pipeline for one question and returns how it ended. It
 // calls emit, on the calling goroutine, with one Retrieved event once the
 // search has succeeded and the prompt is fitted, and then with one Token
-// event per piece of answer text. emit may be nil.
+// event per piece of answer text. Before Retrieved it calls emit with one
+// Redacted event when a re-ranking request with replaced values is about to
+// be sent. emit may be nil.
 //
 // Answer blocks until the question is finished. The caller owns the goroutine
 // and any buffering. Cancelling ctx stops the question: the context is
@@ -336,6 +382,14 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 	// search chose: the fused order, capped.
 	var reranked bool
 	var notice string
+	// redacted counts the values replaced in the requests made so far. told
+	// adds it to an outcome that ends the question before the re-ranking
+	// call's result is known.
+	redacted := 0
+	told := func(out Outcome) Outcome {
+		out.Redacted = redacted
+		return filtered(out)
+	}
 	if s.opts.Rerank {
 		// A searcher that names no candidates has chosen its sources
 		// already: they are ordered as they are, and no cap is applied a
@@ -347,9 +401,9 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 			candidates = withSources(candidates, res.Hits)
 		}
 		var ordered []search.Hit
-		ordered, reranked, notice = s.rerank(ctx, question, candidates, budget)
+		ordered, reranked, notice, redacted = s.rerank(ctx, question, candidates, budget, emit)
 		if err := ctx.Err(); err != nil {
-			return filtered(ended(err, ModelFailed, 0))
+			return told(ended(err, ModelFailed, 0))
 		}
 		switch {
 		case reranked && capped:
@@ -360,21 +414,29 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 			res.Hits = ordered
 		}
 	}
-	// Every outcome from here on says what the re-ranking call did.
+	// Every outcome from here on says what the re-ranking call did, and how
+	// many values were replaced in what was sent.
 	done := func(out Outcome) Outcome {
 		out.Reranked, out.RerankNotice = reranked, notice
-		return filtered(out)
+		return told(out)
 	}
 
-	offered, err := s.sources(ctx, res.Hits)
+	offered, replaced, err := s.sources(ctx, res.Hits)
 	if err != nil {
 		return done(ended(err, ModelFailed, 0))
 	}
+	// The prompt is fitted with the redacted copies, so its count, and what
+	// fits, are those of the request that is sent.
 	prompt := llm.BuildPrompt(history, offered, question, budget)
 	n := len(prompt.Sources)
+	// Only the sources in the prompt are sent: a replacement in one the
+	// budget dropped is not counted.
+	for _, c := range replaced[:n] {
+		redacted += c
+	}
 	dropped := res.Hits[n:]
 	res.Hits = res.Hits[:n:n]
-	emit(Event{Kind: Retrieved, Result: res, Candidates: fused, Dropped: dropped, Cost: prompt.Cost, Reranked: reranked, RerankNotice: notice})
+	emit(Event{Kind: Retrieved, Result: res, Candidates: fused, Dropped: dropped, Cost: prompt.Cost, Reranked: reranked, RerankNotice: notice, Redacted: redacted})
 	if n == 0 {
 		return done(Outcome{Kind: NoRoom, Cost: prompt.Cost})
 	}
@@ -469,14 +531,30 @@ func cleanHistory(history []llm.Exchange) []llm.Exchange {
 // is never sent, because a backend that cut it would order what it kept. The
 // reply is read up to llm.MaxRankingBytes and no further, whatever the
 // backend sends. An ended ctx returns hits unchanged; the caller checks ctx.
-func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit, budget llm.Budget) (out []search.Hit, ran bool, notice string) {
+//
+// With a redactor, each passage is redacted whole before the request cuts
+// it, so a value that crosses the cut is replaced whole and no part of it is
+// sent. redacted is the number of values replaced in the request that was
+// sent: 0 when none was. It is reported through emit, just before the
+// request leaves, when it is above 0. The hits are not changed.
+func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit, budget llm.Budget, emit func(Event)) (out []search.Hit, ran bool, notice string, redacted int) {
 	n := min(len(hits), llm.MaxRerankPassages)
 	if n < 2 {
-		return hits, false, ""
+		return hits, false, "", 0
 	}
 	passages := make([]llm.RerankPassage, n)
+	// replaced[i] is the number of replacements passage i shows in a request.
+	replaced := make([]int, n)
 	for i, h := range hits[:n] {
-		passages[i] = llm.RerankPassage{Heading: h.HeadingPath, Text: h.Text}
+		p := llm.RerankPassage{Heading: h.HeadingPath, Text: h.Text}
+		if s.opts.Redactor != nil {
+			var shown int
+			p.Heading, shown = shownOf(s.opts.Redactor.RedactMarked(p.Heading))
+			replaced[i] = shown
+			p.Text, shown = shownOf(s.opts.Redactor.RedactPassage(p.Text))
+			replaced[i] += shown
+		}
+		passages[i] = p
 	}
 	// The request for the first n passages grows with n, so the passages
 	// that fit are a prefix: the best of the fused order.
@@ -487,12 +565,20 @@ func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit
 		}
 	}
 	if n < 2 {
-		return hits, false, RerankFailed
+		return hits, false, RerankFailed, 0
 	}
 	// A stopped question sends nothing and writes nothing; the caller checks
 	// the context and reports the stop.
 	if err := ctx.Err(); err != nil {
-		return hits, false, ""
+		return hits, false, "", 0
+	}
+	// The request leaves now, with the first n passages. What it replaced is
+	// counted from here on, whatever the call returns.
+	for _, c := range replaced[:n] {
+		redacted += c
+	}
+	if redacted > 0 {
+		emit(Event{Kind: Redacted, Redacted: redacted})
 	}
 	if r := s.opts.Recorder; r != nil {
 		r.Record(egress.KindRerank, s.chat.Model(), n, llm.RerankTokens(messages), question)
@@ -515,27 +601,41 @@ func (s *Service) rerank(ctx context.Context, question string, hits []search.Hit
 	switch {
 	case ctx.Err() != nil:
 		// The question was stopped or ran out of time, not the call.
-		return hits, false, ""
+		return hits, false, "", redacted
 	case over:
-		return hits, false, RerankUnreadable
+		return hits, false, RerankUnreadable, redacted
 	case err != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded):
-		return hits, false, RerankTimeout
+		return hits, false, RerankTimeout, redacted
 	case err != nil:
-		return hits, false, RerankFailed
+		return hits, false, RerankFailed, redacted
 	}
 	order, ok := llm.ParseRanking(reply.String(), n)
 	if !ok {
 		// A reply that was cut off by the limit is a timeout, not a bad reply.
 		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			return hits, false, RerankTimeout
+			return hits, false, RerankTimeout, redacted
 		}
-		return hits, false, RerankUnreadable
+		return hits, false, RerankUnreadable, redacted
 	}
 	out = make([]search.Hit, 0, len(hits))
 	for _, i := range order {
 		out = append(out, hits[i])
 	}
-	return append(out, hits[n:]...), true, ""
+	return append(out, hits[n:]...), true, "", redacted
+}
+
+// shownOf takes one redacted text of a passage for a re-ranking request, and
+// counts the replacements the request shows: the ones that start before the
+// request cuts the text. A placeholder that starts there is shown whole.
+func shownOf(out string, marks []int) (string, int) {
+	shown := 0
+	cut := llm.RerankShown(out)
+	for _, m := range marks {
+		if m < cut {
+			shown++
+		}
+	}
+	return out, shown
 }
 
 // Interrupted is the outcome of a question the caller stopped after text had
@@ -595,16 +695,22 @@ func conclude(text string, n int, err error) Outcome {
 // The higher-ranked of the two is offered as the section and the other as
 // its own passage.
 //
+// With a redactor, the text and the heading of each offered source are
+// redacted here, after the section was chosen and before the prompt is
+// fitted. replaced[i] is the number of values replaced in source i. The path
+// and the locator are what a citation names and are not changed.
+//
 // The only error is an ended ctx.
-func (s *Service) sources(ctx context.Context, hits []search.Hit) ([]llm.Source, error) {
-	out := make([]llm.Source, len(hits))
+func (s *Service) sources(ctx context.Context, hits []search.Hit) (out []llm.Source, replaced []int, err error) {
+	out = make([]llm.Source, len(hits))
+	replaced = make([]int, len(hits))
 	offered := map[int64]bool{} // the sections already in the prompt
 	for i, h := range hits {
 		src := llm.Source{Number: i + 1, Path: h.Path, Locator: h.Locator(), Heading: h.HeadingPath, Text: h.Text}
 		if s.opts.Expander != nil && !(h.HasSection() && offered[h.SectionID]) {
 			text, locator, heading, complete, err := s.opts.Expander.Section(ctx, h)
 			if cerr := ctx.Err(); cerr != nil {
-				return nil, cerr
+				return nil, nil, cerr
 			}
 			if err == nil && complete && text != "" && locator != "" {
 				src.Text, src.Locator, src.Heading = text, locator, heading
@@ -613,7 +719,14 @@ func (s *Service) sources(ctx context.Context, hits []search.Hit) ([]llm.Source,
 				}
 			}
 		}
+		if s.opts.Redactor != nil {
+			var marks []int
+			src.Heading, marks = s.opts.Redactor.RedactMarked(src.Heading)
+			replaced[i] = len(marks)
+			src.Text, marks = s.opts.Redactor.RedactPassage(src.Text)
+			replaced[i] += len(marks)
+		}
 		out[i] = src
 	}
-	return out, nil
+	return out, replaced, nil
 }

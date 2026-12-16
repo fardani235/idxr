@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,11 +34,27 @@ var (
 	headlessDir  string
 )
 
+// offMachine gives a fake service a name that is not on this machine, for
+// the tests of what is sent to an endpoint that is not. See
+// llmtest.OffMachine.
+var offMachine *llmtest.OffMachine
+
 func TestMain(m *testing.M) {
 	// The commands run in this process do not sleep between retries. The
 	// binary the process tests start is the real one, and does.
 	llm.StubRetryWaits()
+	// The proxy and the authority of the run are in the environment before
+	// the first request: the HTTP client reads it once.
+	var err error
+	if offMachine, err = llmtest.StartOffMachine(); err == nil {
+		err = offMachine.Setenv()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the off-machine endpoint could not be started:", err)
+		os.Exit(1)
+	}
 	code := m.Run()
+	offMachine.Close()
 	if headlessDir != "" {
 		os.RemoveAll(headlessDir)
 	}

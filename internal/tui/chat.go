@@ -413,12 +413,27 @@ type streamEvent struct {
 	retrieved *ask.Event
 	token     string
 	outcome   *ask.Outcome
+	// redacted is above 0 for the event that says a re-ranking request with
+	// that many replaced values is leaving.
+	redacted int
 }
 
 type streamMsg struct {
 	gen    int
 	events []streamEvent
 	closed bool
+}
+
+// replaced is the number of redacted values the event reports, whatever
+// kind of event it is, and 0 for one that reports none.
+func (ev streamEvent) replaced() int {
+	switch {
+	case ev.retrieved != nil:
+		return ev.retrieved.Redacted
+	case ev.outcome != nil:
+		return ev.outcome.Redacted
+	}
+	return ev.redacted
 }
 
 // waitStream returns the events that are ready, so a burst of tokens is one
@@ -489,12 +504,20 @@ func (a *App) ask(question string) tea.Cmd {
 	a.cancelAsk = cancel
 	ch := make(chan streamEvent, 64)
 	a.stream = ch
-	svc := ask.New(a.engine, a.be.chat, ask.Options{Rerank: a.reranks(), Expander: a.engine, Recorder: a.chatRecorder()})
+	svc := ask.New(a.engine, a.be.chat, ask.Options{Rerank: a.reranks(), Expander: a.engine,
+		Recorder: a.chatRecorder(), Redactor: a.redactor()})
 	req := ask.Request{Question: question, Previous: previous, History: history}
 
 	go func() {
 		defer close(ch)
 		send := func(ev streamEvent) {
+			// The channel is tried first, so an event that has room is
+			// never lost to a stop that arrives as it is sent.
+			select {
+			case ch <- ev:
+				return
+			default:
+			}
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -506,6 +529,8 @@ func (a *App) ask(question string) tea.Cmd {
 				send(streamEvent{retrieved: &ev})
 			case ask.Token:
 				send(streamEvent{token: ev.Token})
+			case ask.Redacted:
+				send(streamEvent{redacted: ev.Redacted})
 			}
 		})
 		send(streamEvent{outcome: &out})
@@ -523,6 +548,17 @@ func (a *App) chatRecorder() egress.Recorder {
 	return a.sess.ChatRecorder()
 }
 
+// redactor is the session's redactor for the passages sent to the chat
+// model, or nil. The chat client and the redactor come from the same
+// session, so a chat that leaves the machine always has one and a local
+// chat never does.
+func (a *App) redactor() ask.Redactor {
+	if a.sess == nil {
+		return nil
+	}
+	return a.sess.Redactor()
+}
+
 // reranks reports whether re-ranking is turned on in the configuration the
 // session was opened with.
 func (a *App) reranks() bool {
@@ -534,7 +570,14 @@ func (a *App) reranks() bool {
 
 func (a *App) onStream(msg streamMsg) tea.Cmd {
 	if msg.gen != a.gen || a.current == nil {
-		return nil // a stopped or replaced question
+		// A stopped or replaced question. What a stopped one had sent is
+		// still said: its events were on their way when it was stopped.
+		if a.stopped != nil && msg.gen == a.stoppedGen {
+			for _, ev := range msg.events {
+				a.noteRedaction(a.stopped, ev.replaced())
+			}
+		}
+		return nil
 	}
 	ex := a.current
 	for _, ev := range msg.events {
@@ -542,10 +585,17 @@ func (a *App) onStream(msg streamMsg) tea.Cmd {
 		case ev.retrieved != nil:
 			a.onRetrieved(ex, *ev.retrieved)
 		case ev.outcome != nil:
+			// The outcome has the last word on redaction, for a question
+			// that ended before its passages were reported.
+			a.noteRedaction(ex, ev.outcome.Redacted)
 			a.conclude(ex, *ev.outcome)
 			// A finished answer is marked. One the user stopped is not:
 			// stop concludes it without passing here.
 			a.startFade(ex)
+		case ev.redacted > 0:
+			// A re-ranking request with replaced values is leaving. The
+			// note is added now: a question stopped during the call keeps it.
+			a.noteRedaction(ex, ev.redacted)
 		default:
 			ex.raw += ev.token
 			ex.touch()
@@ -582,11 +632,39 @@ func (a *App) onRetrieved(ex *exchange, ev ask.Event) {
 	if why := session.RerankNote(ev.RerankNotice); why != "" {
 		ex.notes = append(ex.notes, note{noteWarn, why})
 	}
+	// The final number of values replaced in what is sent. The note is on
+	// the exchange from here, so an answer the user stops still shows it.
+	a.noteRedaction(ex, ev.Redacted)
 	ex.hits, ex.cost = res.Hits, ev.Cost
 	if len(res.Hits) > 0 && a.be.chat != nil {
 		ex.state = stStreaming
 		ex.model, ex.origin = a.be.chat.Model(), a.be.chat.Origin()
 	}
+}
+
+// noteRedaction puts the redaction note on an exchange: the sentence for the
+// number of secret values replaced in what was sent to the model. There is
+// one such note on an exchange: a later, larger number replaces the text of
+// the note that is there, and a number that is not larger changes nothing.
+// The sentence holds the number and nothing from a passage.
+func (a *App) noteRedaction(ex *exchange, replaced int) {
+	if replaced <= ex.redacted {
+		return
+	}
+	text := session.RedactionNote(replaced)
+	if old := session.RedactionNote(ex.redacted); old != "" {
+		for i := range ex.notes {
+			if ex.notes[i].text == old {
+				ex.notes[i].text = text
+				ex.redacted = replaced
+				ex.touch()
+				return
+			}
+		}
+	}
+	ex.redacted = replaced
+	ex.notes = append(ex.notes, note{noteWarn, text})
+	ex.touch()
 }
 
 // showPassages turns an exchange into the ranked list of cited passages.
@@ -734,6 +812,22 @@ func (a *App) stop() {
 	}
 	ex := a.current
 	a.cancelAsk()
+	// The events the question sent and the screen has not handled yet are
+	// dropped, except for what they say was redacted: a request that left
+	// is reported even when the stop came right behind it. The ones still
+	// in the channel are read here; one already taken from it arrives as a
+	// message of the stopped question and is read in onStream.
+	for more := a.stream != nil; more; {
+		select {
+		case ev, ok := <-a.stream:
+			if more = ok; ok {
+				a.noteRedaction(ex, ev.replaced())
+			}
+		default:
+			more = false
+		}
+	}
+	a.stopped, a.stoppedGen = ex, a.gen
 	a.gen++ // events still in flight belong to a stopped question
 	a.conclude(ex, ask.Interrupted(ex.raw, len(ex.hits)))
 	a.focus = focusInput

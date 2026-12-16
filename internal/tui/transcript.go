@@ -61,6 +61,9 @@ type exchange struct {
 	cost  llm.Cost
 	cited []int // the citation numbers listed in the rail
 	notes []note
+	// redacted is the number of secret values the redaction note on this
+	// exchange names, and 0 when it has none.
+	redacted int
 	// model and origin identify what produced the answer; both are empty
 	// for search results.
 	model  string

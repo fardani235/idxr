@@ -83,6 +83,9 @@ type Config struct {
 	// TUI holds the settings of the terminal interface. It is absent by
 	// default and is only set by editing the file.
 	TUI *TUI `json:"tui,omitempty"`
+	// Redaction holds the allowlist of the secret scan. It is absent by
+	// default and is only set by editing the file.
+	Redaction *Redaction `json:"redaction,omitempty"`
 }
 
 // Values of tui.motion.
@@ -337,6 +340,13 @@ func (c *Config) Normalize() error {
 		case "", MotionFull, MotionSubtle, MotionOff:
 		default:
 			return fmt.Errorf("tui.motion %s is not one of full, subtle, off", strconv.Quote(safetext.Truncate(c.TUI.Motion, 40)))
+		}
+	}
+	// An absent section stays absent; one that is set is checked, and its
+	// list is written even when empty.
+	if c.Redaction != nil {
+		if err := c.Redaction.normalize(); err != nil {
+			return err
 		}
 	}
 	if _, err := llm.NewLocal(c.Local.URL); err != nil {
@@ -596,6 +606,9 @@ func Save(path string, cfg Config) error {
 		if cfg.TUI == nil {
 			delete(merged, "tui")
 		}
+		// The redaction section is not deleted like the two above: a save
+		// from a program that read the file before the section was written
+		// by hand keeps the list in the file.
 	}
 	// The folder of a run is never saved; the workspaces hold the folders.
 	// This also drops the folder key of a version 1 file being replaced.

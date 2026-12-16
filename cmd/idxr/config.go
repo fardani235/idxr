@@ -144,6 +144,18 @@ The embedding price is what the API endpoint charges for embeddings. It is
 used only to estimate the cost of an embedding run before it starts, and it
 changes nothing that is stored or sent. Without it the estimate names the
 tokens and no cost.
+
+The secret scan has one setting, and it has no flag and no variable:
+redaction.allow in the configuration file. It is a list of at most 100
+regular expressions of at most 256 bytes each, in Go's syntax, as in
+"redaction": {"allow": ["AKIA[A-Z0-9]{9}EXAMPLE"]}. When the chat model is an
+API endpoint that is not on this machine, each secret value in a passage
+sent to it is replaced with [redacted]; a value is sent as it is when one of
+the patterns matches the whole of it, not a part of it. A list that is not
+valid is refused when the file is read: the message names redaction.allow
+and the position of the entry, and never quotes a pattern. The redaction line
+shows how many patterns are set, and idxr config set keeps the list as it is.
+See idxr ask --help for what is scanned.
 `
 
 // configFlag is one setting flag of the config command.
@@ -535,6 +547,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		{"google", googleText(cfg)},
 		{"db", dbText(cfg)},
 		{"tui", motionText(cfg)},
+		{"redaction", redactionText(cfg)},
 	}...)
 	if len(sources) > 0 {
 		rows = append(rows, [2]string{"overrides", strings.Join(sources, ", ")})
@@ -588,6 +601,19 @@ func motionText(cfg config.Config) string {
 		text += " (default)"
 	}
 	return text
+}
+
+// redactionText is the redaction row of the settings: how many patterns
+// redaction.allow holds. The patterns are not shown: the row is a count.
+func redactionText(cfg config.Config) string {
+	switch n := len(cfg.RedactionAllow()); n {
+	case 0:
+		return "allow none (default)"
+	case 1:
+		return "allow 1 pattern"
+	default:
+		return fmt.Sprintf("allow %d patterns", n)
+	}
 }
 
 func orNone(s string) string {

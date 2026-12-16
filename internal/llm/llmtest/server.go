@@ -237,6 +237,10 @@ func NewServer(models ...Model) *Server {
 	return s
 }
 
+// Handler is what answers the service's requests. OffMachine.Endpoint takes
+// it to serve the service under a name that is not on this machine.
+func (s *Server) Handler() http.Handler { return s.Config.Handler }
+
 // Requests returns the requests received so far.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()

@@ -392,6 +392,11 @@ written from the sources the search chose, in its order, the status is
 whatever the answer earns, and `warnings` holds one sentence about it. Both
 keys are in every `ask` document.
 
+When secret values were replaced in the passages sent to a chat model that
+is not on this machine, `warnings` holds the sentence that says how many,
+whatever the `outcome` is; see [Secret redaction](#secret-redaction). The
+`citations` are local and hold each passage as the index has it.
+
 `filters` holds the [filters](#narrowing-a-question) the question applied,
 as applied: `folder`, `kind`, and `heading` are lists, with `kind:md` written
 as `markdown`, and `after` and `before` are `YYYY-MM-DD` dates. A list is
@@ -1665,6 +1670,7 @@ mail           address (none), folder default
 google         not set; run idxr google setup
 db             not set; run idxr db setup (folder Database in the workspace (default))
 tui            motion full (default)
+redaction      allow none (default)
 ok
 ```
 
@@ -1772,7 +1778,7 @@ next `index` run rebuild the embeddings, and the run says so.
 
 ### Settings only the file holds
 
-Two settings have no variable and no flag; they are set by editing the file,
+Three settings have no variable and no flag; they are set by editing the file,
 and a file without them reads as their default. `config` checks them, and
 `config set` keeps them as they are.
 
@@ -1791,6 +1797,31 @@ and a file without them reads as their default. `config` checks them, and
   - `subtle`: only the waiting indicator moves.
   - `off`: nothing moves. The waiting line keeps its sentence, without the
     indicator, and the page keys jump at once.
+
+- `redaction.allow` is a list of regular expressions for values the secret
+  scan may send as they are; see
+  [Secret redaction](#secret-redaction). Absent, null, or empty, it allows
+  nothing, and `config` shows `allow none (default)` on its `redaction`
+  line; with patterns the line shows `allow 1 pattern` or `allow 2 patterns`,
+  a count and never the patterns. The JSON form carries the `redaction`
+  object with its `allow` list when the file sets the section, and no
+  `redaction` key otherwise. For example,
+  `"redaction": {"allow": ["AKIA[A-Z0-9]{9}EXAMPLE"]}`.
+  - The list holds at most 100 patterns. Each is a string of 1 to 256 bytes
+    in the syntax of Go's regular expressions, which run in time linear in
+    the text; a look-ahead or a back-reference is not part of that syntax
+    and is refused.
+  - A pattern keeps a value only when it matches the whole of it: `AKIA`
+    alone keeps nothing, and `AKIA[A-Z0-9]{16}` keeps every access key ID.
+    `^` and `$` are not needed.
+  - A `redaction` that is not an object, an `allow` that is not a list, an
+    entry that is not a string, and a pattern that is empty, too long, or not
+    valid are refused when the file is read, like any other invalid setting:
+    `idxr config` exits with status 1, and with `--json` the document holds
+    the `error`, a null `config`, and no `problems`. The message names
+    `redaction.allow` and the position of the entry, as in
+    `redaction.allow entry 2 is not a valid regular expression: missing closing )`.
+    It never quotes a pattern.
 
 The motion runs only while something moves; a still screen is never redrawn
 on a timer. A terminal that reports no colour keeps the moving indicator and
@@ -2836,7 +2867,8 @@ search. The setup screen states the two cases where text is sent out:
 
 - **API key chat backend:** each question and the passages retrieved for it go
   to the endpoint. A passage can be sent as the whole section it sits in, up
-  to 2000 characters of the same file. With `search.rerank` on, the question
+  to 2000 characters of the same file. Secret values found in the passages
+  are replaced first; see [Secret redaction](#secret-redaction). With `search.rerank` on, the question
   and the first 600 characters of each candidate passage, up to 20 of them,
   are sent to the same endpoint once more, before the answer. That is more
   passages than the answer's prompt holds: the candidates are the passages
@@ -2910,6 +2942,106 @@ different rules: the confirmation is about the configured address, so an
 endpoint at `localhost` or `127.0.0.1` still needs it, while the log skips a
 host that is `localhost` or a loopback address, because nothing leaves. A
 confirmation can therefore exist without a matching line.
+
+### Secret redaction
+
+A person who confirms a remote chat model has agreed that passages leave the
+machine, not that every key inside them is sent as it is. When the chat
+backend is the API endpoint and that endpoint is not on this machine, idxr
+scans the text and the heading of every passage as it is copied into a
+request, and replaces each secret value it finds with `[redacted]`. That
+covers the prompt of an answer, including a passage sent as its whole
+section, and the request of a re-ranking call.
+
+What the scan finds:
+
+- private-key blocks, from the `BEGIN` line through the `END` line, and the
+  part of one that a passage was cut inside;
+- JSON Web Tokens;
+- AWS access key IDs, GitHub tokens, Slack tokens and webhook addresses,
+  Google API keys, Stripe live and restricted keys, and `sk-` API keys;
+- the value of an `Authorization` header with the `Bearer` or `Basic`
+  scheme, of eight characters or more: the value, not the header or the
+  scheme;
+- any run of 32 or more ASCII letters, digits, and `+ / = _ -` that holds a
+  letter and a digit and carries at least 3.0 bits of entropy per
+  character, as a whole or in any 32 characters in a row, so padding joined
+  to a value does not hide it. A random 32-character hexadecimal or base64
+  value is one;
+- in the text of a passage, the piece of a value at its first or last
+  character: a file is cut into passages by length, so a passage can begin
+  or end inside a key. A run of 8 or more letters, digits, `+ / = _ -`, and
+  dots that touches either end, with a letter and a digit in it, is
+  replaced. A passage that ends with a full stop, a line break, or a plain
+  word has no such piece. Headings are not scanned this way.
+
+A prefixed key is found at the start of a word and after `_` or `-`, as in
+`id_AKIA…`.
+
+Where two of these overlap, the text is replaced once, from the start of
+the first to the end of whichever reaches furthest, and counted once.
+
+The scan runs before the request is fitted, counted, and recorded. A passage
+therefore fits or is left out whole by its redacted text, the prompt cost is
+that of the request that was sent, and so are the tokens of its line in
+[the egress log](#the-egress-log). A re-ranking request shows the first 600
+characters of each passage: the passage is scanned whole first, so a value
+that crosses that cut is replaced whole and no part of it is sent, and a
+`[redacted]` that starts before the cut is shown whole.
+
+The model is told, in the rules of every prompt, that `[redacted]` stands
+for text that was removed and that it must not guess or restore it. The
+reader is told too. The chat shows a note on the exchange, and `idxr ask`
+writes a warning to standard error and to the `warnings` of its JSON
+document, which `--quiet` does not hide:
+
+> Secret text was redacted before sending to the model: 2 values replaced
+> with [redacted]. Add a safe pattern to redaction.allow to keep it.
+
+The number is the values replaced in what was sent for the question: a value
+in both the re-ranking request and the prompt counts in each, and a passage
+that was not sent counts for nothing. The sentence never holds a value, a
+file name, or a place. It is written as soon as the passages are chosen, so
+it is there whatever the question then ends as: a model failure, an answer
+cut off at the size limit, a stopped answer, or no room in the window after
+a re-ranking call. A question that replaced nothing says nothing. The
+number is never lower than what left: a question stopped in the instant
+between its passages being chosen and its prompt being sent still names
+that prompt.
+
+Only the copies sent to the model change. The files, the index, the
+passages a citation shows and opens, and the citations of `idxr ask` hold
+the text as it is, and a stored conversation holds the place of each source
+and the answer, never passage text. Asking the same question again replaces
+the same values.
+
+`redaction.allow` in the configuration file lists regular expressions for
+values that are safe to send, such as the example keys of a vendor's
+documentation; a value is kept when a pattern matches the whole of it. See
+[Settings only the file holds](#settings-only-the-file-holds).
+
+What the scan does not cover:
+
+- **It finds common shapes, not every secret.** A password in a sentence or
+  inside a URL, a short token, or a key in a format it does not know is sent
+  as it is. So is the piece of a value that the edge of a passage cut off
+  when the piece is under 8 characters or holds only letters or only digits:
+  a passage is scanned by itself, not the file it comes from. It
+  also replaces text that only looks like a secret. An identifier with a
+  letter and a digit that happens to end a passage, such as a file name, is
+  replaced like a cut key; so is a long identifier, a file path, or a URL
+  made of letters, digits, `/`, `-`, and `_` that runs to 32 characters
+  with a digit in it. The note says how many values went, and the allowlist
+  keeps the ones you name.
+- **The question and the earlier turns of the conversation are sent as
+  typed.** So is the name of the file a passage comes from, and its place in
+  the file.
+- **Remote embeddings are not scanned.** With the API embedding backend the
+  text of every indexed file is sent as it is, at indexing time.
+- **A local model and an endpoint on this machine are not scanned.** A chat
+  model of the local service, and an API endpoint at `localhost` or a
+  loopback address, receive the passages as they are and show no note:
+  nothing leaves the machine.
 
 ### The egress log
 
@@ -3947,6 +4079,15 @@ are added, and nothing is read or embedded again.
 - `pdftotext` runs on every PDF in the folder. A PDF from an untrusted source is
   parsed by poppler, so keep poppler up to date. idxr bounds each run in time
   (two minutes), in output (64 MiB), and, on Linux, in memory (4 GiB).
+- **Secret redaction is a filter for common shapes, not a guarantee.** It
+  applies to the passages sent to a remote chat model and to nothing else:
+  not the question, not the earlier turns, not file names, and not remote
+  embeddings. It misses a secret it has no shape for, and it replaces long
+  identifiers, paths, and URLs that hold a digit, because they look like
+  keys to its high-entropy rule; `redaction.allow` keeps the ones you name.
+  Keep secrets out of a folder you index for a remote model. See
+  [Secret redaction](#secret-redaction).
+
 
 ## Security notes
 
@@ -4236,6 +4377,19 @@ are added, and nothing is read or embedded again.
   without writing it, never sends the API key to an endpoint that was not
   confirmed in the setup screen, and prints what it quotes with control
   sequences removed.
+- A passage sent to a remote chat model is scanned for secret values first,
+  and each one found is replaced; see [Secret redaction](#secret-redaction).
+  The scan runs where the session builds its model clients, by the rule the
+  egress log uses, and a remote chat client is not built without it. A
+  replaced value is never written anywhere: not in the note, not in a
+  warning, not in the egress log, and not in an error about the allowlist,
+  which names an entry by its position and never quotes it. The allowlist
+  is read from the configuration file only, is bounded in number and
+  length, and is matched with expressions that run in linear time, so a
+  pattern cannot stall a question. A pattern that matches everything turns
+  the scan off for a configuration that was already confirmed: the file is
+  yours to protect, as it is for every other setting.
+
 
 ## Measuring quality
 

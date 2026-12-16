@@ -1,6 +1,8 @@
 package session
 
 import (
+	"strconv"
+
 	"idxr/internal/ask"
 	"idxr/internal/safetext"
 )
@@ -32,4 +34,20 @@ func RerankCode(code string) string {
 		return code
 	}
 	return ""
+}
+
+// RedactionNote is the sentence that tells the reader secret values were
+// replaced in what was sent to the chat model, from the number the ask
+// package reports. It is "" when none was. The sentence is fixed text and
+// the number: no value, path, or place is in it.
+func RedactionNote(replaced int) string {
+	const start = "Secret text was redacted before sending to the model: "
+	const end = " replaced with [redacted]. Add a safe pattern to redaction.allow to keep it."
+	switch {
+	case replaced <= 0:
+		return ""
+	case replaced == 1:
+		return start + "1 value" + end
+	}
+	return start + strconv.Itoa(replaced) + " values" + end
 }

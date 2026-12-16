@@ -230,6 +230,151 @@ local exchange still holds the original hit and citation text; only the prompt
 message copies passed to the model are redacted. The conversation store's
 existing record of citation places and answer text is unchanged.
 
+## Decisions made during apply
+
+These were decided while the change was applied. Each is where the design
+left a choice open, or where applying it as written would have left a secret
+value, or a reader, uncovered.
+
+### A1. Overlapping candidates are merged, not dropped
+
+D2 reduces overlaps by earliest start and then longest span. Applied alone,
+that drops a later candidate that only partly overlaps the chosen one, and
+the end of it stays in the prompt: in `session_token_value_0001=eyJ….eyJ….sig`
+the high-entropy run ends at the token's first dot, the JSON Web Token starts
+inside it and goes on, and its payload and signature would be sent. A
+candidate that overlaps the chosen span and reaches past it therefore
+extends the span. The result is still one span, replaced and counted once,
+and the allowlist is asked about the span as it is replaced. Candidates that
+do not overlap are unchanged by this. The spec delta says so.
+
+### A2. A private-key block the passage cut is still a block
+
+A passage can end inside a key, or start inside one. The whole-block rule
+then finds nothing, and the high-entropy rule leaves the last line of the
+key, which is short. The private-key rule also takes a BEGIN line with the
+body lines that follow it when there is no END line, and the base64 lines
+that lead to an END line when there is no BEGIN line. BEGIN and END lines
+are paired in one pass over the text: one expression for the whole block
+looked for an END line again from every BEGIN line without one, which made
+the scan quadratic on a text of many BEGIN lines.
+
+### A3. Detector details the design left open
+
+- `sk-` keys need 20 or more characters after the prefix; GitHub tokens 36
+  (22 for `github_pat_`); Stripe keys 16; Slack tokens 10. Slack's
+  incoming-webhook address is treated as a Slack token.
+- An `Authorization` value is a candidate from eight characters up, after
+  `Bearer` or `Basic` in any letter case, in a header line, a quoted shell
+  argument, or a JSON member. Below eight it is a word in a sentence about
+  the header far more often than a credential.
+- A prefixed token must start at a word boundary, so `risk-…` is not `sk-…`.
+- Every rule is ASCII, so a replacement cannot split a character.
+
+### A4. The reader is told before a re-ranking request leaves
+
+D5 carries the count on `Retrieved` and on the outcome. A question stopped
+during the re-ranking call never emits `Retrieved`, and the terminal chat
+settles a stopped question without waiting for its outcome, so a request
+that had left would have gone unreported. `ask.Event` gains a kind,
+`Redacted`, emitted once, just before a re-ranking request with at least one
+replacement is sent. The terminal chat adds the note then and replaces its
+text with the final number at `Retrieved`, so an exchange holds one note. A
+stop reads the events the question had already sent, so the note is not lost
+to a stop that arrives right behind the request. `ask` writes the warning at
+`Retrieved`, and from the outcome when the question ended before that.
+
+### A5. The clip of a re-ranking request lives in one place
+
+D7 has `ask` clip the redacted passage before `llm.RerankMessages`, which
+clips again and would have cut a placeholder the first clip kept whole.
+`llm.RerankShown` is the one rule for how much of a text a request shows,
+`RerankMessages` cuts with it, and `ask` uses it to count the replacements
+that start before the cut. The redactor reports where its placeholders are
+(`RedactMarked`), because counting the placeholder text would count one a
+passage already holds, as a `Database` file can.
+
+### A6. A remote chat client is not built without its redactor
+
+`Session.Apply` builds the redactor before the chat client and installs both
+together, so no path leaves a chat that sends off the machine and nothing to
+scan what it is sent. An allowlist that does not compile fails `Apply` with
+no chat client.
+
+### A7. Configuration shapes the design did not name
+
+- `"allow": null` inside the section is no list, like an absent `allow`.
+- A key inside `redaction` that this build does not know is left alone and
+  kept by a save, as in every other section.
+- A pattern must compile on its own and inside the whole-candidate wrapper,
+  so a pattern such as `a)|(?:b`, which only parses inside the wrapper, is
+  refused.
+- A refusal names the entry by its position and gives the parser's fixed
+  reason (`missing closing )`), never the pattern.
+- The allowlist is not part of the egress identity: editing it does not ask
+  for a new confirmation. A pattern that matches everything turns the scan
+  off for a configuration that was already confirmed. The README says so.
+
+### A8. What the independent review found
+
+A second reader attacked the change after it passed its own tests. The
+wiring held; the scanner did not recognise several things. Each is fixed and
+has a test named for it.
+
+- **A value cut by the edge of a passage.** The chunker cuts long text by
+  length, mid-token, and a passage is scanned alone, so the piece left in a
+  passage had neither the shape nor the length of a secret and was sent. The
+  text of a passage is now also scanned at its two ends: the run of letters,
+  digits, base64 punctuation, and dots that touches the first or last byte
+  is replaced when it is 8 bytes or more and holds a letter and a digit
+  (`Redactor.RedactPassage`). Headings are not cut and keep the plain scan.
+  The rule cannot tell a cut value from an identifier that ends a passage
+  and replaces both; a piece under 8 bytes, or of letters only, is still
+  sent. Scanning with the neighbouring passage would close that, and is a
+  larger change to retrieval.
+- **Padding lowered the entropy of a run below the floor.** D2 measures the
+  complete run, so `key=000…0<value>` passed unscanned. A run is now also a
+  candidate when any 32 bytes in a row inside it pass the rule.
+- **A word boundary is not one after an underscore.** `id_AKIA…` was missed.
+  A prefixed token now needs the start of the text or a byte that is not a
+  letter or a digit before it.
+- **An Authorization value ended at the first unusual byte.** It now runs to
+  the next space or quote. Quoted values, escaped quotes, a line break after
+  the colon, and `%20` after the scheme are read. A value still starts with a
+  character a credential can start with, so `<token>` and `$TOKEN` are left.
+- **A cut private key leaked its short last line** with escaped line breaks
+  and no BEGIN line, with space at the end of lines, behind a quote mark, and
+  on one line. The body and tail expressions read those layouts.
+- **An encrypted token with an empty segment** was replaced in two pieces
+  with its IV and tag left between. A segment may be empty.
+- **The private-key rule was quadratic** on a text of header lines that hold
+  a BEGIN marker. The body of a block without an END line is looked for only
+  up to the next BEGIN line.
+- **`\Q` without `\E` swallowed the whole-candidate wrapper** and was
+  refused with a misleading reason. The wrapper goes around the parsed
+  pattern.
+- **`"Allow"` was passed over in silence.** The key is read whatever its
+  letter case, as the decoder reads every other key.
+
+- **A save could drop a list added by hand.** Like `tui`, the section was
+  deleted from the file by a save whose configuration held none, as a
+  terminal chat that read the file earlier does. A save now leaves a
+  `redaction` section it does not hold where it is.
+
+Left as it is, and said in the README: the count includes the answer prompt
+when the question is stopped between the passages being reported and the
+stream starting, so it can name a request that did not leave, never the
+reverse.
+
+### A9. Testing an endpoint that is not on this machine
+
+A fake service at `127.0.0.1` is on this machine and is never scanned, so
+the commands and the terminal chat could not be tested end to end against
+it. `llmtest.OffMachine` reaches a fake service under a name in `idxr.test`
+through the proxy and the certificate directory of the environment, which
+the tool already honours. Nothing in the tool is switched off or hooked for
+it.
+
 ## Risks / Trade-offs
 
 - **False positives can hide useful text** → redaction is always visible to the

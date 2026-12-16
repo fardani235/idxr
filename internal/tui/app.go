@@ -160,7 +160,12 @@ type App struct {
 	cancelAsk context.CancelFunc
 	stream    chan streamEvent
 	current   *exchange
-	pending   []note // moved to the event log when the chat screen next opens
+	// stopped is the exchange of the question the user stopped last, and
+	// stoppedGen its generation: an event of it that was on its way when it
+	// was stopped can still say what had been redacted and sent.
+	stopped    *exchange
+	stoppedGen int
+	pending    []note // moved to the event log when the chat screen next opens
 	// events holds the tool's run notes, and showEvents says whether its
 	// panel is on screen. The panel is hidden by default.
 	events     eventLog

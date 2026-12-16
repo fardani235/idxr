@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"idxr/internal/llm"
+	"idxr/internal/redact"
 )
 
 // rerank-diversity-expansion 3.2: the request of the re-ranking call. The
@@ -186,5 +187,88 @@ func TestRerankTokens(t *testing.T) {
 	})
 	if llm.RerankTokens(more) <= n {
 		t.Fatal("a longer request does not cost more")
+	}
+}
+
+// secret-redaction, task 3.1: both sets of rules say what the placeholder
+// is, and that the model must not guess what it replaced.
+func TestPromptsNameThePlaceholder(t *testing.T) {
+	for name, rules := range map[string]string{"system": llm.SystemPrompt, "re-ranking": llm.RerankPrompt} {
+		if !strings.Contains(rules, redact.Placeholder) || !strings.Contains(rules, "was removed from a") ||
+			!strings.Contains(rules, "Do not guess or restore what it replaced.") {
+			t.Errorf("the %s rules do not explain %s:\n%s", name, redact.Placeholder, rules)
+		}
+		if strings.Count(rules, redact.Placeholder) != 1 {
+			t.Errorf("the %s rules hold the placeholder %d times", name, strings.Count(rules, redact.Placeholder))
+		}
+	}
+	// The rule is part of what a prompt costs.
+	p := llm.BuildPrompt(nil, []llm.Source{{Path: "a.md", Locator: "lines 1-2", Text: "text\n"}}, "q", llm.NewBudget(8192))
+	if p.Cost.System != llm.Estimate(llm.SystemPrompt)+llm.MessageTokens || p.Messages[0].Content != llm.SystemPrompt {
+		t.Fatalf("system cost %d", p.Cost.System)
+	}
+	if got := llm.RerankTokens(llm.RerankMessages("q", []llm.RerankPassage{{Text: "a"}, {Text: "b"}})); got <= llm.Estimate(llm.RerankPrompt) {
+		t.Fatalf("the re-ranking request costs %d, under its rules", got)
+	}
+}
+
+// secret-redaction, task 3.2: a re-ranking request cuts a passage at 600
+// characters and never inside a placeholder: one that starts before the cut
+// is shown whole.
+func TestRerankShownKeepsAPlaceholderWhole(t *testing.T) {
+	const n = llm.RerankPassageChars
+	p := redact.Placeholder
+	fill := func(k int) string { return strings.Repeat("a", k) }
+	cases := []struct {
+		name string
+		text string
+		want int // the bytes shown
+	}{
+		{"empty", "", 0},
+		{"short", "short", 5},
+		{"exactly the limit", fill(n), n},
+		{"one over", fill(n + 1), n},
+		{"a placeholder well before the cut", p + fill(n), n},
+		{"a placeholder that ends at the cut", fill(n-len(p)) + p + fill(50), n},
+		{"a placeholder one character over", fill(n-len(p)+1) + p + fill(50), n + 1},
+		{"a placeholder half over", fill(n-5) + p + fill(50), n - 5 + len(p)},
+		{"a placeholder that starts on the last character", fill(n-1) + p + fill(50), n - 1 + len(p)},
+		{"a placeholder that starts at the cut", fill(n) + p + fill(50), n},
+		{"a placeholder after the cut", fill(n+3) + p, n},
+		{"two placeholders, the second over the cut", p + fill(n-len(p)-3) + p + fill(9), n - 3 + len(p)},
+		{"a placeholder at the end of the text, over the cut", fill(n-2) + p, n - 2 + len(p)},
+		{"an opening bracket alone at the cut", fill(n-1) + "[red" + fill(50), n},
+		{"letters of two bytes", strings.Repeat("é", n+10), 2 * n},
+		{"letters of two bytes before a placeholder over the cut", strings.Repeat("é", n-4) + p + fill(20), 2*(n-4) + len(p)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := llm.RerankShown(c.text)
+			if got != c.want {
+				t.Fatalf("RerankShown = %d, want %d", got, c.want)
+			}
+			// The request shows exactly that much, marked when it was cut.
+			body := llm.RerankMessages("q", []llm.RerankPassage{{Heading: c.text, Text: c.text}, {Text: "other"}})[1].Content
+			shown := c.text[:got]
+			if got < len(c.text) {
+				shown += " …"
+			}
+			if !strings.Contains(body, ">\n"+shown+"\n</passage>") || !strings.Contains(body, `section="`+shown+`"`) && c.text != "" {
+				t.Fatalf("the request does not show %q:\n%s", shown, body)
+			}
+			// No piece of a placeholder ends what is shown.
+			for k := 1; k < len(p) && k <= got; k++ {
+				if strings.HasPrefix(c.text[got-k:], p) {
+					t.Fatalf("the shown text ends inside a placeholder: %q", c.text[got-k:])
+				}
+			}
+		})
+	}
+	// The cut is never inside a character, whatever the text holds.
+	for _, text := range []string{strings.Repeat("日本語", 300), "\xff\xfe" + strings.Repeat("é", 700), strings.Repeat("a\xc3", 400)} {
+		got := llm.RerankShown(text)
+		if got > len(text) || (got < len(text) && !utf8.RuneStart(text[got])) {
+			t.Fatalf("cut at %d of %d", got, len(text))
+		}
 	}
 }

@@ -25,8 +25,8 @@ func sizedWorld(t *testing.T, window int, tokens ...string) (*world, *llmtest.Se
 
 // tightWindow is a context window that holds some of the passages the test
 // questions retrieve and not all of them: 512 tokens are reserved, the rules
-// and a short question take about 350, and each passage takes 60 to 100.
-const tightWindow = 1024
+// and a short question take about 400, and each passage takes 60 to 100.
+const tightWindow = 1072
 
 // flat is a screen with its line breaks and indents removed, to look for a
 // sentence that wraps.

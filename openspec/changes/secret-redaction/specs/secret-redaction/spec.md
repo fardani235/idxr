@@ -104,6 +104,13 @@ prose and short values SHALL NOT be redacted by the high-entropy rule.
   private key block
 - **THEN** each value is replaced with `[redacted]`
 
+#### Scenario: A private key cut by the passage
+
+- **WHEN** a passage holds a private-key block without its END line, or the
+  last lines of one without its BEGIN line
+- **THEN** the lines of the key that the passage holds are replaced with
+  `[redacted]`, including a last line too short for the high-entropy rule
+
 #### Scenario: A high-entropy value
 
 - **WHEN** a passage holds a 32-character random hexadecimal or base64 value
@@ -114,6 +121,53 @@ prose and short values SHALL NOT be redacted by the high-entropy rule.
 - **WHEN** a passage holds prose or a short identifier with no secret shape
 - **THEN** the passage is sent unchanged
 
+### Requirement: Padding does not hide a value
+
+A run of at least 32 bytes SHALL also be a high-entropy candidate when any 32
+bytes in a row inside it contain a letter and a digit and have a character
+entropy of at least 3.0 bits per byte, whatever the entropy of the whole run.
+
+#### Scenario: A value joined to padding
+
+- **WHEN** a 32-character random value is joined to a long run of one
+  repeated character, such as `=` or `0`
+- **THEN** the run is replaced with `[redacted]`
+
+#### Scenario: Padding alone
+
+- **WHEN** a run holds no 32 bytes in a row that pass the rule
+- **THEN** the run is sent unchanged
+
+### Requirement: A value cut by the edge of a passage
+
+The text of a passage can begin or end inside a value, because a file is cut
+into passages by length. In the text of a passage, the run of letters, digits,
+base64 punctuation, and dots that touches the first or the last byte SHALL be
+replaced when it is at least 8 bytes long and holds a letter and a digit. A
+heading SHALL NOT be scanned by this rule.
+
+#### Scenario: The start of a token ends a passage
+
+- **WHEN** a passage ends with the first 10 characters of a 40-character token
+- **THEN** those characters are replaced with `[redacted]` in the answer prompt
+  and in the re-ranking request
+
+#### Scenario: The end of a token starts a passage
+
+- **WHEN** a passage begins with the last 16 characters of a token
+- **THEN** those characters are replaced with `[redacted]`
+
+#### Scenario: A passage that ends with its sentence
+
+- **WHEN** a passage ends with a full stop, a line break, or a word without a
+  digit
+- **THEN** nothing is replaced at its edge
+
+#### Scenario: A heading
+
+- **WHEN** a heading is a short identifier with a letter and a digit
+- **THEN** the heading is sent unchanged
+
 ### Requirement: Candidate spans and overlap
 
 A candidate SHALL be the complete detected token: a prefixed key includes its
@@ -121,6 +175,18 @@ prefix, a bearer or basic authorization candidate is the value after the
 scheme, a private-key candidate is the whole block, and an entropy candidate is
 the complete run. Overlapping candidates SHALL be reduced to non-overlapping
 spans by earliest start and then longest span before allowlist checks.
+
+#### Scenario: An authorization value with other characters
+
+- **WHEN** an authorization value holds a character outside the usual token
+  alphabet, or is quoted, or follows a line break or `%20`
+- **THEN** the value is replaced up to the next space or quote, and no end of
+  it is sent
+
+#### Scenario: A token joined to a name
+
+- **WHEN** a prefixed key follows an underscore or a dash, as in `id_AKIA…`
+- **THEN** the key is replaced
 
 #### Scenario: Prefixed and authorization values
 
@@ -132,6 +198,25 @@ spans by earliest start and then longest span before allowlist checks.
 
 - **WHEN** two detector rules find overlapping spans
 - **THEN** only the earliest and then longest span is replaced and counted once
+
+### Requirement: An overlapping candidate leaves nothing behind
+
+A candidate that overlaps the chosen span and reaches past its end SHALL
+extend that span, so that no part of a detected candidate is sent. The
+extended span SHALL be one replacement, counted once, and SHALL be what an
+allowlist pattern must match.
+
+#### Scenario: A later candidate reaches further
+
+- **WHEN** a candidate starts inside an earlier one and ends after it
+- **THEN** one span from the start of the first to the end of the second is
+  replaced and counted once, and nothing of either candidate is sent
+
+#### Scenario: An allowlist pattern for part of an extended span
+
+- **WHEN** an allowlist pattern matches one of two overlapping candidates and
+  not the span they form together
+- **THEN** the whole span is still replaced
 
 ### Requirement: The allowlist keeps safe values
 
@@ -197,6 +282,13 @@ When no value is redacted, no notice SHALL appear.
 - **WHEN** a redacted prompt or sent re-ranking call is followed by no room, a
   model failure, a cut-off answer, or a stop
 - **THEN** the warning is written before that outcome is reported
+
+#### Scenario: A stop during the re-ranking call
+
+- **WHEN** a re-ranking request with a replaced value has been sent and the
+  question is stopped before its passages are reported
+- **THEN** the terminal chat exchange shows the note and `ask` writes the
+  warning, with the number of values replaced in that request
 
 #### Scenario: No redaction
 

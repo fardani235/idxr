@@ -55,6 +55,26 @@ used and a warning says so. A passage is found by meaning only when its
 cosine reaches the relevance floor, which follows the embedding model of the
 index unless search.min_cosine sets it; idxr doctor names the floor in use.
 
+When the chat model is an API endpoint that is not on this machine, the
+text and the heading of each passage are scanned before they are sent, in
+the prompt and in a re-ranking request, and each secret value found is
+replaced with [redacted]: private-key blocks, JSON Web Tokens, access keys
+and API tokens of common shapes, the value of an Authorization header, and
+long random-looking values. The prompt is fitted and counted after that, and
+the model is told not to guess what was replaced. A warning on standard
+error, which --quiet does not hide, and in the warnings of the JSON document,
+then names the number of values:
+  Secret text was redacted before sending to the model: 2 values replaced
+  with [redacted]. Add a safe pattern to redaction.allow to keep it.
+The citations, the index, and a stored conversation keep the text as the
+files have it. The question, the earlier turns of a conversation, the names
+of files, and what a remote embedding model is sent are not scanned. A local
+model, and an endpoint at localhost or a loopback address, are sent the
+passages as they are. The scan finds common shapes, not every secret, and it
+can replace text that only looks like one. redaction.allow in the
+configuration file lists regular expressions for values that are safe to
+send; see idxr config --help.
+
 A question can be narrowed with filters, written anywhere in it:
 folder:projects/alpha (a path prefix), file:"notes/plan.md" (one file, by its
 exact path below the folder, case for case), kind:md or kind:pdf,
@@ -548,8 +568,20 @@ func runAsk(e *cmdEnv, args []string) int {
 	// is no model. A passage the token budget dropped is not among them, so
 	// it is never numbered or listed.
 	var hits []search.Hit
-	svc := ask.New(sess.Engine, sess.Chat, ask.Options{Rerank: sess.Config.Reranks(), Expander: sess.Engine, Recorder: sess.ChatRecorder()})
+	svc := ask.New(sess.Engine, sess.Chat, ask.Options{Rerank: sess.Config.Reranks(), Expander: sess.Engine,
+		Recorder: sess.ChatRecorder(), Redactor: sess.Redactor()})
 	req := ask.Request{Question: question}
+	// redactionTold says the redaction warning was written. It is written
+	// once, with the final number, as soon as that is known: when the
+	// passages are reported, which is before the model is asked and so
+	// before anything the question can end as.
+	redactionTold := false
+	tellRedaction := func(replaced int) {
+		if why := idxsession.RedactionNote(replaced); why != "" && !redactionTold {
+			redactionTold = true
+			warn(why)
+		}
+	}
 	if talk != nil {
 		req.History, req.Previous = conversation.Conversation(talk.exchanges)
 	}
@@ -574,6 +606,9 @@ func runAsk(e *cmdEnv, args []string) int {
 		if why := idxsession.RerankNote(ev.RerankNotice); why != "" {
 			warn(why)
 		}
+		// The sentence holds the number and nothing from a passage. --quiet
+		// does not hide it: it says what was, and was not, sent.
+		tellRedaction(ev.Redacted)
 		if cost := ev.Cost; cost.Context > 0 {
 			doc.PromptTokens, doc.ContextTokens, doc.AnswerTokens = cost.Prompt, cost.Context, cost.Answer
 			doc.SourcesUsed, doc.SourcesDropped = cost.Used, cost.Dropped
@@ -590,6 +625,9 @@ func runAsk(e *cmdEnv, args []string) int {
 	// The outcome is the last word on the re-ranking call: a question that
 	// ended before its passages were reported still says what the call did.
 	doc.Reranked, doc.RerankNotice = out.Reranked, idxsession.RerankCode(out.RerankNotice)
+	// And on redaction: a question stopped after a re-ranking request left,
+	// and before its passages were reported, has not said so yet.
+	tellRedaction(out.Redacted)
 
 	// The exchange is added to the conversation whatever it ended as, as the
 	// terminal chat does. A failure to save does not take the answer away:

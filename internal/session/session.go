@@ -16,11 +16,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"idxr/internal/ask"
 	"idxr/internal/config"
 	"idxr/internal/egress"
 	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/llm"
+	"idxr/internal/redact"
 	"idxr/internal/search"
 )
 
@@ -138,6 +140,11 @@ type Session struct {
 	// likewise. Each is nil otherwise, as an interface.
 	chatRec  egress.Recorder
 	embedRec egress.Recorder
+
+	// redactor replaces the secret values in the passages sent to the chat
+	// model. It is set exactly when Chat is the remote endpoint and that
+	// endpoint is not on this machine, and nil otherwise.
+	redactor *redact.Redactor
 
 	opts Options
 }
@@ -358,6 +365,7 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 	s.Config = cfg
 	s.Chat, s.Embedder, s.Notes = nil, nil, nil
 	s.chatRec, s.embedRec = nil, nil
+	s.redactor = nil
 	// The relevance floor: the setting when it is above zero, and otherwise
 	// automatic. The engine then chooses the floor for the embedding model
 	// the index records, when a question is asked, because those are the
@@ -397,6 +405,22 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 			s.Notes = append(s.Notes, Note{RemoteUnusable, "The API endpoint cannot be used: " + err.Error() + "."})
 		}
 	}
+	// Passages sent to a chat model that is not on this machine are scanned
+	// for secret values first. The rule is the one the egress log uses for
+	// the chat, and it does not depend on the log: a machine without a state
+	// directory redacts all the same. The redactor is built before the chat
+	// client and the client is not built without it, so no session holds a
+	// chat that leaves the machine and nothing to scan what it is sent.
+	// Loading the configuration has checked the patterns already; one that
+	// does not compile here is a failure, never a session that sends the
+	// passages as they are.
+	var redactor *redact.Redactor
+	if cfg.Chat.Backend == config.ChatRemote && remote != nil && !remote.OnThisMachine() {
+		var err error
+		if redactor, err = redact.New(cfg.RedactionAllow()); err != nil {
+			return fmt.Errorf("redaction.allow: %w", err)
+		}
+	}
 	// The chat carries the context setting. A window that is not set is
 	// learned when the first question needs it, not here: building the
 	// clients contacts nothing.
@@ -408,6 +432,7 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 	case config.ChatRemote:
 		if remote != nil && cfg.Chat.RemoteModel != "" {
 			s.Chat = remote.ChatWithContext(cfg.Chat.RemoteModel, cfg.Chat.ContextTokens)
+			s.redactor = redactor
 		}
 	}
 	if cfg.Search.Mode == config.SearchHybrid {
@@ -450,6 +475,19 @@ func (s *Session) Apply(cfg config.Config, confirmed bool) error {
 // remote endpoint and that endpoint is not on this machine, and nil when
 // there is no state directory to keep the log in.
 func (s *Session) ChatRecorder() egress.Recorder { return s.chatRec }
+
+// Redactor is what replaces the secret values in the passages this session
+// sends to its chat model, for ask.Options. It is nil unless the chat model
+// is the remote endpoint and that endpoint is not on this machine: a local
+// model, and a remote endpoint on a loopback address, are sent the passages
+// as they are. Unlike the recorder it needs no state directory. Its
+// allowlist is redaction.allow of the session's configuration.
+func (s *Session) Redactor() ask.Redactor {
+	if s == nil || s.redactor == nil {
+		return nil // a nil interface, not one that holds a nil pointer
+	}
+	return s.redactor
+}
 
 // recordedEmbedder is an embedder that records each request before it is
 // sent. The search engine embeds questions with it; the indexer records its
@@ -526,5 +564,6 @@ func (s *Session) Close() error {
 	}
 	s.Engine, s.Chat, s.Embedder = nil, nil, nil
 	s.chatRec, s.embedRec = nil, nil
+	s.redactor = nil
 	return err
 }
