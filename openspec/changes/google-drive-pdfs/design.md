@@ -232,3 +232,68 @@ stays.
 - OCR for scanned PDFs is item 21 in the backlog, not part of this change.
 - A `google pdfs` or `--only` selector is deferred; `--no-pdfs` is enough for
   the first version.
+
+## Implementation Decisions
+
+Decisions taken during apply where the artifacts left a choice open.
+
+- **Shared code, not a copy.** `internal/gdocs` gained a `stateKind` (file,
+  damaged prefix, label, version, schema), a generalized managed `folder`
+  (name, generated-name form, tool entries), a `tree` for the Drive folder
+  path, a `listKind` for the listing, and a streaming `drive.request` under
+  `get`. The Docs paths use them with their old values; the Docs tests pass
+  unchanged except where a message names the state kind.
+- **The title's `.pdf` is not repeated.** A trailing `.pdf` (any case) is
+  removed from the title before the slug, so `Q3 Report.pdf` is
+  `q3-report-<hash>.pdf`, not `q3-report-pdf-<hash>.pdf`. The state keeps the
+  full title.
+- **"Unchanged" compares the local bytes with Drive.** A PDF is skipped when
+  the local file still has the recorded SHA-256 and its own MD5 and size are
+  the ones Drive lists, so a file is never trusted on the row alone.
+- **An MD5 is required.** A Drive entry without an MD5 is reported and not
+  downloaded: bytes that cannot be checked are not written. Drive gives one
+  for every file with content, so this is a guard against a bad answer.
+- **The write re-checks the name.** A new file is hard-linked into place, which
+  fails if anything took the name during the download (a rename of a
+  missing-link file system falls back to a last look and a rename). A
+  replacement measures the target again and goes ahead only while it still
+  has the recorded SHA-256. A renamed PDF's old file is measured again before
+  it is removed.
+- **A record that missed its last write is repaired.** A recorded file whose
+  SHA-256 differs from the row, but whose size and MD5 are exactly Drive's, is
+  recorded again with no download or write; otherwise a run stopped between
+  the file and its row would fail that PDF until a person moved the file.
+  State writes that follow a file change are not cancelled by an interrupt.
+- **One timeout for a download.** The 15 minutes bound the whole download of
+  one PDF, retries included, and running out is that PDF's failure.
+- **Downloads are verified.** The MD5 and size of the bytes received must be
+  Drive's, or the PDF fails with a content-mismatch reason and nothing is
+  written. `acknowledgeAbuse` is never sent, so a file Drive flags as malware
+  is a permission 403 and that PDF's failure.
+- **Counts.** `PDFResult.Unchanged` includes renamed, moved, and adopted
+  files and a download whose bytes equal the file; `Downloaded` counts files
+  written. Every listed PDF is in exactly one of downloaded, unchanged, and
+  failed.
+- **A grant-wide failure stops both passes.** A refused grant, no grant, or a
+  grant of another account is not one side's problem; the PDF pass does not
+  run after the Docs pass fails that way; the spec delta says so. Every other
+  Docs failure lets the PDF pass run. An interrupt stops the command at once.
+- **Counts after a stop.** When a pass stops early (five PDFs in a row, an
+  interrupt), `listed` can be larger than the sum of the other counts.
+- **Output.** The sync prints one summary line per pass that ran. When a
+  side fails, the other side's summary still goes to standard output and the
+  command exits 1; with `--json`, `error` joins both failures. The status
+  text keeps its ten-column labels and adds `pdf folder`, `pdfs`,
+  `pdf sync`, and `pdf error`, so the existing Docs rows are byte-for-byte
+  the same.
+- **A rotated refresh token** received during the Docs pass is handed to the
+  PDF pass in the same run, also when the keyring could not keep it.
+- **The PDF folder is made only after the account checks.** A refusal of
+  another account's grant or state never creates `Drive PDFs`, its state, or
+  its lock.
+- **Places.** `Drive PDFs` makes four places idxr writes inside a workspace;
+  the "three commands" statements stay, since the PDF pass is part of
+  `idxr google`.
+- **Test seams.** `Options.DownloadTimeout` replaces the 15-minute timeout,
+  and a test-only setter lowers the 256 MiB ceiling, as the existing
+  `Wait`, `Now`, and `Transport` seams do.

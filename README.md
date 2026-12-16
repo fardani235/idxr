@@ -72,15 +72,16 @@ see [Workspaces](#workspaces).
   Markdown files in a `Web` folder inside the workspace, so a page can be
   cited beside a note and its text stays when the site changes.
 - Keeps a local Markdown copy of the Google Docs you own with `idxr google`,
-  in a `Google Docs` folder inside the workspace, so a document can be cited
-  beside a note.
+  in a `Google Docs` folder inside the workspace, and a copy of the PDF files
+  you own in Google Drive in a `Drive PDFs` folder beside it, so a document
+  or a PDF page can be cited beside a note.
 - Keeps a local Markdown description of the schema of a PostgreSQL database
   with `idxr db`, in a `Database` folder inside the workspace, read-only, so
   a table, a view, a function, or a type can be cited beside a note.
 - Writes its index outside the indexed folder and never modifies your notes.
-  The three places it writes inside a workspace are the `Web` folder of
-  `idxr web`, the `Google Docs` folder of `idxr google`, and the `Database`
-  folder of `idxr db`, and only the files it made there.
+  The four places it writes inside a workspace are the `Web` folder of
+  `idxr web`, the `Google Docs` and `Drive PDFs` folders of `idxr google`,
+  and the `Database` folder of `idxr db`, and only the files it made there.
 
 ## Requirements
 
@@ -253,7 +254,8 @@ rules of `--out`:
 
 - The file must be outside the indexed folder, because `ask` writes nothing
   there; only `idxr web`, `idxr google`, and `idxr db` write inside a
-  workspace, in their `Web`, `Google Docs`, and `Database` folders. A
+  workspace, in their `Web`, `Google Docs`, `Drive PDFs`, and `Database`
+  folders. A
   path that leads into the folder, through `..` or a symbolic link, is
   refused with status 2, and the message names the folder.
 - A file that exists is refused with status 1. Give `--force` to replace it;
@@ -442,8 +444,8 @@ conversations; see [Sessions](#sessions). A fourth, `idxr web`, keeps local
 copies of web pages in the workspace; see [Web pages](#web-pages). Without `--session`, `ask` writes
 nothing to the session store. A fifth, `idxr cache`, lists the indexes in
 the cache and removes one; see [The index cache](#the-index-cache). A sixth,
-`idxr google`, keeps local copies of the Google Docs you own in the
-workspace; see [Google Docs](#google-docs). A seventh, `idxr contents`,
+`idxr google`, keeps local copies of the Google Docs and the Drive PDFs you
+own in the workspace; see [Google Docs](#google-docs). A seventh, `idxr contents`,
 prints the folders, files, and sections of the index and only reads it; see
 [Contents](#contents). An eighth, `idxr db`, keeps a local description of
 the schema of a PostgreSQL database in the workspace; see
@@ -459,8 +461,8 @@ index.
 
 Three commands are the exception to both rules, and only as far as they
 need. `idxr web` writes inside the workspace's folder, in the `Web` folder
-it manages and nowhere else, `idxr google` in the `Google Docs` folder it
-manages and nowhere else, and `idxr db` in the `Database` folder it manages
+it manages and nowhere else, `idxr google` in the `Google Docs` and
+`Drive PDFs` folders it manages and nowhere else, and `idxr db` in the `Database` folder it manages
 and nowhere else. Each runs under a configuration whose remote model was
 not confirmed, because it sends no note to a model and opens no index; see
 [Web pages](#web-pages), [Google Docs](#google-docs), and
@@ -659,8 +661,8 @@ you delete them. Three cases:
 `web` is one of the three commands that write inside a folder idxr indexes,
 and it writes only there: the `Web` folder, the page files it made, and the
 hidden files above. A `Web` that is a symbolic link or a file is refused.
-The other commands are `google`, which keeps to its own `Google Docs`
-folder the same way, and `db`, which keeps to its `Database` folder; see
+The other commands are `google`, which keeps to its own `Google Docs` and
+`Drive PDFs` folders the same way, and `db`, which keeps to its `Database` folder; see
 [Google Docs](#google-docs) and [PostgreSQL](#postgresql).
 
 ### What a sync fetches
@@ -825,7 +827,10 @@ with a workspace, opens no index, and builds no model client. `idxr web
 `idxr google` keeps a local Markdown copy of the Google Docs you own. Each
 document becomes one file in a `Google Docs` folder inside the workspace's
 folder, so `idxr index` reads it like any note and a question can cite the
-document beside a note.
+document beside a note. The PDF files you own in Drive are copied as well,
+as they are, into a `Drive PDFs` folder beside it, so `idxr index` reads
+them page by page and an answer quotes them in place; see
+[Drive PDFs](#drive-pdfs).
 
 ```sh
 ./idxr google setup
@@ -836,6 +841,7 @@ document beside a note.
 ```
 Google Docs is set up for you@gmail.com. The client secret and the refresh token are in the keyring. Run idxr google sync next.
 Synced the Google Docs of you@gmail.com into /home/you/notes/Google Docs: 12 listed, 12 exported, 0 unchanged, 0 removed, 0 failed.
+Synced the Drive PDFs of you@gmail.com into /home/you/notes/Drive PDFs: 3 listed, 3 downloaded, 0 unchanged, 0 removed, 0 failed.
 ```
 
 `google sync` writes files and does not index; run `idxr index` after it, or
@@ -860,9 +866,11 @@ without showing it, and sends you to Google to consent:
   consent screen in Testing and every sync stops a week later with a refused
   grant, until setup is run again. Publish the app to production.
 - **The grant can read all of your Drive.** There is no narrower scope that
-  lists and exports the documents you already have. idxr uses it for five
-  calls only: it lists the Google Docs you own, exports them, reads the
-  names of their folders, and reads the address of the account.
+  lists and exports the documents you already have. idxr uses it for six
+  calls only: it lists the Google Docs and the PDF files you own, exports
+  the documents, downloads the PDFs, reads the names of their folders, and
+  reads the address of the account. A sync copies the PDFs too unless it is
+  given `--no-pdfs`.
 - **A personal account is the target.** A Google Workspace administrator may
   block the app; setup says so again when the account is not a `gmail.com`
   address.
@@ -904,9 +912,10 @@ public values, but that is not a setup: without the grant in the keyring,
 
 ### What is copied
 
-Only Google Docs **you own** that are **not in the trash**. Not Sheets,
-Slides, PDFs, or Word files; not documents shared with you; not shared
-drives; not comments or suggestions. The listing asks Drive for exactly
+Only Google Docs **you own** that are **not in the trash**, and, in a
+separate pass, the PDF files you own that are not in the trash; see
+[Drive PDFs](#drive-pdfs). Not Sheets, Slides, or Word files; not documents
+or PDFs shared with you; not shared drives; not comments or suggestions. The listing asks Drive for exactly
 that, and each answer is checked again, so a file of another kind or owner
 is never exported even if Drive returned it.
 
@@ -1016,15 +1025,76 @@ One document does not stop the run:
 - **A grant Google refuses** stops the run at once with status 1 and names
   `idxr google setup`. Nothing is removed.
 
+### Drive PDFs
+
+`google sync` runs two passes: the Docs, then the PDFs. The PDF pass lists
+the files of type `application/pdf` that **you own** and that are **not in
+the trash**, with the same grant, and downloads each one as Drive holds it:
+no conversion to Markdown, no header, and no OCR. `idxr index` reads them
+page by page with `pdftotext`, as it reads any PDF, so an answer cites
+`Drive PDFs/report-1a2b3c4d.pdf` and a page; a scanned PDF has no text and
+is indexed as `no_text`. PDFs shared with you, PDFs in shared drives, and
+PDFs owned by someone else are not copied. `--no-pdfs` skips the pass and
+leaves the `Drive PDFs` folder, its state, and its files as they are.
+
+The first PDF pass makes `<workspace folder>/Drive PDFs`, mode `0700`, and a
+hidden state in it, `.idxr-drive-pdfs.db`, mode `0600`, with a schema
+version, and a lock, `.idxr-drive-pdfs.lock`. The state records each PDF's
+ID, title, modified time, Drive's MD5 and size, parent and Drive folder
+path, file name, the SHA-256 of the file, and the error of its last failed
+copy, with the time of the last PDF sync and its last error. It follows
+every rule of the `Google Docs` state: a damaged state is moved to
+`.idxr-drive-pdfs.db.damaged-<time>`, one from a newer idxr is refused, the
+folder must be a real folder, and the state belongs to one account. The
+`Google Docs` folder and its state are not touched by the PDF pass.
+
+The files are flat, one per PDF, named from the title without its `.pdf`
+and eight hexadecimal digits of a hash of the Drive ID: `Q3 Report.pdf`
+becomes `q3-report-1a2b3c4d.pdf`, and a title with no ASCII letter or
+digit gives `doc-…`. The Drive folder path is only in the state. Each file
+is downloaded into a hidden temporary file, checked against the MD5 and
+size Drive gives, and put into place, mode `0600`, only while the name is
+still free or still holds the file that was recorded; a file that took the
+name, or was edited, during the download is left and the PDF reported. A
+PDF that Drive gives no MD5 for is reported and not downloaded.
+
+- **A PDF is downloaded again only when its bytes changed:** when Drive's
+  MD5 or size is not the one of the file here, or the file is missing. A new
+  title renames the file; a new Drive folder is only recorded.
+- **A PDF file changed here is never replaced or removed.** A PDF has no
+  header to say whose it is, so the file must still have the SHA-256 that
+  was recorded. One that does not is left, the PDF is reported as failed on
+  every run until the file is moved away, and then it is downloaded again.
+  A file that holds exactly the bytes Drive gives, as a run stopped between
+  the file and its record leaves it, is recorded again instead.
+- **A PDF that is gone** from a complete listing has its file removed while
+  the file is still the one written; otherwise the file is left and named,
+  and its record is dropped. A failed or incomplete listing removes nothing.
+- **A lost state removes nothing.** A file at the name a PDF would get is
+  kept, without a download, when its size and MD5 are the ones Drive gives;
+  any other file is left and named, and that PDF is not written.
+- **A PDF over 256 MiB** is reported by name and not downloaded, and its old
+  copy is kept. A download has 15 minutes, retries included, not the two
+  minutes of a listing.
+- **One PDF does not stop the run.** Rate limits, the 403 rule, and the
+  five-in-a-row stop are those of the documents; a PDF that fails keeps its
+  old file and record.
+
+The two passes are independent. When one cannot run at all, such as when
+its folder is not a real folder, its state is from a newer idxr, or its
+listing fails, the other still runs and its work is kept and reported, and
+the command exits 1. A refused grant stops both.
+
 ### The dry run
 
-`idxr google sync --dry-run` lists the documents and reports how many would
-be added, updated, and removed. It exports nothing and writes no file, no
-record, no folder, and no lock, also on a workspace that has no `Google
-Docs` folder yet.
+`idxr google sync --dry-run` lists the documents and the PDFs and reports
+how many of each would be added, updated, and removed. It exports and
+downloads nothing and writes no file, no record, no folder, and no lock,
+also on a workspace that has no `Google Docs` or `Drive PDFs` folder yet.
 
 ```
 Dry run for /home/you/notes/Google Docs: 1 document would be added, 2 updated, and 1 removed; 12 listed, 9 unchanged, 0 failed. Nothing was written.
+Dry run for /home/you/notes/Drive PDFs: 1 PDF would be added, 0 updated, and 0 removed; 3 listed, 2 unchanged, 0 failed. Nothing was written.
 ```
 
 ### Status and output
@@ -1039,28 +1109,38 @@ folder      /home/you/notes/Google Docs
 documents   12
 last sync   2026-12-13 09:05:12 +0000
 last error  none
+pdf folder  /home/you/notes/Drive PDFs
+pdfs        3
+pdf sync    2026-12-13 09:05:14 +0000
+pdf error   none
 ```
 
 `last error` is the first problem of the last sync and how many there were,
-or that the run was interrupted or stopped. `status` reads the state without
-changing it and does not connect: it makes no folder, no state, and no lock,
-and before the first sync it shows zero documents and exits 0.
+or that the run was interrupted or stopped; `pdf sync` and `pdf error` are
+the same for the PDF pass, which keeps its own state. `status` reads both
+states without changing them and does not connect: it makes no folder, no
+state, and no lock, and before the first sync it shows zero documents and
+zero PDFs and exits 0. A damaged PDF state, or one from a newer idxr, makes
+it exit 1 with the same message as for the documents.
 
 The summary and the status go to standard output; progress and one line per
 problem go to standard error. With `--json`, standard output is one
 document:
 
 ```json
-{"version":1,"command":"google","action":"sync","ok":true,"folder":"/home/you/notes/Google Docs","listed":12,"exported":12,"unchanged":0,"removed":0,"failed":0,"dry_run":false,"problems":[],"error":""}
+{"version":1,"command":"google","action":"sync","ok":true,"folder":"/home/you/notes/Google Docs","listed":12,"exported":12,"unchanged":0,"removed":0,"failed":0,"dry_run":false,"pdfs":{"listed":3,"downloaded":3,"unchanged":0,"removed":0,"failed":0},"problems":[],"error":""}
 ```
 
 ```json
-{"version":1,"command":"google","action":"status","ok":true,"folder":"/home/you/notes/Google Docs","account":"you@gmail.com","documents":12,"last_sync":"2026-12-13T09:05:12Z","last_error":"","problems":[],"error":""}
+{"version":1,"command":"google","action":"status","ok":true,"folder":"/home/you/notes/Google Docs","account":"you@gmail.com","documents":12,"last_sync":"2026-12-13T09:05:12Z","last_error":"","pdfs":{"count":3,"last_sync":"2026-12-13T09:05:14Z","last_error":""},"problems":[],"error":""}
 ```
 
 Every listed document is in exactly one of `exported`, `unchanged`, and
 `failed`; with `--dry-run`, `exported` counts the files that would be
-written. `problems` holds one line per document or file the run could not
+written. The top-level `folder`, counts, `documents`, `last_sync`, and
+`last_error` are the documents'. The `pdfs` object is the PDF pass's: every
+listed PDF is in exactly one of its `downloaded`, `unchanged`, and
+`failed`, and with `--no-pdfs` all of them are zero. `problems` holds one line per document or file the run could not
 handle; `error` is set only when the command itself failed. A usage error
 writes the shared keys: `version`, `command`, `action`, `ok`, `folder`,
 `problems`, and `error`.
@@ -1069,6 +1149,7 @@ writes the shared keys: `version`, `command`, `action`, `ok`, `folder`,
 | --- | --- |
 | `--workspace NAME` | with `sync` and `status`: use this workspace for the run instead of the active one; `IDXR_WORKSPACE` does the same |
 | `--dry-run` | with `sync`: report what would change and write nothing |
+| `--no-pdfs` | with `sync`: skip the PDF pass; the `Drive PDFs` folder, its state, and its files are left as they are |
 | `--json` | with `sync` and `status`: write one JSON document to standard output |
 
 `setup` takes none of these: it is for the whole configuration, it talks to
@@ -1083,9 +1164,9 @@ terminal.
 
 | Status | Meaning |
 |---|---|
-| 0 | the command completed, also when a document failed; status before the first sync |
-| 1 | setup has not been run, or the keyring holds no grant; the configuration, workspace, folder, state, or lock cannot be used: no configuration, no workspace, an unknown workspace, a `Google Docs` that is not a real folder, a state from a newer idxr, another `google sync` writing; the grant or the folder belongs to another account; the listing failed; Google refused the grant; the consent was refused, not confirmed, or failed |
-| 2 | a usage error: an unknown subcommand or flag, `--folder`, an extra argument, a flag given to `setup`, or `setup` without a terminal |
+| 0 | the command completed, also when a document or a PDF failed; status before the first sync |
+| 1 | setup has not been run, or the keyring holds no grant; the configuration, workspace, folder, state, or lock cannot be used: no configuration, no workspace, an unknown workspace, a `Google Docs` or `Drive PDFs` that is not a real folder, a state from a newer idxr, another `google sync` writing; the grant or a folder belongs to another account; a listing failed; Google refused the grant; the consent was refused, not confirmed, or failed. When one pass of `sync` fails this way, the other still runs and its work is kept |
+| 2 | a usage error: an unknown subcommand or flag, `--folder`, an extra argument, a flag given to `setup`, `--dry-run` or `--no-pdfs` given to `status`, or `setup` without a terminal |
 | 130, 143 | interrupted by `SIGINT` or `SIGTERM` |
 
 ## PostgreSQL
@@ -2709,11 +2790,11 @@ consent page in your browser, the token endpoint
 TLS with a verified certificate, through the proxy of the environment when
 one is set. The token endpoint is sent the client ID, the client secret, and
 the authorization code or the refresh token; Drive is sent an access token,
-a user agent that names idxr and its version, and the IDs of the documents
-and folders it asks about. It sends no note, no question, and no other key,
-and it follows no redirect, so a token goes nowhere else. `google` does not
-ask for the confirmation above, because nothing of yours is sent; the
-documents it writes are then indexed like notes, and leave the machine only
+a user agent that names idxr and its version, and the IDs of the documents,
+PDFs, and folders it asks about. It sends no note, no question, and no other
+key, and it follows no redirect, so a token goes nowhere else. `google` does
+not ask for the confirmation above, because nothing of yours is sent; the
+documents and PDFs it writes are then indexed like notes, and leave the machine only
 under the same confirmed configuration as notes would.
 
 `idxr db setup` and `idxr db sync` connect to the configured PostgreSQL
@@ -3224,6 +3305,8 @@ reads and writes no session.
 | The list of added URLs and the record of the pages | `.idxr-web.db` in that `Web` folder, mode `0600`, with a version; beside it `.idxr-web.lock`, and `.idxr-web.db.damaged-<time>` when a state that could not be read was moved aside |
 | Google Docs | `Google Docs` inside the workspace's folder, made mode `0700`, one Markdown file per document, mode `0600`; see [Google Docs](#google-docs) |
 | The record of the copied documents | `.idxr-google.db` in that `Google Docs` folder, mode `0600`, with a version; beside it `.idxr-google.lock`, and `.idxr-google.db.damaged-<time>` when a state that could not be read was moved aside |
+| Drive PDFs | `Drive PDFs` inside the workspace's folder, made mode `0700`, one PDF file per owned Drive PDF, as Drive holds it, mode `0600`; see [Drive PDFs](#drive-pdfs) |
+| The record of the copied PDFs | `.idxr-drive-pdfs.db` in that `Drive PDFs` folder, mode `0600`, with a version; beside it `.idxr-drive-pdfs.lock`, and `.idxr-drive-pdfs.db.damaged-<time>` when a state that could not be read was moved aside |
 | Google client secret and refresh token | the operating system keyring, accounts `google-client-secret:<address>` and `google-refresh-token:<address>` |
 | Google client ID and account | `google.client_id` and `google.account` in the configuration file |
 | The description of a PostgreSQL schema | `Database` inside the workspace's folder, or the folder `db.folder` names, made mode `0700`, one Markdown file per object in `<schema>/tables`, `views`, `functions`, `types`, and `extensions`, mode `0600`; see [PostgreSQL](#postgresql) |
@@ -3232,8 +3315,8 @@ reads and writes no session.
 | Database connection | `db.host`, `db.port`, `db.database`, `db.user`, `db.sslmode`, and `db.folder` in the configuration file |
 
 Nothing is written anywhere else. The `Web` folder, the `Google Docs`
-folder, and the `Database` folder are the three places idxr writes inside a
-folder it indexes, and there
+folder, the `Drive PDFs` folder, and the `Database` folder are the four
+places idxr writes inside a folder it indexes, and there
 it writes only the files it made and those hidden files. The index holds a copy of the text of your
 notes, the mail folder a copy of your mail, and the session store your
 questions and the answers to them, which is why each is private to your user.
@@ -3524,8 +3607,13 @@ are added, and nothing is read or embedded again.
   footnotes, and layout may not survive the export, and images are not
   copied. A document Drive cannot export, or one over its export ceiling of
   10 MB, is reported and not rewritten. Only owned, non-trashed Google Docs
-  are copied: no Sheets, Slides, PDFs, Word files, shared documents, shared
-  drives, comments, or suggestions.
+  are copied as documents: no Sheets, Slides, Word files, shared documents,
+  shared drives, comments, or suggestions.
+- **A Drive PDF is copied as it is.** Only owned, non-trashed PDFs, up to
+  256 MiB each; there is no OCR, so a scanned PDF is indexed as `no_text`.
+  The Drive folders are only in the state, and every new or changed PDF is
+  downloaded in full. To check that a file was not changed here, each sync
+  reads every PDF file in `Drive PDFs` once.
 - **The Google copy is one-way and flat.** A file edited in `Google Docs` is
   replaced by the next sync, the Drive folders are a line in the file and
   not folders on disk, and a link between two documents still points at
@@ -3898,6 +3986,14 @@ are added, and nothing is read or embedded again.
   The state is opened with an untrusted schema: a trigger, a view, or a
   table that is not created exactly as this tool creates it makes it
   damaged, and it is moved aside.
+  The bytes of a Drive PDF are untrusted as well: they are downloaded only
+  up to 256 MiB and 15 minutes, into a hidden temporary file in
+  `Drive PDFs`, checked against the MD5 and size Drive gives, and renamed to
+  a generated name; idxr does not parse them itself, and the indexer reads
+  them with its bounded `pdftotext` run. A PDF file is replaced, renamed, or
+  removed only while its SHA-256 is the recorded one, and a file the state
+  does not record is kept after a lost state only when its size and MD5 are
+  Drive's. The PDF state follows every rule of the documents' state.
 - `idxr db` treats what the database returns, and its own state file, as
   untrusted. It opens one transaction that is read-only and repeatable
   read, checks that the server made it read-only, and sends only `SELECT`

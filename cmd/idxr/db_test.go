@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"idxr/internal/config"
+	"idxr/internal/gdocs/gdocstest"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
@@ -1469,7 +1470,7 @@ func TestIndexReadsTheDatabaseAndSkipsTheState(t *testing.T) {
 	}
 }
 
-// --- 7.3 the three managed folders ---
+// --- 7.3 the managed folders ---
 
 func TestAFolderWithThreeManagedFoldersIsAccepted(t *testing.T) {
 	s := newWebSite(t)
@@ -1484,7 +1485,7 @@ func TestAFolderWithThreeManagedFoldersIsAccepted(t *testing.T) {
 	gsrv.Put(gdoc("a", "Alpha", "one"))
 	wantStatus(t, d.run("web", "add", s.url("/a")), exitOK)
 	wantStatus(t, d.run("web", "sync"), exitOK)
-	wantStatus(t, d.run("google", "sync"), exitOK)
+	wantStatus(t, d.run("google", "sync", "--no-pdfs"), exitOK)
 	wantStatus(t, d.run("db", "sync"), exitOK)
 	// The indexed folder gained Web, Google Docs, Database, and nothing
 	// else.
@@ -1498,6 +1499,17 @@ func TestAFolderWithThreeManagedFoldersIsAccepted(t *testing.T) {
 	}
 	for _, args := range [][]string{{"config"}, {"index"}, {"web", "status"}, {"google", "status"}, {"db", "status"}} {
 		wantStatus(t, d.run(args...), exitOK)
+	}
+	// The PDF pass adds Drive PDFs, and nothing else.
+	gsrv.Put(gdocstest.PDF("p", "Paper.pdf", "%PDF-1.4 a paper"))
+	wantStatus(t, d.run("google", "sync"), exitOK)
+	names = nil
+	entries, _ = os.ReadDir(d.notes)
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !reflect.DeepEqual(names, []string{"Database", "Drive PDFs", "Google Docs", "Web", "garden.md", "pricing.md", "scan.pdf"}) {
+		t.Fatalf("the folder holds %v", names)
 	}
 	// Each source left the others' folders alone.
 	for _, args := range [][]string{{"web", "sync"}, {"google", "sync"}, {"db", "sync"}} {
@@ -1887,7 +1899,7 @@ func TestReadmeDBSection(t *testing.T) {
 	whole := string(readme)
 	for _, want := range []string{
 		"idxr runs no database service of its\nown", "see [PostgreSQL](#postgresql)",
-		"The three places it writes inside a workspace", "Three commands are the exception to both rules",
+		"The four places it writes inside a workspace", "Three commands are the exception to both rules",
 		"An eighth, `idxr db`,", "| The description of a PostgreSQL schema | `Database` inside the workspace's folder",
 		"| The record of the copied objects | `.idxr-db.db`", "| Database password | the operating system keyring, account `db:<user>@<host>:<port>/<database>`, or `IDXR_DB_PASSWORD`",
 		"`IDXR_DB_HOST` | `--db-host` | `db.host`", "`IDXR_DB_PORT` | `--db-port` | `db.port`", "`IDXR_DB_DATABASE` | `--db-database` | `db.database`",
@@ -2027,12 +2039,12 @@ func TestReadmeDBSection(t *testing.T) {
 }
 
 // The usage text of idxr, and the help of the other source commands, name
-// the command and the three places.
+// the command and the four places.
 func TestHelpNamesTheDBCommand(t *testing.T) {
-	if !strings.Contains(webHelp, "one of the three places") || !strings.Contains(webHelp, "the Database folder of idxr db") {
+	if !strings.Contains(webHelp, "one of the four places") || !strings.Contains(webHelp, "the Database folder of idxr db") {
 		t.Error("the web help does not name the Database folder")
 	}
-	if !strings.Contains(googleHelp, "one of the three places") || !strings.Contains(googleHelp, "the Database folder of idxr db") {
+	if !strings.Contains(googleHelp, "two of the four\nplaces") || !strings.Contains(googleHelp, "the Database folder of idxr db") {
 		t.Error("the google help does not name the Database folder")
 	}
 	for _, want := range []string{"--db-host host", "IDXR_DB_HOST", "--db-port port", "IDXR_DB_PORT", "--db-database name", "IDXR_DB_DATABASE",

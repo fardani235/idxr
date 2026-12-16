@@ -30,9 +30,9 @@ file per page: the title, a Source line with the final URL, and the main
 text. A hidden state database in that folder, .idxr-web.db, holds the list
 of added URLs and what was written. The list lives only there: deleting the
 Web folder, or losing the state, loses the list, and the URLs must be added
-again; an add after a lost state says so. This is one of the three places
-idxr writes inside a folder it indexes; the others are the Google Docs
-folder of idxr google and the Database folder of idxr db.
+again; an add after a lost state says so. This is one of the four places
+idxr writes inside a folder it indexes; the others are the Google Docs and
+Drive PDFs folders of idxr google and the Database folder of idxr db.
 
 A sync fetches each added URL and, one level deep, the links in its main
 text that stay on the same host: at most 50 links per URL and 200 pages per

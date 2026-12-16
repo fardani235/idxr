@@ -82,15 +82,22 @@ type drive struct {
 // no redirect, so a token is never sent anywhere else, and it bounds the
 // response header.
 func newClient(transport http.RoundTripper) *http.Client {
+	return newClientWithTimeout(transport, RequestTimeout)
+}
+
+// newClientWithTimeout is newClient with timeout for the whole request and
+// for the response header when the default transport is used. A custom
+// transport is kept as it is.
+func newClientWithTimeout(transport http.RoundTripper, timeout time.Duration) *http.Client {
 	if transport == nil {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.MaxResponseHeaderBytes = maxHeaderBytes
-		t.ResponseHeaderTimeout = RequestTimeout
+		t.ResponseHeaderTimeout = timeout
 		transport = t
 	}
 	return &http.Client{
 		Transport:     transport,
-		Timeout:       RequestTimeout,
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -158,6 +165,46 @@ func retryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 // rate limit or carries Retry-After, and a server error are sent again
 // after a wait, within MaxAttempts; any other answer is returned at once.
 func (d *drive) get(ctx context.Context, path string, query url.Values, limit int64) ([]byte, error) {
+	var body []byte
+	err := d.request(ctx, d.client, path, query, func(r io.Reader) error {
+		var err error
+		body, err = d.readBody(ctx, r, limit)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// readBody reads the body of a 200, at most limit bytes; a longer one is
+// errTooLarge.
+func (d *drive) readBody(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, d.readError(ctx, err)
+	}
+	if int64(len(body)) > limit {
+		return nil, errTooLarge
+	}
+	return body, nil
+}
+
+// readError is a body that could not be read to its end: the run was
+// stopped, or Drive stopped answering. Its text holds no secret.
+func (d *drive) readError(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	return &netError{errors.New(oneLine(d.scrub(err.Error()), maxErrorRunes))}
+}
+
+// request sends one GET with client and hands the body of a 200 to ok,
+// whose error is the request's. The rules of get apply: a 401 gets one new
+// token and one more attempt; a 429, a 403 that names a rate limit or
+// carries Retry-After, and a server error are sent again after a wait,
+// within MaxAttempts; any other answer is returned at once.
+func (d *drive) request(ctx context.Context, client *http.Client, path string, query url.Values, ok func(io.Reader) error) error {
 	target := d.base + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -165,27 +212,27 @@ func (d *drive) get(ctx context.Context, path string, query url.Values, limit in
 	refreshed := false
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		token, err := d.token(ctx, false)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		body, status, header, err := d.send(ctx, target, token, limit)
+		body, status, header, err := d.send(ctx, client, target, token, ok)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if status == http.StatusOK {
-			return body, nil
+			return nil
 		}
 		api := d.apiError(status, body)
 		if status == http.StatusUnauthorized {
 			if refreshed {
-				return nil, &GrantError{Reason: api.Reason}
+				return &GrantError{Reason: api.Reason}
 			}
 			refreshed = true
 			if _, err := d.token(ctx, true); err != nil {
-				return nil, err
+				return err
 			}
 			attempt--
 			continue
@@ -195,52 +242,42 @@ func (d *drive) get(ctx context.Context, path string, query url.Values, limit in
 			(status == http.StatusForbidden && (rateLimitReasons[api.Reason] || asked))
 		if !limited && status < 500 {
 			if status == http.StatusForbidden && api.Reason == tooLargeReason {
-				return nil, errTooLarge
+				return errTooLarge
 			}
-			return nil, api
+			return api
 		}
 		if attempt >= MaxAttempts {
 			api.RateLimited = limited
-			return nil, api
+			return api
 		}
 		if err := d.wait(ctx, d.backoff(attempt, after)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 }
 
-// send makes one request. The body is read to at most limit bytes; a longer
-// one is errTooLarge for a 200, and is cut for an error answer.
-func (d *drive) send(ctx context.Context, target, token string, limit int64) (body []byte, status int, header http.Header, err error) {
+// send makes one request. The body of a 200 goes to ok, whose error is
+// returned; the body of an error answer is read to at most maxMetaBytes.
+func (d *drive) send(ctx context.Context, client *http.Client, target, token string, ok func(io.Reader) error) (body []byte, status int, header http.Header, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", d.userAgent)
-	resp, err := d.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return nil, 0, nil, cerr
-		}
-		return nil, 0, nil, &netError{errors.New(oneLine(d.scrub(err.Error()), maxErrorRunes))}
+		return nil, 0, nil, d.readError(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ = io.ReadAll(io.LimitReader(resp.Body, maxMetaBytes))
 		return body, resp.StatusCode, resp.Header, nil
 	}
-	body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return nil, 0, nil, cerr
-		}
-		return nil, 0, nil, &netError{errors.New(oneLine(d.scrub(err.Error()), maxErrorRunes))}
+	if err := ok(resp.Body); err != nil {
+		return nil, 0, nil, err
 	}
-	if int64(len(body)) > limit {
-		return nil, 0, nil, errTooLarge
-	}
-	return body, resp.StatusCode, resp.Header, nil
+	return nil, resp.StatusCode, resp.Header, nil
 }
 
 // apiError reads Drive's error document. What it says is cleaned, bounded,
@@ -282,6 +319,10 @@ type driveFile struct {
 	Parents      []string `json:"parents"`
 	Trashed      bool     `json:"trashed"`
 	OwnedByMe    *bool    `json:"ownedByMe"`
+	// Size and MD5 are given for a file with content, such as a PDF, and
+	// only when asked for.
+	Size string `json:"size"`
+	MD5  string `json:"md5Checksum"`
 }
 
 // firstParent is the parent the folder path is built from: the first ID in
@@ -310,9 +351,10 @@ type listPage struct {
 	IncompleteSearch bool         `json:"incompleteSearch"`
 }
 
-// list reads one page of the owned, non-trashed Google Docs.
-func (d *drive) list(ctx context.Context, pageToken string) (listPage, error) {
-	q := url.Values{"q": {listQuery}, "fields": {listFields}, "pageSize": {strconv.Itoa(pageSize)}}
+// list reads one page of a listing: query selects the files, and fields
+// are the fields asked for.
+func (d *drive) list(ctx context.Context, query, fields, pageToken string) (listPage, error) {
+	q := url.Values{"q": {query}, "fields": {fields}, "pageSize": {strconv.Itoa(pageSize)}}
 	if pageToken != "" {
 		q.Set("pageToken", pageToken)
 	}

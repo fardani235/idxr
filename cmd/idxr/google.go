@@ -19,13 +19,14 @@ import (
 	"idxr/internal/safetext"
 )
 
-const googleHelp = `idxr google keeps local Markdown copies of the Google Docs you own in a
-workspace, as files that idxr indexes and cites like any note.
+const googleHelp = `idxr google keeps local Markdown copies of the Google Docs you own, and
+local copies of the PDF files you own in Google Drive, in a workspace, as
+files that idxr indexes and cites like any note.
 
 Usage:
   idxr google setup            consent once, and store the grant in the keyring
-  idxr google sync [flags]     list the documents and update the files
-  idxr google status [flags]   show the account and the last sync
+  idxr google sync [flags]     list the documents and PDFs and update the files
+  idxr google status [flags]   show the account and the last syncs
 
 setup needs a terminal and an OAuth client of your own: idxr ships none. In
 the Google Cloud console, make a project, set its consent screen to External
@@ -44,49 +45,75 @@ Know before you consent: Google shows a warning for an app it has not
 verified, and drive.readonly is a restricted scope under Google's policy for
 such apps. While the app is in Testing instead of production, its refresh
 token expires after seven days and setup must be run again. The grant can
-read all of your Drive; idxr only lists the Google Docs you own, exports
-them, and reads the names of their folders. The source is meant for a
+read all of your Drive; idxr only lists the Google Docs and the PDF files
+you own, exports the documents, downloads the PDFs, and reads the names of
+their folders. The source is meant for a
 personal Google account: a Google Workspace administrator may block the app.
 
-sync writes one Markdown file per document into the Google Docs folder
-inside the workspace's folder: the title, a Drive line with the link, a
-Folder line with the Drive folder path, and the exported text. Only Google
-Docs you own that are not in the trash are copied: no Sheets, Slides, PDFs,
-or Word files, no documents shared with you, no shared drives, no comments,
-no suggestions, and no images. A hidden state database in that folder,
+sync runs two passes, the Docs and then the PDFs. The Docs pass writes one
+Markdown file per document into the Google Docs folder inside the
+workspace's folder: the title, a Drive line with the link, a Folder line
+with the Drive folder path, and the exported text. Only Google Docs you own
+that are not in the trash are copied as documents: no Sheets, Slides, or
+Word files, no documents shared with you, no shared drives, no comments, no
+suggestions, and no images. A hidden state database in that folder,
 .idxr-google.db, records what was written.
+
+The PDF pass downloads the PDF files you own that are not in the trash into
+the Drive PDFs folder beside it, as the bytes Drive holds: no conversion,
+no header, and no OCR, so a scanned PDF has no text to index. A file is
+named from its title and its Drive ID, such as report-1a2b3c4d.pdf, and all
+of them sit in that one folder; the Drive folder path is kept in the hidden
+state, .idxr-drive-pdfs.db. PDFs shared with you, PDFs in shared drives,
+and PDFs owned by someone else are not copied. --no-pdfs skips the PDF
+pass and leaves that folder as it is. idxr index reads the PDFs page by
+page, and an answer quotes them in place.
 
 A document that did not change is not exported again. One that changed, was
 renamed or moved, or whose file was edited here, is exported and replaced.
+A PDF is downloaded again only when Drive's MD5 or size changed or its file
+is missing; a new title renames its file, and a new Drive folder is only
+recorded. A PDF file that was changed here is never replaced or removed: it
+is reported until it is moved away. A PDF over 256 MiB is reported and
+keeps its old copy.
 A document that is gone from the listing, because it was deleted, trashed,
 or is no longer yours, has its file removed, and only when the listing was
 complete. A document that fails, or is over Drive's export size ceiling of
 10 MB, is reported and keeps its old copy, and the run goes on. Only files
-this command wrote, whose header still names their document, are ever
-replaced or removed; any other file in Google Docs is left alone and named.
-A folder copied from one account is not changed by a sync for another. Run idxr index after a sync to search the
-documents.
+this command wrote, whose header still names their document, or whose bytes
+are still the PDF it wrote, are ever replaced or removed; any other file in
+Google Docs or Drive PDFs is left alone and named. When its state is lost, a
+PDF file is kept only when its size and MD5 are the ones Drive gives. A
+folder copied from one account is not changed by a sync for another. Run
+idxr index after a sync to search the documents and PDFs.
 
 sync and status use the active workspace; --workspace NAME or
 IDXR_WORKSPACE selects another. google has no --folder and ignores
 IDXR_FOLDER: a folder given for one run is not a workspace. It opens no
 index and no model, so a remote model that was not confirmed does not stop
 it. It connects to Google's token endpoint and to the Drive API, and to
-nothing else. The Google Docs folder is one of the three places idxr writes
-inside a folder it indexes; the others are the Web folder of idxr web and
-the Database folder of idxr db.
+nothing else. The Google Docs and Drive PDFs folders are two of the four
+places idxr writes inside a folder it indexes; the others are the Web
+folder of idxr web and the Database folder of idxr db.
 
 The summary and the status go to standard output; progress and one line per
 problem go to standard error.
 
-Exit status: 0 the command completed, also when a document failed; 1 the
-configuration, workspace, folder, state, lock, or grant cannot be used, the
-listing failed, the consent was refused, or setup has not been run; 2 usage
-error, or setup without a terminal; 130 or 143 interrupted.
+The two passes are independent: when one cannot run, the other still runs
+and its work is kept and reported, and the command exits 1. With --json the
+top-level folder and counts are the Docs pass's, and a pdfs object holds the
+PDF pass's: listed, downloaded, unchanged, removed, and failed for sync;
+count, last_sync, and last_error for status.
+
+Exit status: 0 the command completed, also when a document or a PDF failed;
+1 the configuration, workspace, folder, state, lock, or grant cannot be
+used, a listing failed, the consent was refused, or setup has not been run;
+2 usage error, or setup without a terminal; 130 or 143 interrupted.
 
 Flags of sync and status (setup takes none):
   --workspace name  use the workspace with this name for this run
   --dry-run         with sync: report what would change; write nothing
+  --no-pdfs         with sync: skip the PDF pass; Drive PDFs is not touched
   --json            write one JSON document to standard output
 `
 
@@ -103,7 +130,9 @@ Before you go on:
   - While the app is in Testing, its refresh token expires after seven days,
     and the sync stops until setup is run again.
   - The grant can read all of your Drive. idxr only lists the Google Docs
-    you own, exports them, and reads the names of their folders.
+    and the PDF files you own, exports the documents, downloads the PDFs,
+    and reads the names of their folders. idxr google sync copies the
+    PDFs too, unless it is given --no-pdfs.
   - This is meant for a personal Google account. A Google Workspace
     administrator may block the app.
 
@@ -134,36 +163,58 @@ type googleDocument struct {
 	Error    string   `json:"error"`
 }
 
-// googleSyncDocument is the --json output of google sync.
+// googleSyncDocument is the --json output of google sync. The top-level
+// folder and counters are the Docs pass's; pdfs holds the PDF pass's.
 type googleSyncDocument struct {
-	Version   int      `json:"version"`
-	Command   string   `json:"command"`
-	Action    string   `json:"action"`
-	OK        bool     `json:"ok"`
-	Folder    string   `json:"folder"`
-	Listed    int      `json:"listed"`
-	Exported  int      `json:"exported"`
-	Unchanged int      `json:"unchanged"`
-	Removed   int      `json:"removed"`
-	Failed    int      `json:"failed"`
-	DryRun    bool     `json:"dry_run"`
-	Problems  []string `json:"problems"`
-	Error     string   `json:"error"`
+	Version   int            `json:"version"`
+	Command   string         `json:"command"`
+	Action    string         `json:"action"`
+	OK        bool           `json:"ok"`
+	Folder    string         `json:"folder"`
+	Listed    int            `json:"listed"`
+	Exported  int            `json:"exported"`
+	Unchanged int            `json:"unchanged"`
+	Removed   int            `json:"removed"`
+	Failed    int            `json:"failed"`
+	DryRun    bool           `json:"dry_run"`
+	PDFs      googleSyncPDFs `json:"pdfs"`
+	Problems  []string       `json:"problems"`
+	Error     string         `json:"error"`
 }
 
-// googleStatusDocument is the --json output of google status.
+// googleSyncPDFs are the counts of the PDF pass of a sync. They are zero
+// when the pass did not run, as with --no-pdfs.
+type googleSyncPDFs struct {
+	Listed     int `json:"listed"`
+	Downloaded int `json:"downloaded"`
+	Unchanged  int `json:"unchanged"`
+	Removed    int `json:"removed"`
+	Failed     int `json:"failed"`
+}
+
+// googleStatusDocument is the --json output of google status. The
+// top-level folder, documents, last_sync, and last_error are the Docs';
+// pdfs holds the PDFs'.
 type googleStatusDocument struct {
-	Version   int      `json:"version"`
-	Command   string   `json:"command"`
-	Action    string   `json:"action"`
-	OK        bool     `json:"ok"`
-	Folder    string   `json:"folder"`
-	Account   string   `json:"account"`
-	Documents int      `json:"documents"`
-	LastSync  string   `json:"last_sync"`
-	LastError string   `json:"last_error"`
-	Problems  []string `json:"problems"`
-	Error     string   `json:"error"`
+	Version   int              `json:"version"`
+	Command   string           `json:"command"`
+	Action    string           `json:"action"`
+	OK        bool             `json:"ok"`
+	Folder    string           `json:"folder"`
+	Account   string           `json:"account"`
+	Documents int              `json:"documents"`
+	LastSync  string           `json:"last_sync"`
+	LastError string           `json:"last_error"`
+	PDFs      googleStatusPDFs `json:"pdfs"`
+	Problems  []string         `json:"problems"`
+	Error     string           `json:"error"`
+}
+
+// googleStatusPDFs is the PDF side of a status.
+type googleStatusPDFs struct {
+	Count     int    `json:"count"`
+	LastSync  string `json:"last_sync"`
+	LastError string `json:"last_error"`
 }
 
 // googleStores are the keyring entries of the grant of account: the client
@@ -181,11 +232,12 @@ func (e *cmdEnv) googleStores(account string) (secret, token llm.SecretStore) {
 func runGoogle(e *cmdEnv, args []string) int {
 	c := &common{name: "google", flags: flag.NewFlagSet("idxr google", flag.ContinueOnError)}
 	c.flags.SetOutput(io.Discard)
-	var dryRun bool
+	var dryRun, noPDFs bool
 	c.flags.StringVar(&c.workspace, "workspace", "", "")
 	c.flags.StringVar(&c.folder, "folder", "", "")
 	c.flags.BoolVar(&c.json, "json", false, "")
 	c.flags.BoolVar(&dryRun, "dry-run", false, "")
+	c.flags.BoolVar(&noPDFs, "no-pdfs", false, "")
 
 	// The documents share their first keys; end fills whichever one the
 	// action has.
@@ -248,12 +300,14 @@ func runGoogle(e *cmdEnv, args []string) int {
 		return usage("--folder is not used with google: a folder given for one run is not a workspace and has no Google Docs folder. Give --workspace")
 	case len(positional) > 1:
 		return usage(sub + " takes no argument")
-	case sub == "setup" && (given["workspace"] || given["json"] || given["dry-run"]):
+	case sub == "setup" && (given["workspace"] || given["json"] || given["dry-run"] || given["no-pdfs"]):
 		return usage("setup takes no flag: it is for the whole configuration, and it talks to a person")
 	case c.workspaceProblem("") != "":
 		return usage(c.workspaceProblem(""))
 	case given["dry-run"] && sub != "sync":
 		return usage("--dry-run is only used with sync")
+	case given["no-pdfs"] && sub != "sync":
+		return usage("--no-pdfs is only used with sync")
 	}
 	if sub == "setup" {
 		if !e.stdinIsTerminal {
@@ -287,26 +341,44 @@ func runGoogle(e *cmdEnv, args []string) int {
 	}
 
 	if sub == "status" {
-		st, err := gdocs.ReadStatus(e.ctx, opts)
-		if err != nil {
+		statusFailure := func(err error) int {
 			if gdocs.IsDamaged(err) {
 				return end(exitFailure, sentence(err.Error())+". The next idxr google sync moves it aside and makes a new one; no file is removed.")
 			}
 			return end(exitFailure, googleFailure("status", err))
 		}
+		st, err := gdocs.ReadStatus(e.ctx, opts)
+		if err != nil {
+			return statusFailure(err)
+		}
+		pst, err := gdocs.ReadPDFStatus(e.ctx, opts)
+		if err != nil {
+			return statusFailure(err)
+		}
 		status.Account, status.Documents, status.LastError = account, st.Documents, st.LastError
-		last := "never; run idxr google sync"
-		if !st.LastSync.IsZero() {
-			status.LastSync = st.LastSync.UTC().Format(time.RFC3339)
-			last = st.LastSync.Local().Format("2006-01-02 15:04:05 -0700")
+		status.PDFs.Count, status.PDFs.LastError = pst.Documents, pst.LastError
+		// when is a last sync as the text shows it, and as the document
+		// holds it.
+		when := func(st gdocs.Status) (text, stamp string) {
+			if st.LastSync.IsZero() {
+				return "never; run idxr google sync", ""
+			}
+			return st.LastSync.Local().Format("2006-01-02 15:04:05 -0700"), st.LastSync.UTC().Format(time.RFC3339)
 		}
-		lastError := st.LastError
-		if lastError == "" {
-			lastError = "none"
+		orNone := func(s string) string {
+			if s == "" {
+				return "none"
+			}
+			return s
 		}
+		last, stamp := when(st)
+		pdfLast, pdfStamp := when(pst)
+		status.LastSync, status.PDFs.LastSync = stamp, pdfStamp
 		var b strings.Builder
 		for _, r := range [][2]string{{"account", account}, {"folder", folder}, {"documents", fmt.Sprint(st.Documents)},
-			{"last sync", last}, {"last error", lastError}} {
+			{"last sync", last}, {"last error", orNone(st.LastError)},
+			{"pdf folder", filepath.Join(root, gdocs.PDFFolder)}, {"pdfs", fmt.Sprint(pst.Documents)},
+			{"pdf sync", pdfLast}, {"pdf error", orNone(pst.LastError)}} {
 			fmt.Fprintf(&b, "%-10s  %s\n", r[0], safetext.Line(r[1]))
 		}
 		return text(b.String())
@@ -326,33 +398,92 @@ func runGoogle(e *cmdEnv, args []string) int {
 			"writing the client ID and the account with idxr config set does not complete it.")
 	}
 	opts.Grant = gdocs.Grant{ClientSecret: strings.TrimSpace(secret), RefreshToken: strings.TrimSpace(token)}
-	opts.SaveRefreshToken = tokenStore.Set
+	// A refresh token Google issues in place of the stored one is kept, and
+	// the PDF pass uses it: the old one may stop working.
+	opts.SaveRefreshToken = func(t string) error {
+		// Taken first: Google may have revoked the old one already, also
+		// when the keyring cannot keep the new one.
+		opts.Grant.RefreshToken = t
+		return tokenStore.Set(t)
+	}
 
 	verb := "syncing "
 	if dryRun {
 		verb = "checking "
 	}
-	e.say(verb + folder)
 	opts.Progress = func(p gdocs.Progress) {
+		if p.PDF {
+			e.say(fmt.Sprintf("downloading %d of %d: %s", p.Done, p.Total, p.Title))
+			return
+		}
 		e.say(fmt.Sprintf("exporting %d of %d: %s", p.Done, p.Total, p.Title))
 	}
+	report := func(problems, notes []string) {
+		for _, p := range problems {
+			doc.Problems = append(doc.Problems, p)
+			e.say(p)
+		}
+		for _, n := range notes {
+			e.say(n)
+		}
+	}
+	interrupted := func(exported, downloaded int) int {
+		written := plural(exported, "document was", "documents were")
+		if downloaded > 0 {
+			written = plural(exported, "document", "documents") + " and " + plural(downloaded, "PDF", "PDFs") + " were"
+		}
+		return end(e.interrupted(), "The google sync was interrupted. "+written+" written before it stopped; the next run goes on.")
+	}
+
+	// The Docs pass, then the PDF pass. They are independent: a side that
+	// cannot run is reported and the other still runs, unless what stopped
+	// it is the grant itself, which the other side would meet the same way.
+	e.say(verb + folder)
 	res, err := gdocs.Sync(e.ctx, opts)
 	sync.Listed, sync.Exported, sync.Unchanged, sync.Removed, sync.Failed = res.Listed, res.Exported, res.Unchanged, res.Removed, res.Failed
-	for _, p := range res.Problems {
-		doc.Problems = append(doc.Problems, p)
-		e.say(p)
-	}
-	for _, n := range res.Notes {
-		e.say(n)
-	}
+	report(res.Problems, res.Notes)
+	var failures, summaries []string
 	if err != nil {
 		if e.ctx.Err() != nil {
-			return end(e.interrupted(), "The google sync was interrupted. "+
-				plural(res.Exported, "document was", "documents were")+" written before it stopped; the next run goes on.")
+			return interrupted(res.Exported, 0)
 		}
-		return end(exitFailure, googleFailure("sync", err))
+		failures = append(failures, googleFailure("sync", err))
+	} else {
+		summaries = append(summaries, googleSummary(account, folder, res, dryRun))
 	}
-	return text(googleSummary(account, folder, res, dryRun) + "\n")
+	if !noPDFs && !grantWide(err) {
+		pdfFolder := filepath.Join(root, gdocs.PDFFolder)
+		e.say(verb + pdfFolder)
+		pres, perr := gdocs.SyncPDFs(e.ctx, opts)
+		sync.PDFs = googleSyncPDFs{Listed: pres.Listed, Downloaded: pres.Downloaded, Unchanged: pres.Unchanged,
+			Removed: pres.Removed, Failed: pres.Failed}
+		report(pres.Problems, pres.Notes)
+		if perr != nil {
+			if e.ctx.Err() != nil {
+				return interrupted(res.Exported, pres.Downloaded)
+			}
+			failures = append(failures, googleFailure("sync of the Drive PDFs", perr))
+		} else {
+			summaries = append(summaries, googlePDFSummary(account, pdfFolder, pres, dryRun))
+		}
+	}
+	if len(failures) > 0 {
+		// The work of a side that ran is kept and its summary shown; the
+		// command still fails.
+		if !c.json && len(summaries) > 0 {
+			io.WriteString(e.stdout, strings.Join(summaries, "\n")+"\n")
+		}
+		return end(exitFailure, strings.Join(failures, " "))
+	}
+	return text(strings.Join(summaries, "\n") + "\n")
+}
+
+// grantWide reports an error of one pass that is about the grant, not
+// about that pass's folder: the other pass would fail the same way.
+func grantWide(err error) bool {
+	var grant *gdocs.GrantError
+	var account *gdocs.AccountError
+	return errors.Is(err, gdocs.ErrNoGrant) || errors.As(err, &grant) || (errors.As(err, &account) && !account.InState)
 }
 
 // googleFailure turns a google error into a sentence that names what to do.
@@ -365,8 +496,12 @@ func googleFailure(sub string, err error) string {
 	var account *gdocs.AccountError
 	switch {
 	case errors.As(err, &account) && account.InState:
+		name := account.Folder
+		if name == "" {
+			name = gdocs.Folder
+		}
 		return sentence(err.Error()) + ". The files there are not this account's to replace or remove, so nothing was changed. " +
-			"Move the Google Docs folder away to start a copy for " + account.Configured + ", or set up " + account.Found + " again with idxr google setup."
+			"Move the " + name + " folder away to start a copy for " + account.Configured + ", or set up " + account.Found + " again with idxr google setup."
 	case errors.As(err, &account):
 		return sentence(err.Error()) + ". Nothing was changed. Run idxr google setup in a terminal to consent as " + account.Configured + "."
 	case errors.Is(err, gdocs.ErrBusy):
@@ -385,6 +520,24 @@ func googleFailure(sub string, err error) string {
 		return sentence(err.Error()) + ". Run idxr google sync to move it aside and make a new one; no file is removed."
 	}
 	return "The google " + sub + " stopped: " + strings.TrimSuffix(strings.TrimSpace(err.Error()), ".") + "."
+}
+
+// googlePDFSummary is the one-line result of the PDF pass of a sync.
+func googlePDFSummary(account, folder string, res gdocs.PDFResult, dryRun bool) string {
+	folder, account = safetext.Line(folder), safetext.Line(account)
+	if dryRun {
+		return fmt.Sprintf("Dry run for %s: %s would be added, %d updated, and %d removed; %d listed, %d unchanged, %d failed. Nothing was written.",
+			folder, plural(res.Added, "PDF", "PDFs"), res.Updated, res.Removed, res.Listed, res.Unchanged, res.Failed)
+	}
+	extra := ""
+	if res.Renamed > 0 {
+		extra += " " + plural(res.Renamed, "PDF file was", "PDF files were") + " renamed for a new title."
+	}
+	if res.Adopted > 0 {
+		extra += " " + plural(res.Adopted, "PDF file was", "PDF files were") + " found and kept."
+	}
+	return fmt.Sprintf("Synced the Drive PDFs of %s into %s: %d listed, %d downloaded, %d unchanged, %d removed, %d failed.%s",
+		account, folder, res.Listed, res.Downloaded, res.Unchanged, res.Removed, res.Failed, extra)
 }
 
 // googleSummary is the one-line result of a sync.

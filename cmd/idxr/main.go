@@ -6,10 +6,10 @@
 // command brings a Gmail mailbox into a folder of files to index, the
 // sessions command manages the stored conversations, the web command keeps
 // local copies of web pages in a workspace, the google command keeps local
-// copies of the owned Google Docs in a workspace, the db command keeps a local
-// description of the schema of a PostgreSQL database in a workspace, the
-// contents command prints the table of contents of an index, and the cache
-// command lists the indexes and removes one.
+// copies of the owned Google Docs and Drive PDFs in a workspace, the db
+// command keeps a local description of the schema of a PostgreSQL database
+// in a workspace, the contents command prints the table of contents of an
+// index, and the cache command lists the indexes and removes one.
 package main
 
 import (
@@ -54,7 +54,7 @@ Usage:
   idxr workspace list|add|rename|remove|use  keep several named folders
   idxr sessions list|show|export|delete  manage the stored conversations
   idxr web add|remove|sync|status  keep local copies of web pages in a workspace
-  idxr google setup|sync|status  keep local copies of your Google Docs in a workspace
+  idxr google setup|sync|status  keep local copies of your Google Docs and Drive PDFs in a workspace
   idxr db setup|sync|status    keep a local description of a PostgreSQL schema in a workspace
   idxr contents [flags]        print the folders, files, and sections of the index
   idxr cache list|size|remove  see the index cache and remove one index
@@ -80,9 +80,9 @@ reads none and takes no --workspace or --folder, and only config set, mail
 setup, google setup, db setup, and workspace change it. contents only reads
 the index: it runs no indexing and opens no model. web writes the pages it
 fetches into the Web folder of the workspace, google the documents it
-exports into the Google Docs folder, and db the description of a database
-into the Database folder: the three places idxr writes inside a
-folder it indexes. db reads the database and never writes to it. The
+exports into the Google Docs folder and the PDFs it downloads into the
+Drive PDFs folder, and db the description of a database into the Database
+folder: the four places idxr writes inside a folder it indexes. db reads the database and never writes to it. The
 commands use the active workspace; --workspace NAME or IDXR_WORKSPACE
 selects another for a run, and --folder or IDXR_FOLDER gives a folder for a
 run, which wins over a workspace; web, google, db, sessions, and contents

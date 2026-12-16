@@ -1,10 +1,12 @@
 // Package gdocstest is a fake Google for tests: the consent page, the token
-// endpoint, and the five Drive calls the Google Docs source makes.
+// endpoint, and the Drive calls the Google Docs and Drive PDFs sources make.
 package gdocstest
 
 import (
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,10 +21,11 @@ import (
 	"idxr/internal/gdocs"
 )
 
-// The MIME type of a Google Doc, and of a Google Sheet.
+// The MIME type of a Google Doc, of a Google Sheet, and of a PDF.
 const (
 	DocMime   = "application/vnd.google-apps.document"
 	SheetMime = "application/vnd.google-apps.spreadsheet"
+	PDFMime   = "application/pdf"
 )
 
 // The credentials the fake accepts.
@@ -44,6 +47,16 @@ type Doc struct {
 	Trashed  bool
 	// Shared says the file is owned by someone else.
 	Shared bool
+	// Size and MD5 replace what the listing says of a file with content,
+	// which is otherwise measured from Body. NoChecksum leaves both out.
+	Size       string
+	MD5        string
+	NoChecksum bool
+}
+
+// PDF is an owned PDF in the root with this content.
+func PDF(id, name, body string) Doc {
+	return Doc{ID: id, Name: name, Modified: "2026-01-02T03:04:05.000Z", Body: body, Parents: []string{"root-id"}, Mime: PDFMime}
 }
 
 // Folder is one folder in the fake Drive.
@@ -322,6 +335,15 @@ func (s *Server) drive(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		w.Header().Set("Content-Type", r.URL.Query().Get("mimeType"))
 		fmt.Fprint(w, d.Body)
+	case strings.HasPrefix(path, "files/") && r.URL.Query().Get("alt") == "media":
+		d := s.Docs[strings.TrimPrefix(path, "files/")]
+		if d == nil || d.Mime == "" || d.Mime == DocMime {
+			// Drive refuses to download a Google Doc: it has to be exported.
+			Error(w, http.StatusForbidden, "fileNotDownloadable", "Only files with binary content can be downloaded")
+			return
+		}
+		w.Header().Set("Content-Type", d.Mime)
+		fmt.Fprint(w, d.Body)
 	case strings.HasPrefix(path, "files/"):
 		id := strings.TrimPrefix(path, "files/")
 		if id == "root" {
@@ -352,21 +374,38 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, write func(any)) {
 		}
 		sort.Strings(ids)
 	}
+	// The query names the one kind it asks for.
+	want := DocMime
+	if strings.Contains(r.URL.Query().Get("q"), "mimeType='"+PDFMime+"'") {
+		want = PDFMime
+	}
+	checksums := strings.Contains(r.URL.Query().Get("fields"), "md5Checksum")
 	for _, id := range ids {
 		d := s.Docs[id]
 		mime := d.Mime
 		if mime == "" {
 			mime = DocMime
 		}
-		if !s.IgnoreQuery && (mime != DocMime || d.Trashed || d.Shared) {
+		if !s.IgnoreQuery && (mime != want || d.Trashed || d.Shared) {
 			continue
 		}
 		link := d.Link
 		if link == "" {
 			link = "https://docs.google.com/document/d/" + d.ID + "/edit?usp=drivesdk"
 		}
-		files = append(files, map[string]any{"id": d.ID, "name": d.Name, "mimeType": mime, "modifiedTime": d.Modified,
-			"webViewLink": link, "parents": d.Parents, "trashed": d.Trashed, "ownedByMe": !d.Shared})
+		f := map[string]any{"id": d.ID, "name": d.Name, "mimeType": mime, "modifiedTime": d.Modified,
+			"webViewLink": link, "parents": d.Parents, "trashed": d.Trashed, "ownedByMe": !d.Shared}
+		if checksums && mime != DocMime && !d.NoChecksum {
+			sum := md5.Sum([]byte(d.Body))
+			f["size"], f["md5Checksum"] = strconv.Itoa(len(d.Body)), hex.EncodeToString(sum[:])
+			if d.Size != "" {
+				f["size"] = d.Size
+			}
+			if d.MD5 != "" {
+				f["md5Checksum"] = d.MD5
+			}
+		}
+		files = append(files, f)
 	}
 	start, _ := strconv.Atoi(r.URL.Query().Get("pageToken"))
 	out := map[string]any{"incompleteSearch": s.Incomplete}

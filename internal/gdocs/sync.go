@@ -17,14 +17,13 @@ const maxStreak = 5
 // run is one sync. It holds the state in memory, works on that, and writes
 // each change through as it is made; a dry run makes no change at all.
 type run struct {
-	ctx  context.Context
+	tree
 	opts Options
 	res  *Result
 	dry  bool
 
-	st    *state  // nil in a dry run of a folder with no state
-	dir   *folder // nil in a dry run of a workspace with no folder
-	drive *drive
+	st  *state  // nil in a dry run of a folder with no state
+	dir *folder // nil in a dry run of a workspace with no folder
 
 	rows   map[string]*docRow
 	order  []string          // document IDs, in the order first written
@@ -32,9 +31,6 @@ type run struct {
 	// accounted are the file names this run has dealt with: removed, left
 	// in place, or named in a problem. They are not strangers.
 	accounted map[string]bool
-
-	rootID  string
-	folders map[string]*driveFolder // by ID; a nil entry cannot be read
 
 	// failed counts the problems that are about a document, for the record
 	// of the last run. streak counts the failures in a row that say Drive
@@ -44,6 +40,20 @@ type run struct {
 	streak     int
 	// claimed are the files a dry run would take into the state.
 	claimed map[string]bool
+}
+
+// tree reads the Drive folder path of a file, reading each ancestor once a
+// run. Both the Docs pass and the PDF pass use one.
+type tree struct {
+	ctx   context.Context
+	drive *drive
+
+	rootID  string
+	folders map[string]*driveFolder // by ID; a nil entry cannot be read
+}
+
+func newTree(ctx context.Context, d *drive) tree {
+	return tree{ctx: ctx, drive: d, folders: map[string]*driveFolder{}}
 }
 
 // driveFolder is what the path of a document needs from one of its
@@ -104,9 +114,9 @@ func Sync(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	r := &run{
-		ctx: ctx, opts: opts, res: &res, dry: opts.DryRun,
-		drive: newDrive(ep.DriveURL, client, opts.Version, opts.Wait, tk.token, tk.scrub),
-		rows:  map[string]*docRow{}, byFile: map[string]string{}, folders: map[string]*driveFolder{}, claimed: map[string]bool{},
+		tree: newTree(ctx, newDrive(ep.DriveURL, client, opts.Version, opts.Wait, tk.token, tk.scrub)),
+		opts: opts, res: &res, dry: opts.DryRun,
+		rows: map[string]*docRow{}, byFile: map[string]string{}, claimed: map[string]bool{},
 		accounted: map[string]bool{},
 	}
 	// The grant must be the configured account's: the keyring entry is
@@ -226,7 +236,13 @@ func Sync(ctx context.Context, opts Options) (Result, error) {
 // damaged, or unreadable is left to the normal path, which reports it in its
 // own way.
 func refuseOtherAccount(ctx context.Context, dir, account string) error {
-	st, err := openStateReadOnly(dir)
+	return refuseOtherAccountOf(ctx, docsState, Folder, dir, account)
+}
+
+// refuseOtherAccountOf is refuseOtherAccount for the state of kind k in the
+// managed folder name.
+func refuseOtherAccountOf(ctx context.Context, k *stateKind, name, dir, account string) error {
+	st, err := openStateReadOnlyOf(k, dir)
 	if err != nil {
 		return nil
 	}
@@ -235,7 +251,7 @@ func refuseOtherAccount(ctx context.Context, dir, account string) error {
 	if err != nil || recorded == "" || strings.EqualFold(recorded, account) {
 		return nil
 	}
-	return &AccountError{Configured: account, Found: oneLine(recorded, 254), InState: true}
+	return &AccountError{Configured: account, Found: oneLine(recorded, 254), InState: true, Folder: name}
 }
 
 func (r *run) sync() error {
@@ -329,13 +345,31 @@ func (r *run) load() error {
 // listing is longer than a run reads: nothing may then be removed. An error
 // is a listing that failed, on any page.
 func (r *run) listing() (docs []driveFile, complete bool, err error) {
+	return r.listAll(docsListing, r.problem)
+}
+
+// listKind is what one listing asks Drive for, and how its problems name
+// the files.
+type listKind struct {
+	query, fields, mime string
+	// one and many name one listed file and several, as in "listed
+	// document has"; plural names them in "more than N documents".
+	one, many, plural string
+}
+
+var docsListing = listKind{query: listQuery, fields: listFields, mime: docMime,
+	one: "listed document has", many: "listed documents have", plural: "documents"}
+
+// listAll reads every page of the listing k, as listing does for the Google
+// Docs.
+func (t *tree) listAll(k listKind, problem func(string)) (docs []driveFile, complete bool, err error) {
 	complete = true
 	seen := map[string]bool{}
 	tokens := map[string]bool{}
 	token := ""
 	skipped := 0
 	for page := 1; ; page++ {
-		p, err := r.drive.list(r.ctx, token)
+		p, err := t.drive.list(t.ctx, k.query, k.fields, token)
 		if err != nil {
 			return nil, false, fmt.Errorf("the Drive listing failed, so nothing was changed: %w", err)
 		}
@@ -346,7 +380,7 @@ func (r *run) listing() (docs []driveFile, complete bool, err error) {
 			// The query asks for owned, non-trashed Google Docs. What comes
 			// back is checked again: a file of another kind, a trashed one,
 			// or one owned by someone else is never copied.
-			if f.MimeType != docMime || f.Trashed || (f.OwnedByMe != nil && !*f.OwnedByMe) {
+			if f.MimeType != k.mime || f.Trashed || (f.OwnedByMe != nil && !*f.OwnedByMe) {
 				continue
 			}
 			if !documentID.MatchString(f.ID) {
@@ -376,10 +410,10 @@ func (r *run) listing() (docs []driveFile, complete bool, err error) {
 		tokens[token] = true
 	}
 	if skipped > 0 {
-		r.problem(count(skipped, "listed document has", "listed documents have") + " an ID this tool does not accept, and was skipped.")
+		problem(count(skipped, k.one, k.many) + " an ID this tool does not accept, and was skipped.")
 	}
 	if !complete && len(docs) >= MaxDocuments {
-		r.problem(fmt.Sprintf("The account lists more than %d documents; the rest were not copied.", MaxDocuments))
+		problem(fmt.Sprintf("The account lists more than %d %s; the rest were not copied.", MaxDocuments, k.plural))
 	}
 	return docs, complete, nil
 }
@@ -433,7 +467,7 @@ func (r *run) removeAbsent(listed map[string]bool) error {
 // findRoot learns the ID of My Drive, so a path that ends there is told
 // from one that ends in a folder someone else shared. When Drive will not
 // name it, a folder with no parent is taken for it.
-func (r *run) findRoot() error {
+func (r *tree) findRoot() error {
 	f, err := r.drive.file(r.ctx, "root")
 	switch {
 	case err == nil && documentID.MatchString(f.ID):
@@ -446,7 +480,7 @@ func (r *run) findRoot() error {
 
 // folderInfo reads one ancestor, once a run. ok is false for a folder Drive
 // will not show, where the path ends.
-func (r *run) folderInfo(id string) (f *driveFolder, ok bool, err error) {
+func (r *tree) folderInfo(id string) (f *driveFolder, ok bool, err error) {
 	if f, known := r.folders[id]; known {
 		return f, f != nil, nil
 	}
@@ -468,7 +502,7 @@ func (r *run) folderInfo(id string) (f *driveFolder, ok bool, err error) {
 // from: the first parent ID in sorted order, then that folder's ancestors
 // up to My Drive. A document in the root, or one whose folder cannot be
 // read, is in "My Drive".
-func (r *run) path(d driveFile) (parent, path string, err error) {
+func (r *tree) path(d driveFile) (parent, path string, err error) {
 	parent = d.firstParent()
 	var names []string
 	atRoot := parent == ""

@@ -121,6 +121,43 @@ folder path SHALL be recorded in the state, not in the file.
 - **THEN** it appears through a hidden temporary file, mode 0600, renamed into
   place
 
+### Requirement: A download is checked before it is written
+
+The downloaded bytes SHALL match the MD5 Drive gives, and the size when given;
+a PDF Drive gives no MD5 for SHALL be reported and not downloaded. The file
+SHALL be put into place only while its name is still free, or still holds the
+recorded file with its recorded hash.
+
+#### Scenario: Bytes that are not Drive's
+
+- **WHEN** the downloaded bytes do not match Drive's MD5 or size
+- **THEN** nothing is written and the PDF is reported as failed
+
+#### Scenario: No MD5
+
+- **WHEN** Drive gives no MD5 for a PDF
+- **THEN** it is not downloaded and is reported as failed
+
+#### Scenario: A file takes the name during the download
+
+- **WHEN** a file appears at the name, or the recorded file is changed, while
+  the PDF downloads
+- **THEN** that file is left as it is and the PDF is reported as failed
+
+### Requirement: A record that missed its last write is repaired
+
+When a recorded PDF's local bytes differ from the recorded hash but their size
+and MD5 are exactly the ones Drive gives, as a run stopped between the file and
+its record leaves them, the sync SHALL record the file again without a download
+and without a write.
+
+#### Scenario: The record missed the last write
+
+- **WHEN** a recorded PDF's local bytes differ from the recorded hash and their
+  size and MD5 are Drive's
+- **THEN** the file is recorded again, nothing is downloaded or written, and
+  the PDF is not failed
+
 ### Requirement: Sync is incremental
 
 A sync SHALL skip a PDF only when Drive's md5, size, title, and Drive folder
@@ -331,7 +368,8 @@ the PDFs from Drive.
 The Docs pass and the PDF pass SHALL run independently. `--no-pdfs` SHALL skip
 the PDF pass and leave its folder, state, and files unchanged. A whole-side
 failure SHALL exit 1 but SHALL NOT cancel the other side; a failed PDF SHALL NOT
-fail the command.
+fail the command. A missing grant, a grant Google refuses, or a grant of
+another account is not one side's failure: it SHALL stop both passes.
 
 #### Scenario: A PDF failure
 
@@ -348,6 +386,12 @@ fail the command.
 - **WHEN** `google sync --no-pdfs` runs
 - **THEN** only the Docs pass runs, and the PDF folder, state, and files are
   unchanged
+
+#### Scenario: A refused grant
+
+- **WHEN** Google refuses the grant during the Docs pass
+- **THEN** the PDF pass does not run, the command exits 1, and no folder is
+  created or changed
 
 #### Scenario: A failed PDF is not a failed command
 

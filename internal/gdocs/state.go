@@ -83,9 +83,9 @@ var stateTypes = map[string]string{
 		OR length(link) > 8192 OR length(error) > 8192`,
 }
 
-// tableDDL is the statement that creates each table, as SQLite records it,
-// with its white space folded.
-var tableDDL = func() map[string]string {
+// tableDDLOf is the statement that creates each table of a schema, as
+// SQLite records it, with its white space folded.
+func tableDDLOf(schema string) map[string]string {
 	out := map[string]string{}
 	for _, stmt := range strings.Split(schema, ";") {
 		fields := strings.Fields(stmt)
@@ -94,12 +94,36 @@ var tableDDL = func() map[string]string {
 		}
 	}
 	return out
-}()
+}
 
-// state is the record of what the source keeps in one Google Docs folder.
+// stateKind is one of the two states the source keeps: the Google Docs
+// state and the Drive PDFs state. They share every rule and differ in the
+// file, the schema, and the name a message gives them.
+type stateKind struct {
+	// file is the name of the database, and damaged the prefix of a
+	// damaged copy moved aside.
+	file, damaged string
+	// label names the state in a message, such as "google state".
+	label string
+	// version is the schema version this build writes.
+	version int
+	schema  string
+	tables  map[string]string
+	types   map[string]string
+	ddl     map[string]string
+}
+
+// docsState is the state of the Google Docs folder.
+var docsState = &stateKind{
+	file: StateFile, damaged: damagedPrefix, label: "google state", version: stateVersion,
+	schema: schema, tables: stateTables, types: stateTypes, ddl: tableDDLOf(schema),
+}
+
+// state is the record of what the source keeps in one managed folder.
 type state struct {
 	db   *sql.DB
 	path string
+	kind *stateKind
 }
 
 // docRow is a written document, keyed by its Drive ID.
@@ -161,10 +185,20 @@ func interruptedDB(err error) bool {
 		(code&0xff == 8 && code>>8 == 3) // the same, when only the pieces are given
 }
 
-// damageError marks a state file that is to be replaced.
-type damageError struct{ err error }
+// damageError marks a state file that is to be replaced. label names the
+// state; empty is the Google Docs state.
+type damageError struct {
+	err   error
+	label string
+}
 
-func (e *damageError) Error() string { return "the google state is damaged: " + e.err.Error() }
+func (e *damageError) Error() string {
+	label := e.label
+	if label == "" {
+		label = docsState.label
+	}
+	return "the " + label + " is damaged: " + e.err.Error()
+}
 func (e *damageError) Unwrap() error { return e.err }
 
 func isDamage(err error) bool {
@@ -182,10 +216,16 @@ func IsDamaged(err error) bool { return isDamage(err) }
 // when the state is new. moved is the name the damaged file was given, or
 // "".
 func openState(dir string, now time.Time) (s *state, rebuilt bool, moved string, err error) {
-	path := filepath.Join(dir, StateFile)
+	return openStateOf(docsState, dir, now)
+}
+
+// openStateOf opens the state of kind k in the folder dir, as openState
+// does for the Google Docs state.
+func openStateOf(k *stateKind, dir string, now time.Time) (s *state, rebuilt bool, moved string, err error) {
+	path := filepath.Join(dir, k.file)
 	_, statErr := os.Lstat(path)
 	fresh := errors.Is(statErr, os.ErrNotExist)
-	s, err = openStateFile(path, true)
+	s, err = openStateFile(k, path, true)
 	if err == nil {
 		return s, fresh, "", nil
 	}
@@ -194,20 +234,20 @@ func openState(dir string, now time.Time) (s *state, rebuilt bool, moved string,
 		return nil, false, "", err
 	}
 	os.Remove(path + "-journal")
-	moved = damagedPrefix + now.UTC().Format("20060102T150405Z")
+	moved = k.damaged + now.UTC().Format("20060102T150405Z")
 	for i := 2; ; i++ {
 		if _, err := os.Lstat(filepath.Join(dir, moved)); errors.Is(err, os.ErrNotExist) {
 			break
 		}
 		if i > 1000 {
-			return nil, false, "", fmt.Errorf("move the damaged google state aside: too many damaged copies in %s", dir)
+			return nil, false, "", fmt.Errorf("move the damaged %s aside: too many damaged copies in %s", k.label, dir)
 		}
-		moved = damagedPrefix + now.UTC().Format("20060102T150405Z") + "-" + strconv.Itoa(i)
+		moved = k.damaged + now.UTC().Format("20060102T150405Z") + "-" + strconv.Itoa(i)
 	}
 	if err := os.Rename(path, filepath.Join(dir, moved)); err != nil {
-		return nil, false, "", fmt.Errorf("move the damaged google state aside: %w", err)
+		return nil, false, "", fmt.Errorf("move the damaged %s aside: %w", k.label, err)
 	}
-	s, err = openStateFile(path, true)
+	s, err = openStateFile(k, path, true)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -217,21 +257,26 @@ func openState(dir string, now time.Time) (s *state, rebuilt bool, moved string,
 // openStateReadOnly opens the state without writing anything and without
 // taking the lock. It returns errNoState when there is none.
 func openStateReadOnly(dir string) (*state, error) {
-	return openStateFile(filepath.Join(dir, StateFile), false)
+	return openStateReadOnlyOf(docsState, dir)
 }
 
-func openStateFile(path string, create bool) (*state, error) {
+// openStateReadOnlyOf opens the state of kind k as openStateReadOnly does.
+func openStateReadOnlyOf(k *stateKind, dir string) (*state, error) {
+	return openStateFile(k, filepath.Join(dir, k.file), false)
+}
+
+func openStateFile(k *stateKind, path string, create bool) (*state, error) {
 	info, err := os.Lstat(path)
 	existing := err == nil
 	switch {
 	case err == nil && !info.Mode().IsRegular():
-		return nil, fmt.Errorf("the google state %s is not a regular file", path)
+		return nil, fmt.Errorf("the %s %s is not a regular file", k.label, path)
 	case errors.Is(err, os.ErrNotExist) && !create:
 		return nil, errNoState
 	case errors.Is(err, os.ErrNotExist):
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
-			return nil, fmt.Errorf("create the google state: %w", err)
+			return nil, fmt.Errorf("create the %s: %w", k.label, err)
 		}
 		f.Close()
 	case err != nil:
@@ -240,9 +285,9 @@ func openStateFile(path string, create bool) (*state, error) {
 	// SQLite writes its journal beside the database and follows a link
 	// there, so a journal that is not a plain file is refused first.
 	if j, err := os.Lstat(path + "-journal"); err == nil && !j.Mode().IsRegular() {
-		return nil, fmt.Errorf("the google state journal %s-journal is not a regular file", path)
+		return nil, fmt.Errorf("the %s journal %s-journal is not a regular file", k.label, path)
 	}
-	if err := rollbackFormat(path, existing); err != nil {
+	if err := rollbackFormat(k, path, existing); err != nil {
 		return nil, err
 	}
 	if create {
@@ -257,7 +302,7 @@ func openStateFile(path string, create bool) (*state, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &state{db: db, path: path}
+	s := &state{db: db, path: path, kind: k}
 	if err := s.check(create); err != nil {
 		db.Close()
 		return nil, err
@@ -269,7 +314,7 @@ func openStateFile(path string, create bool) (*state, error) {
 // write-ahead log. This build never writes one, and opening one, even to
 // read, makes a log and a shared-memory file beside it. A state file that
 // already existed and is empty is damage.
-func rollbackFormat(path string, existing bool) error {
+func rollbackFormat(k *stateKind, path string, existing bool) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
 	if err != nil {
 		return err
@@ -279,12 +324,12 @@ func rollbackFormat(path string, existing bool) error {
 	n, _ := io.ReadFull(f, header[:])
 	if n == 0 {
 		if existing {
-			return &damageError{errors.New("it is empty")}
+			return &damageError{errors.New("it is empty"), k.label}
 		}
 		return nil // a new, empty file
 	}
 	if n < len(header) || header[18] != 1 || header[19] != 1 {
-		return &damageError{errors.New("it is not a database with a rollback journal")}
+		return &damageError{errors.New("it is not a database with a rollback journal"), k.label}
 	}
 	return nil
 }
@@ -300,45 +345,45 @@ func (s *state) check(create bool) error {
 			return fmt.Errorf("%w: %v", ErrInterrupted, err)
 		}
 		if damagedDB(err) {
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		return err
 	}
 	if tables == 0 {
 		if !create {
-			return &damageError{errors.New("it holds no tables")}
+			return &damageError{errors.New("it holds no tables"), s.kind.label}
 		}
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(schema); err != nil {
+		if _, err := tx.Exec(s.kind.schema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)`, metaVersion, strconv.Itoa(stateVersion)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)`, metaVersion, strconv.Itoa(s.kind.version)); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
-	if version, ok := s.version(); ok && version > stateVersion {
-		return &NewerStateError{Path: s.path, Found: version}
+	if version, ok := s.version(); ok && version > s.kind.version {
+		return &NewerStateError{Path: s.path, Found: version, Supported: s.kind.version, Label: s.kind.label}
 	}
 	if err := s.checkObjects(); err != nil {
 		return err
 	}
 	if _, ok := s.version(); !ok {
-		return &damageError{errors.New("it records no version")}
+		return &damageError{errors.New("it records no version"), s.kind.label}
 	}
 	var problem string
 	if err := s.db.QueryRow(`PRAGMA quick_check(1)`).Scan(&problem); err != nil {
 		if damagedDB(err) {
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		return err
 	}
 	if problem != "ok" {
-		return &damageError{errors.New(oneLine(problem, maxErrorRunes))}
+		return &damageError{errors.New(oneLine(problem, maxErrorRunes)), s.kind.label}
 	}
 	return nil
 }
@@ -365,7 +410,7 @@ func (s *state) checkObjects() error {
 	rows, err := s.db.Query(`SELECT type, name, coalesce(sql, '') FROM sqlite_master`)
 	if err != nil {
 		if damagedDB(err) {
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		return err
 	}
@@ -374,50 +419,50 @@ func (s *state) checkObjects() error {
 		var typ, name, ddl string
 		if err := rows.Scan(&typ, &name, &ddl); err != nil {
 			rows.Close()
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		switch {
-		case typ == "table" && stateTables[name] != "":
+		case typ == "table" && s.kind.tables[name] != "":
 			// The table is the one this build creates, statement for
 			// statement: one with the same columns and no primary key, or
 			// without a rowid, would fail every run and never be replaced.
-			if strings.Join(strings.Fields(ddl), " ") != tableDDL[name] {
+			if strings.Join(strings.Fields(ddl), " ") != s.kind.ddl[name] {
 				rows.Close()
-				return &damageError{fmt.Errorf("the table %s is not the one the google source creates", name)}
+				return &damageError{fmt.Errorf("the table %s is not the one this build creates for the %s", name, s.kind.label), s.kind.label}
 			}
 			seen[name] = true
 		case typ == "index" && strings.HasPrefix(name, "sqlite_autoindex_"):
 		default:
 			rows.Close()
-			return &damageError{fmt.Errorf("it holds a %s named %q that the google source does not create",
-				oneLine(typ, 20), oneLine(name, 60))}
+			return &damageError{fmt.Errorf("it holds a %s named %q that this build does not create for the %s",
+				oneLine(typ, 20), oneLine(name, 60), s.kind.label), s.kind.label}
 		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		if damagedDB(err) {
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		return err
 	}
-	if len(seen) != len(stateTables) {
-		return &damageError{errors.New("a table is missing")}
+	if len(seen) != len(s.kind.tables) {
+		return &damageError{errors.New("a table is missing"), s.kind.label}
 	}
-	for _, probe := range stateTables {
+	for _, probe := range s.kind.tables {
 		r, err := s.db.Query(probe)
 		if err != nil {
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		r.Close()
 	}
-	for table, query := range stateTypes {
+	for table, query := range s.kind.types {
 		var bad int
 		if err := s.db.QueryRow(query).Scan(&bad); err != nil {
-			return &damageError{err}
+			return &damageError{err, s.kind.label}
 		}
 		if bad > 0 {
-			return &damageError{fmt.Errorf("the table %s holds a value this build does not write", table)}
+			return &damageError{fmt.Errorf("the table %s holds a value this build does not write", table), s.kind.label}
 		}
 	}
 	return nil

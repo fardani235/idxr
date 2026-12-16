@@ -228,21 +228,27 @@ func parseHeader(data []byte) (title, link, path string, ok bool) {
 // false when there is none and create is false. An entry of that name that
 // is not a real folder is a *FolderError.
 func docsFolder(root string, create bool) (dir string, exists bool, err error) {
+	return managedFolder(root, Folder, create)
+}
+
+// managedFolder finds <root>/<name> as docsFolder finds the Google Docs
+// folder.
+func managedFolder(root, name string, create bool) (dir string, exists bool, err error) {
 	ws, err := os.OpenRoot(root)
 	if err != nil {
 		return "", false, err
 	}
 	defer ws.Close()
-	dir = filepath.Join(root, Folder)
-	info, err := ws.Lstat(Folder)
+	dir = filepath.Join(root, name)
+	info, err := ws.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		if !create {
 			return dir, false, nil
 		}
-		if err := ws.Mkdir(Folder, 0o700); err != nil {
+		if err := ws.Mkdir(name, 0o700); err != nil {
 			return "", false, fmt.Errorf("create %s: %w", dir, err)
 		}
-		info, err = ws.Lstat(Folder)
+		info, err = ws.Lstat(name)
 	}
 	if err != nil {
 		return "", false, err
@@ -255,46 +261,59 @@ func docsFolder(root string, create bool) (dir string, exists bool, err error) {
 	return dir, true, nil
 }
 
-// folder is the Google Docs folder. Every file operation goes through
-// root, so a symbolic link inside the folder cannot send a write or a
-// removal outside it, and a recorded name is checked before it is used.
+// folder is a managed folder: Google Docs or Drive PDFs. Every file
+// operation goes through root, so a symbolic link inside the folder cannot
+// send a write or a removal outside it, and a recorded name is checked
+// before it is used.
 type folder struct {
 	root *os.Root
+	// name is the folder's name in the workspace, gen the form of every
+	// file name the source writes there, and tool reports a hidden entry the
+	// source keeps there.
+	name string
+	gen  *regexp.Regexp
+	tool func(string) bool
 }
 
 // openFolder opens the Google Docs folder of the workspace at root. It is
 // opened through the workspace and then compared with the entry of that
 // name, so a link put there after docsFolder looked is not written through.
 func openFolder(root string) (*folder, error) {
+	return openManaged(root, Folder, generatedName, toolEntry)
+}
+
+// openManaged opens the managed folder name of the workspace at root, as
+// openFolder opens the Google Docs folder.
+func openManaged(root, name string, gen *regexp.Regexp, tool func(string) bool) (*folder, error) {
 	ws, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}
 	defer ws.Close()
-	sub, err := ws.OpenRoot(Folder)
+	sub, err := ws.OpenRoot(name)
 	if err != nil {
 		return nil, err
 	}
-	entry, err := ws.Lstat(Folder)
+	entry, err := ws.Lstat(name)
 	if err == nil {
 		var opened fs.FileInfo
 		if opened, err = sub.Stat("."); err == nil && (!entry.IsDir() || !os.SameFile(entry, opened)) {
-			err = &FolderError{Path: filepath.Join(root, Folder)}
+			err = &FolderError{Path: filepath.Join(root, name)}
 		}
 	}
 	if err != nil {
 		sub.Close()
 		return nil, err
 	}
-	return &folder{root: sub}, nil
+	return &folder{root: sub, name: name, gen: gen, tool: tool}, nil
 }
 
 func (f *folder) Close() error { return f.root.Close() }
 
-// still reports whether the Google Docs entry of the workspace at root is
+// still reports whether the folder's entry in the workspace at root is
 // still the real folder that was opened.
 func (f *folder) still(root string) error {
-	entry, err := os.Lstat(filepath.Join(root, Folder))
+	entry, err := os.Lstat(filepath.Join(root, f.name))
 	if err != nil {
 		return err
 	}
@@ -303,7 +322,7 @@ func (f *folder) still(root string) error {
 		return err
 	}
 	if !entry.IsDir() || !os.SameFile(entry, opened) {
-		return &FolderError{Path: filepath.Join(root, Folder)}
+		return &FolderError{Path: filepath.Join(root, f.name)}
 	}
 	return nil
 }
@@ -332,7 +351,7 @@ func (f *folder) present(name string) bool {
 // into place, so the indexer never sees half a document. The name must be
 // a generated one.
 func (f *folder) write(name string, data []byte) error {
-	if !generatedName.MatchString(name) {
+	if !f.gen.MatchString(name) {
 		return fmt.Errorf("refusing to write %q: it is not a document file name", name)
 	}
 	var rnd [8]byte
@@ -375,7 +394,7 @@ func (f *folder) write(name string, data []byte) error {
 // refused, so a state database edited by hand cannot remove anything else.
 // A file that is already gone is not an error.
 func (f *folder) remove(name string) error {
-	if !generatedName.MatchString(name) {
+	if !f.gen.MatchString(name) {
 		return fmt.Errorf("refusing to remove %q: it is not a document file name", name)
 	}
 	info, err := f.root.Lstat(name)
@@ -412,7 +431,7 @@ func (f *folder) names() (entries, temps []string, err error) {
 			case strings.HasPrefix(name, "."):
 				// A hidden entry of the tool's own is not a stranger; any
 				// other hidden entry is left and reported like a visible one.
-				if !toolEntry(name) {
+				if !f.tool(name) {
 					entries = append(entries, name)
 				}
 			default:

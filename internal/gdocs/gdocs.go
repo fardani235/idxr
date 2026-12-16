@@ -123,11 +123,22 @@ var ErrNoEmail = errors.New("Google returned no email address for the account")
 type NewerStateError struct {
 	Path  string
 	Found int
+	// Supported is the newest version this build reads, and Label names
+	// the state; zero values are those of the Google Docs state.
+	Supported int
+	Label     string
 }
 
 func (e *NewerStateError) Error() string {
-	return fmt.Sprintf("the google state %s has version %d, and this build reads up to version %d; use the newer idxr that wrote it",
-		e.Path, e.Found, stateVersion)
+	supported, label := e.Supported, e.Label
+	if supported == 0 {
+		supported = stateVersion
+	}
+	if label == "" {
+		label = docsState.label
+	}
+	return fmt.Sprintf("the %s %s has version %d, and this build reads up to version %d; use the newer idxr that wrote it",
+		label, e.Path, e.Found, supported)
 }
 
 // GrantError says Google refused the stored grant: the refresh token was
@@ -152,17 +163,24 @@ type AccountError struct {
 	// the grant or the state is for. InState says Found is the state's.
 	Configured, Found string
 	InState           bool
+	// Folder is the managed folder the state is in: Folder or PDFFolder.
+	// Empty is Folder.
+	Folder string
 }
 
 func (e *AccountError) Error() string {
 	if e.InState {
-		return "the documents in this folder were copied from " + e.Found + ", and the configured account is " + e.Configured
+		what := "documents"
+		if e.Folder == PDFFolder {
+			what = "PDFs"
+		}
+		return "the " + what + " in this folder were copied from " + e.Found + ", and the configured account is " + e.Configured
 	}
 	return "the stored grant is for " + e.Found + ", and the configured account is " + e.Configured
 }
 
-// FolderError says the Google Docs entry of the workspace is not a real
-// folder.
+// FolderError says the Google Docs or the Drive PDFs entry of the
+// workspace is not a real folder.
 type FolderError struct{ Path string }
 
 func (e *FolderError) Error() string {
@@ -244,8 +262,11 @@ type Options struct {
 	SaveRefreshToken func(token string) error
 	// DryRun lists and reports, and writes nothing at all.
 	DryRun bool
-	// Progress, when set, is called as documents are exported.
+	// Progress, when set, is called as documents are exported and PDFs
+	// downloaded.
 	Progress func(Progress)
+	// DownloadTimeout replaces PDFTimeout; a test sets it.
+	DownloadTimeout time.Duration
 
 	// Endpoints replace Google's addresses; a test sets them.
 	Endpoints Endpoints
@@ -269,8 +290,45 @@ func (o Options) now() time.Time {
 type Progress struct {
 	// Done is the number of documents asked for so far, of Total.
 	Done, Total int
-	// Title is the document being exported.
+	// Title is the document being exported, or the PDF being downloaded.
 	Title string
+	// PDF says the step is a PDF download.
+	PDF bool
+}
+
+// PDFResult is what a PDF sync did, or with DryRun what it would do.
+type PDFResult struct {
+	// Listed is the number of owned PDFs Drive listed. Each one is in
+	// exactly one of Downloaded, Unchanged, and Failed.
+	Listed int
+	// Downloaded is the number of PDFs whose bytes were downloaded and
+	// written: Added new ones and Updated existing ones.
+	Downloaded int
+	Added      int
+	Updated    int
+	// Unchanged is the number of PDFs whose bytes were not downloaded. It
+	// counts the Renamed files and the Adopted ones as well.
+	Unchanged int
+	// Renamed is the number of files given a new name for a new title.
+	Renamed int
+	// Removed is the number of PDF files removed.
+	Removed int
+	// Failed is the number of PDFs that could not be copied.
+	Failed int
+	// Adopted is the number of files taken into a state that did not
+	// record them.
+	Adopted int
+	// PDFs is the number of PDFs in the state after the run.
+	PDFs int
+	// Incomplete says the listing did not cover everything, so nothing was
+	// removed.
+	Incomplete bool
+	// Rebuilt says the run made a new state.
+	Rebuilt bool
+	// Problems are one line per PDF or file the run could not handle.
+	Problems []string
+	// Notes are things the person should know that are not problems.
+	Notes []string
 }
 
 // Result is what a sync did, or with DryRun what it would do.

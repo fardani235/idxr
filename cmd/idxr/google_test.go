@@ -87,8 +87,8 @@ func gdoc(id, name, body string) gdocstest.Doc {
 
 var (
 	googleSharedKeys = []string{"version", "command", "action", "ok", "folder", "problems", "error"}
-	googleSyncKeys   = append([]string{"listed", "exported", "unchanged", "removed", "failed", "dry_run"}, googleSharedKeys...)
-	googleStatusKeys = append([]string{"account", "documents", "last_sync", "last_error"}, googleSharedKeys...)
+	googleSyncKeys   = append([]string{"listed", "exported", "unchanged", "removed", "failed", "dry_run", "pdfs"}, googleSharedKeys...)
+	googleStatusKeys = append([]string{"account", "documents", "last_sync", "last_error", "pdfs"}, googleSharedKeys...)
 )
 
 func googleDoc(t *testing.T, stdout string, keys []string) map[string]any {
@@ -171,6 +171,8 @@ func TestGoogleUsageErrors(t *testing.T) {
 		{[]string{"google", "setup", "--workspace", "default"}, "setup takes no flag"},
 		{[]string{"google", "setup", "--json"}, "setup takes no flag"},
 		{[]string{"google", "setup", "--dry-run"}, "setup takes no flag"},
+		{[]string{"google", "setup", "--no-pdfs"}, "setup takes no flag"},
+		{[]string{"google", "status", "--no-pdfs"}, "--no-pdfs is only used with sync"},
 		{[]string{"google", "setup", "extra"}, "setup takes no argument"},
 	} {
 		for _, json := range []bool{false, true} {
@@ -577,12 +579,14 @@ func TestGoogleSyncAndStatus(t *testing.T) {
 	d, srv := newGoogleDesk(t)
 	d.grant(nil)
 	folder := d.googleFolder()
+	pdfFolder := filepath.Join(d.notes, gdocs.PDFFolder)
 
 	// Status before the first sync: zero counts, nothing created.
 	before := tree(t, d.notes)
 	r := d.run("google", "status")
 	wantStatus(t, r, exitOK)
-	want := "account     person@gmail.com\nfolder      " + folder + "\ndocuments   0\nlast sync   never; run idxr google sync\nlast error  none\n"
+	want := "account     person@gmail.com\nfolder      " + folder + "\ndocuments   0\nlast sync   never; run idxr google sync\nlast error  none\n" +
+		"pdf folder  " + pdfFolder + "\npdfs        0\npdf sync    never; run idxr google sync\npdf error   none\n"
 	if r.stdout != want || r.stderr != "" {
 		t.Fatalf("%q\n%q", r.stdout, r.stderr)
 	}
@@ -590,7 +594,8 @@ func TestGoogleSyncAndStatus(t *testing.T) {
 	wantStatus(t, r, exitOK)
 	doc := googleDoc(t, r.stdout, googleStatusKeys)
 	if doc["action"] != "status" || doc["ok"] != true || doc["account"] != googleAccount || doc["documents"] != 0.0 ||
-		doc["last_sync"] != "" || doc["last_error"] != "" || doc["folder"] != folder || doc["error"] != "" {
+		doc["last_sync"] != "" || doc["last_error"] != "" || doc["folder"] != folder || doc["error"] != "" ||
+		!reflect.DeepEqual(doc["pdfs"], map[string]any{"count": 0.0, "last_sync": "", "last_error": ""}) {
 		t.Fatalf("%v", doc)
 	}
 	if tree(t, d.notes) != before || len(srv.Requests()) != 0 {
@@ -603,7 +608,8 @@ func TestGoogleSyncAndStatus(t *testing.T) {
 	// A dry run reports and writes nothing.
 	r = d.run("google", "sync", "--dry-run")
 	wantStatus(t, r, exitOK)
-	if r.stdout != "Dry run for "+folder+": 2 documents would be added, 0 updated, and 0 removed; 2 listed, 0 unchanged, 0 failed. Nothing was written.\n" {
+	if r.stdout != "Dry run for "+folder+": 2 documents would be added, 0 updated, and 0 removed; 2 listed, 0 unchanged, 0 failed. Nothing was written.\n"+
+		"Dry run for "+pdfFolder+": 0 PDFs would be added, 0 updated, and 0 removed; 0 listed, 0 unchanged, 0 failed. Nothing was written.\n" {
 		t.Fatalf("%q", r.stdout)
 	}
 	if !strings.Contains(r.stderr, "idxr: checking "+folder) || tree(t, d.notes) != before {
@@ -620,7 +626,8 @@ func TestGoogleSyncAndStatus(t *testing.T) {
 	r = d.run("google", "sync")
 	wantStatus(t, r, exitOK)
 	noSecret(t, r)
-	if r.stdout != "Synced the Google Docs of person@gmail.com into "+folder+": 2 listed, 2 exported, 0 unchanged, 0 removed, 0 failed.\n" {
+	if r.stdout != "Synced the Google Docs of person@gmail.com into "+folder+": 2 listed, 2 exported, 0 unchanged, 0 removed, 0 failed.\n"+
+		"Synced the Drive PDFs of person@gmail.com into "+pdfFolder+": 0 listed, 0 downloaded, 0 unchanged, 0 removed, 0 failed.\n" {
 		t.Fatalf("%q", r.stdout)
 	}
 	for _, want := range []string{"idxr: syncing " + folder, "idxr: exporting 1 of 2: Alpha", "idxr: exporting 2 of 2: Beta"} {
@@ -631,13 +638,13 @@ func TestGoogleSyncAndStatus(t *testing.T) {
 	if got := d.googleFiles(); len(got) != 2 || !strings.HasPrefix(got[0], "alpha-") || !strings.HasPrefix(got[1], "beta-") {
 		t.Fatalf("files %v", got)
 	}
-	// The only change in the indexed folder is the managed folder.
+	// The only change in the indexed folder is the two managed folders.
 	entries, _ := os.ReadDir(d.notes)
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if !reflect.DeepEqual(names, []string{"Google Docs", "garden.md", "pricing.md", "scan.pdf"}) {
+	if !reflect.DeepEqual(names, []string{"Drive PDFs", "Google Docs", "garden.md", "pricing.md", "scan.pdf"}) {
 		t.Fatalf("the folder holds %v", names)
 	}
 
@@ -698,12 +705,19 @@ func TestGoogleFailures(t *testing.T) {
 	wantStatus(t, d.run("google", "sync"), exitOK)
 	files := d.googleFiles()
 
-	// Another run holds the lock.
+	// Another run holds the lock. The PDF pass still runs, and its summary
+	// is shown; the command fails.
 	if unlock := holdWebLock(t, filepath.Join(d.googleFolder(), ".idxr-google.lock")); unlock != nil {
 		r := d.run("google", "sync")
 		wantStatus(t, r, exitFailure)
-		if !strings.Contains(r.stderr, "Another google sync is writing this folder") || r.stdout != "" {
-			t.Fatalf("%s", r.stderr)
+		if !strings.Contains(r.stderr, "Another google sync is writing this folder") || !strings.HasPrefix(r.stdout, "Synced the Drive PDFs of") ||
+			strings.Count(r.stdout, "\n") != 1 {
+			t.Fatalf("%q %s", r.stdout, r.stderr)
+		}
+		r = d.run("google", "sync", "--no-pdfs")
+		wantStatus(t, r, exitFailure)
+		if r.stdout != "" {
+			t.Fatalf("%q", r.stdout)
 		}
 		r = d.run("google", "sync", "--json")
 		wantStatus(t, r, exitFailure)
@@ -899,8 +913,18 @@ func TestGoogleOutputIsSafeForATerminal(t *testing.T) {
 	bad.Parents = []string{"f"}
 	srv.Put(bad)
 	srv.Put(gdoc("b", "Beta"+evil, "x"))
+	// PDFs with the same names: one is written, one fails with a hostile
+	// answer, and a file of the person's own is in the way of a third.
+	evilPDF := gdocstest.PDF("pa", "Paper"+evil+".pdf", "%PDF"+evil)
+	evilPDF.Parents = []string{"f"}
+	srv.Put(evilPDF)
+	srv.Put(gdocstest.PDF("pb", "Broken"+evil+".pdf", "%PDF b"))
+	srv.Put(gdocstest.PDF("pc", "Blocked"+evil+".pdf", "%PDF c"))
+	os.MkdirAll(filepath.Join(d.notes, gdocs.PDFFolder), 0o700)
+	os.WriteFile(filepath.Join(d.notes, gdocs.PDFFolder, gdocs.PDFFileName("Blocked"+evil+".pdf", "pc")), []byte("mine"), 0o600)
+	os.WriteFile(filepath.Join(d.notes, gdocs.PDFFolder, "mine\x1b[2J\nidxr: forged.pdf"), []byte("x"), 0o600)
 	srv.Before = func(w http.ResponseWriter, q *http.Request) bool {
-		if q.URL.Path == "/drive/v3/files/b/export" {
+		if q.URL.Path == "/drive/v3/files/b/export" || (q.URL.Path == "/drive/v3/files/pb" && q.URL.Query().Get("alt") == "media") {
 			gdocstest.Error(w, 403, "nope"+evil, "refused"+evil)
 			return true
 		}
@@ -927,7 +951,7 @@ func TestGoogleOutputIsSafeForATerminal(t *testing.T) {
 		}
 		if wantsJSON(args) {
 			document(t, r.stdout)
-		} else if strings.Count(r.stdout, "\n") > 5 {
+		} else if strings.Count(r.stdout, "\n") > 9 {
 			t.Errorf("%q: standard output has too many lines: %q", args, r.stdout)
 		}
 	}
@@ -1023,7 +1047,7 @@ func TestAFolderWithBothManagedFoldersIsAccepted(t *testing.T) {
 	gsrv.Put(gdoc("a", "Alpha", "one"))
 	wantStatus(t, d.run("web", "add", s.url("/a")), exitOK)
 	wantStatus(t, d.run("web", "sync"), exitOK)
-	wantStatus(t, d.run("google", "sync"), exitOK)
+	wantStatus(t, d.run("google", "sync", "--no-pdfs"), exitOK)
 	// The indexed folder gained Web, Google Docs, and nothing else.
 	entries, _ := os.ReadDir(d.notes)
 	var names []string
@@ -1032,6 +1056,28 @@ func TestAFolderWithBothManagedFoldersIsAccepted(t *testing.T) {
 	}
 	if !reflect.DeepEqual(names, []string{"Google Docs", "Web", "garden.md", "pricing.md", "scan.pdf"}) {
 		t.Fatalf("the folder holds %v", names)
+	}
+	for _, args := range [][]string{{"config"}, {"index"}, {"web", "status"}, {"google", "status"}} {
+		wantStatus(t, d.run(args...), exitOK)
+	}
+	// The PDF pass adds Drive PDFs and its hidden files, and nothing else.
+	gsrv.Put(gdocstest.PDF("p", "Paper.pdf", "%PDF-1.4 a paper"))
+	wantStatus(t, d.run("google", "sync"), exitOK)
+	names = nil
+	entries, _ = os.ReadDir(d.notes)
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !reflect.DeepEqual(names, []string{"Drive PDFs", "Google Docs", "Web", "garden.md", "pricing.md", "scan.pdf"}) {
+		t.Fatalf("the folder holds %v", names)
+	}
+	inside, _ := os.ReadDir(filepath.Join(d.notes, gdocs.PDFFolder))
+	var pdfNames []string
+	for _, e := range inside {
+		pdfNames = append(pdfNames, e.Name())
+	}
+	if !reflect.DeepEqual(pdfNames, []string{".idxr-drive-pdfs.db", ".idxr-drive-pdfs.lock", gdocs.PDFFileName("Paper.pdf", "p")}) {
+		t.Fatalf("Drive PDFs holds %v", pdfNames)
 	}
 	for _, args := range [][]string{{"config"}, {"index"}, {"web", "status"}, {"google", "status"}} {
 		wantStatus(t, d.run(args...), exitOK)
@@ -1141,11 +1187,17 @@ func TestReadmeGoogleSection(t *testing.T) {
 	}
 	// The lines the README shows are the ones the program writes.
 	const folder = "/home/you/notes/Google Docs"
+	const pdfFolder = "/home/you/notes/Drive PDFs"
 	for _, want := range []string{
 		googleSummary("you@gmail.com", folder, gdocs.Result{Listed: 12, Exported: 12, Added: 12}, false),
 		googleSummary("you@gmail.com", folder, gdocs.Result{Listed: 12, Added: 1, Updated: 2, Removed: 1, Unchanged: 9}, true),
 		"Google Docs is set up for you@gmail.com. The client secret and the refresh token are in the keyring. Run idxr google sync next.",
-		"account     you@gmail.com\nfolder      " + folder + "\ndocuments   12\nlast sync   2026-12-13 09:05:12 +0000\nlast error  none\n",
+		"account     you@gmail.com\nfolder      " + folder + "\ndocuments   12\nlast sync   2026-12-13 09:05:12 +0000\nlast error  none\n" +
+			"pdf folder  " + pdfFolder + "\npdfs        3\npdf sync    2026-12-13 09:05:14 +0000\npdf error   none\n",
+		googleSummary("you@gmail.com", folder, gdocs.Result{Listed: 12, Exported: 12, Added: 12}, false) + "\n" +
+			googlePDFSummary("you@gmail.com", pdfFolder, gdocs.PDFResult{Listed: 3, Downloaded: 3, Added: 3}, false),
+		googleSummary("you@gmail.com", folder, gdocs.Result{Listed: 12, Added: 1, Updated: 2, Removed: 1, Unchanged: 9}, true) + "\n" +
+			googlePDFSummary("you@gmail.com", pdfFolder, gdocs.PDFResult{Listed: 3, Added: 1, Downloaded: 1, Unchanged: 2}, true),
 		"```markdown\n# Quarterly Plan\n\nDrive: https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit?usp=drivesdk\n\n" +
 			"Folder: My Drive / Plans / 2026\n\nThe text of the document, as Drive exports it.\n```",
 	} {
@@ -1158,8 +1210,11 @@ func TestReadmeGoogleSection(t *testing.T) {
 		".idxr-google.db", ".idxr-google.lock", ".idxr-google.db.damaged-<time>", "drive.readonly", "Desktop app", "**External**",
 		"publish it to production", "unverified", "restricted-scope policy", "seven days", "read all of your Drive",
 		"Google Workspace administrator may\n  block the app", "google-client-secret:<address>", "google-refresh-token:<address>",
-		"`doc-…`", "My Drive", "first parent ID in sorted\norder", "10 MB", "`Retry-After`", "no file, no\nrecord, no folder, and no lock",
+		"`doc-…`", "My Drive", "first parent ID in sorted\norder", "10 MB", "`Retry-After`", "no file, no record, no folder, and no lock",
 		"`idxr google --help`", "not a setup", "PKCE", "`state`",
+		"### Drive PDFs", "`--no-pdfs`", ".idxr-drive-pdfs.db", ".idxr-drive-pdfs.lock", ".idxr-drive-pdfs.db.damaged-<time>",
+		"256 MiB", "15 minutes", "`no_text`", "no OCR", "SHA-256", "size and MD5", "**you own**", "PDFs shared with you",
+		"The two passes are independent", "A refused grant stops both", "\"pdfs\":{", "`Drive PDFs/report-1a2b3c4d.pdf`",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the Google Docs section lacks %q", want)
@@ -1168,13 +1223,15 @@ func TestReadmeGoogleSection(t *testing.T) {
 	// The README names both places where it says where idxr writes, the
 	// storage table has the rows, and the command list has the command.
 	for _, want := range []string{
-		"The three places it writes inside a workspace are the `Web` folder of\n  `idxr web`, the `Google Docs` folder of `idxr google`, and the `Database`\n  folder of `idxr db`",
+		"The four places it writes inside a workspace are the `Web` folder of\n  `idxr web`, the `Google Docs` and `Drive PDFs` folders of `idxr google`,\n  and the `Database` folder of `idxr db`",
 		"only `idxr web`, `idxr google`, and `idxr db` write inside a\n  workspace",
 		"Three commands are the exception to both rules",
 		"`web` is one of the three commands that write inside a folder idxr indexes",
-		"The `Web` folder, the `Google Docs`\nfolder, and the `Database` folder are the three places idxr writes inside a\nfolder it indexes",
+		"The `Web` folder, the `Google Docs`\nfolder, the `Drive PDFs` folder, and the `Database` folder are the four\nplaces idxr writes inside a folder it indexes",
 		"| Google Docs | `Google Docs` inside the workspace's folder",
 		"| The record of the copied documents | `.idxr-google.db`",
+		"| Drive PDFs | `Drive PDFs` inside the workspace's folder",
+		"| The record of the copied PDFs | `.idxr-drive-pdfs.db`",
 		"| Google client secret and refresh token | the operating system keyring",
 		"`IDXR_GOOGLE_CLIENT_ID` | `--google-client-id` | `google.client_id`",
 		"`IDXR_GOOGLE_ACCOUNT` | `--google-account` | `google.account`",
@@ -1185,13 +1242,14 @@ func TestReadmeGoogleSection(t *testing.T) {
 		}
 	}
 	for _, old := range []string{"The one place it writes inside a workspace", "is the one place idxr\nwrites inside", "is the one command that writes inside",
+		"three places idxr writes", "The three places it writes", "Slides, PDFs, or Word files",
 		"One command is the exception to both rules"} {
 		if strings.Contains(string(readme), old) {
 			t.Errorf("the README still says %q", old)
 		}
 	}
 	// The help of the program and of web say the same.
-	if strings.Contains(webHelp, "the one place") || !strings.Contains(webHelp, "one of the three places") {
+	if strings.Contains(webHelp, "the one place") || !strings.Contains(webHelp, "one of the four places") {
 		t.Error("idxr web --help still names one place")
 	}
 
@@ -1257,9 +1315,9 @@ func TestHeadlessGoogle(t *testing.T) {
 	if exists(filepath.Join(m.notes, "Google Docs")) {
 		t.Fatal("a refused run made the folder")
 	}
-	// The usage text of idxr names the command and the three places.
+	// The usage text of idxr names the command and the four places.
 	r = m.run("", "--help")
-	for _, want := range []string{"idxr google setup|sync|status", "./google", "the three places idxr writes inside a\nfolder it indexes", "idxr\ngoogle --help"} {
+	for _, want := range []string{"idxr google setup|sync|status", "./google", "the four places idxr writes inside a folder it indexes", "idxr\ngoogle --help"} {
 		if !strings.Contains(r.stdout+r.stderr, want) {
 			t.Errorf("idxr --help lacks %q", want)
 		}

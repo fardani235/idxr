@@ -764,11 +764,12 @@ func TestCheckFolderRefusesAFolderThatHoldsTheStateDirectory(t *testing.T) {
 // CheckFolder no longer says that nothing is written inside it.
 func TestCheckFolderAcceptsTheManagedSourceFolders(t *testing.T) {
 	w := newWorld(t)
-	for dir, state := range map[string]string{"Web": ".idxr-web.db", "Google Docs": ".idxr-google.db"} {
+	for dir, state := range map[string]string{"Web": ".idxr-web.db", "Google Docs": ".idxr-google.db",
+		"Drive PDFs": ".idxr-drive-pdfs.db", "Database": ".idxr-db.db"} {
 		if err := os.MkdirAll(filepath.Join(w.notes, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{state, "a-page-0123abcd.md"} {
+		for _, name := range []string{state, "a-page-0123abcd.md", "a-paper-0123abcd.pdf"} {
 			if err := os.WriteFile(filepath.Join(w.notes, dir, name), []byte("# A\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -789,7 +790,7 @@ func TestCheckFolderAcceptsTheManagedSourceFolders(t *testing.T) {
 	if strings.Contains(comment, "never writes inside the indexed folder") {
 		t.Error("the comment still says nothing is written inside the indexed folder")
 	}
-	for _, want := range []string{"Web", "Google Docs"} {
+	for _, want := range []string{"Web", "Google Docs", "Drive PDFs", "Database"} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("the comment does not name %s", want)
 		}
