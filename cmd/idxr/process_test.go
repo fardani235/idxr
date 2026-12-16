@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -114,8 +115,9 @@ func newMachine(t *testing.T, notes func(dir string), configure func(*config.Con
 
 // proc is one running command.
 type proc struct {
-	cmd            *exec.Cmd
-	stdout, stderr bytes.Buffer
+	cmd *exec.Cmd
+	// The buffers are read while the process writes to them.
+	stdout, stderr syncBuffer
 }
 
 // start runs the binary with no terminal: standard input is stdin, or empty.
@@ -1000,5 +1002,168 @@ func TestReadmeConfigSection(t *testing.T) {
 	saved, _, err := config.Load(filepath.Join(m.base, "config", "idxr", "config.json"))
 	if err != nil || saved.Chat.Backend != config.ChatLocal || saved.Chat.LocalModel != "llama3.2" || saved.Folder != m.notes {
 		t.Fatalf("%+v %v", saved, err)
+	}
+}
+
+// watch-mode 2.5: the real binary watching, stopped by real signals: while
+// idle, during a run, and by a second signal while a run is stopping.
+func TestHeadlessWatch(t *testing.T) {
+	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10), llmtest.EmbedModel("nomic-embed-text:latest"))
+	defer srv.Close()
+	m := newMachine(t, func(dir string) {
+		os.WriteFile(filepath.Join(dir, "pricing.md"), []byte(pricingNote), 0o644)
+	}, func(c *config.Config) {
+		c.Chat.Backend = config.ChatLocal
+		c.Chat.LocalModel = "qwen-test"
+		c.Local.URL = srv.URL
+		c.Search.Mode = config.SearchHybrid
+		c.Search.EmbeddingModel = "nomic-embed-text"
+	})
+
+	// Idle: SIGINT exits 130 with the stopped event last.
+	p := m.start("", "watch", "--json")
+	until(t, "the first run", func() bool { return strings.Count(p.stdout.String(), `"event":"run"`) == 1 })
+	if err := p.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	r := m.wait(p)
+	wantStatus(t, r, 130)
+	if got := eventNames(events(t, r.stdout)); strings.Join(got, " ") != "ready run stopped" {
+		t.Fatalf("events %v\n%s", got, r.stderr)
+	}
+
+	// During a run: a change starts a run that blocks on the embedding
+	// service; SIGTERM cancels it, reports it, and exits 143.
+	p = m.start("", "watch", "--json")
+	until(t, "the first run", func() bool { return strings.Count(p.stdout.String(), `"event":"run"`) == 1 })
+	srv.Set(func(s *llmtest.Server) { s.BlockEmbed = true })
+	calls := srv.Count("/api/embed")
+	os.WriteFile(filepath.Join(m.notes, "garden.md"), []byte(gardenNote), 0o644)
+	until(t, "the embedding request", func() bool { return srv.Count("/api/embed") > calls })
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	r = m.wait(p)
+	wantStatus(t, r, 143)
+	list := events(t, r.stdout)
+	if got := eventNames(list); strings.Join(got, " ") != "ready run run stopped" {
+		t.Fatalf("events %v\n%s", got, r.stderr)
+	}
+	if list[2]["cancelled"] != true || list[2]["error"] == "" {
+		t.Fatalf("cancelled run %v", list[2])
+	}
+	if !strings.Contains(r.stderr, "Indexing was cancelled. The previous index is still in use") {
+		t.Fatalf("%s", r.stderr)
+	}
+	// The previous index still answers.
+	srv.Set(func(s *llmtest.Server) { s.BlockEmbed = false })
+	r = m.run("", "ask", "--no-index", "--quiet", "what is the pricing floor")
+	wantStatus(t, r, exitOK)
+	if !strings.Contains(r.stdout, "pricing.md lines") {
+		t.Fatalf("answer after the cancel:\n%s", r.stdout)
+	}
+	srv.Set(func(s *llmtest.Server) { s.BlockEmbed = true })
+
+	// Two signals during a run: status 130 and nothing hangs. The direct
+	// immediate-exit path of the second signal is proved separately by
+	// TestSecondSignalEndsTheProcessAtOnce.
+	os.WriteFile(filepath.Join(m.notes, "bread.md"), []byte(gardenNote), 0o644)
+	calls = srv.Count("/api/embed")
+	p = m.start("", "watch")
+	until(t, "the embedding request", func() bool { return srv.Count("/api/embed") > calls })
+	p.cmd.Process.Signal(syscall.SIGINT)
+	p.cmd.Process.Signal(syscall.SIGINT)
+	r = m.wait(p)
+	if r.status != 130 {
+		t.Fatalf("status %d\n%s", r.status, r.stderr)
+	}
+	srv.Set(func(s *llmtest.Server) { s.BlockEmbed = false })
+}
+
+// watch-mode 2.6: the commands of the README's watch section run as written,
+// and its JSON examples have the keys the program writes.
+func TestReadmeWatchSection(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(readme), "\n## Watching a folder\n")
+	if !found {
+		t.Fatal("the README has no watch section")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	blocks := func(lang string) []string {
+		var out []string
+		rest := section
+		for {
+			_, after, ok := strings.Cut(rest, "```"+lang+"\n")
+			if !ok {
+				return out
+			}
+			body, tail, _ := strings.Cut(after, "```")
+			out = append(out, strings.TrimSpace(body))
+			rest = tail
+		}
+	}
+	m := newMachine(t, fixtureNotes(t), nil)
+	if err := os.Symlink(m.bin, filepath.Join(m.base, "idxr")); err != nil {
+		t.Fatal(err)
+	}
+	commands := blocks("sh")
+	if len(commands) != 2 {
+		t.Fatalf("found %d commands", len(commands))
+	}
+	outputs := map[string]string{}
+	for _, command := range commands {
+		cmd := exec.Command("sh", "-c", "exec "+command)
+		cmd.Env, cmd.Dir = m.env, m.base
+		var stdout, stderr syncBuffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		until(t, command+" to run once", func() bool { return strings.Contains(stderr.String(), "idxr: Indexed ") })
+		cmd.Process.Signal(syscall.SIGINT)
+		err := cmd.Wait()
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+			t.Errorf("%s: %v\n%s", command, err, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "idxr: watching ") {
+			t.Errorf("%s: no start line\n%s", command, stderr.String())
+		}
+		outputs[command] = stdout.String()
+	}
+	if outputs["./idxr watch"] != "" {
+		t.Errorf("text mode wrote %q", outputs["./idxr watch"])
+	}
+	real := events(t, outputs["./idxr watch --json"])
+	shown := blocks("json")
+	if len(shown) != 3 || len(real) != 3 {
+		t.Fatalf("README %d examples, program %d events", len(shown), len(real))
+	}
+	for i := range shown {
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(shown[i]), &ev); err != nil {
+			t.Fatalf("%v: %s", err, shown[i])
+		}
+		if a, b := strings.Join(keysOf(ev), " "), strings.Join(keysOf(real[i]), " "); a != b || ev["event"] != real[i]["event"] {
+			t.Errorf("event %d: README %s (%v), program %s (%v)", i, a, ev["event"], b, real[i]["event"])
+		}
+	}
+	for _, want := range []string{"5 minutes", "half a second", "idxr cache remove", "130 or 143", "fs.inotify.max_user_watches"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the section lacks %q", want)
+		}
+	}
+	whole := string(readme)
+	for _, want := range []string{
+		"With `--json`, each command except `watch` writes exactly one document",
+		"`index`, `ask`, `doctor`, and `watch` take only `--workspace` and `--folder`",
+		"`index`, `ask`,\n`doctor`, `config`, `contents`, and `watch` take `--workspace NAME`",
+		"the argument of `index` or `watch`",
+	} {
+		if !strings.Contains(whole, want) {
+			t.Errorf("the README lacks %q", want)
+		}
 	}
 }

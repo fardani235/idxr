@@ -9,7 +9,8 @@
 // copies of the owned Google Docs and Drive PDFs in a workspace, the db
 // command keeps a local description of the schema of a PostgreSQL database
 // in a workspace, the contents command prints the table of contents of an
-// index, and the cache command lists the indexes and removes one.
+// index, the watch command keeps an index up to date while its folder is
+// edited, and the cache command lists the indexes and removes one.
 package main
 
 import (
@@ -57,6 +58,7 @@ Usage:
   idxr google setup|sync|status  keep local copies of your Google Docs and Drive PDFs in a workspace
   idxr db setup|sync|status    keep a local description of a PostgreSQL schema in a workspace
   idxr contents [flags]        print the folders, files, and sections of the index
+  idxr watch [flags] [folder]  keep the index up to date while the folder is edited
   idxr cache list|size|remove  see the index cache and remove one index
 
 With no configuration, idxr opens a setup screen and indexes nothing until
@@ -69,11 +71,12 @@ one is resumed, exported, or deleted. ctrl+o opens the contents screen: the
 folders, files, and sections of the index, to browse, open, and ask about.
 
 index, ask, doctor, config, mail, workspace, sessions, web, google, db,
-contents, and cache run without a terminal, except google setup, which needs
-one, and are commands only as the first argument; a folder with one of those
-names is given as ./index, ./ask, ./doctor, ./config, ./mail, ./workspace,
-./sessions, ./web, ./google, ./db, ./contents, or ./cache. index, ask, web,
-google sync, google status, db sync, db status, and contents need a saved
+contents, watch, and cache run without a terminal, except google setup, which
+needs one, and are commands only as the first argument; a folder with one of
+those names is given as ./index, ./ask, ./doctor, ./config, ./mail,
+./workspace, ./sessions, ./web, ./google, ./db, ./contents, ./watch, or
+./cache. index, ask, web, google sync, google status, db sync, db status,
+contents, and watch need a saved
 configuration: the one the setup screen saves, or one written with idxr
 config set or idxr workspace add. doctor and config run without one, cache
 reads none and takes no --workspace or --folder, and only config set, mail
@@ -92,7 +95,8 @@ see idxr ask --help. The commands also read settings from IDXR_ variables;
 the terminal chat does not. See idxr index --help, idxr ask --help, idxr
 doctor --help, idxr config --help, idxr mail --help, idxr workspace --help,
 idxr sessions --help, idxr web --help, idxr
-google --help, idxr db --help, idxr contents --help, and idxr cache --help.
+google --help, idxr db --help, idxr contents --help, idxr watch --help, and
+idxr cache --help.
 
 Flags:
 `)

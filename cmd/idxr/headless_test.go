@@ -1036,6 +1036,7 @@ func TestCommandsRefuseAnUnconfirmedRemoteConfiguration(t *testing.T) {
 	refused("no index", "index")
 	refused("no index", "ask", "pricing floor")
 	refused("no index", "ask", "--no-index", "pricing floor")
+	refused("no index", "watch")
 	// Nothing at all was written: not in the folder, and no index either.
 	if after := tree(t, d.base); after != before {
 		t.Fatalf("a refused run wrote something:\n%s\n---\n%s", before, after)
@@ -1050,6 +1051,7 @@ func TestCommandsRefuseAnUnconfirmedRemoteConfiguration(t *testing.T) {
 	refused("local index", "index")
 	refused("local index", "ask", "pricing floor")
 	refused("local index", "ask", "--no-index", "pricing floor")
+	refused("local index", "watch")
 
 	// The setup screen confirms. From then on the commands run and reach
 	// the endpoint with the key.

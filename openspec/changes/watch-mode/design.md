@@ -63,9 +63,13 @@ At startup, watch opens the shared session through the existing open path. That
 applies the configuration, workspace, folder, and egress checks before any
 watcher is created. It keeps that session open for the lifetime of the watch
 process, as the terminal chat does, and closes it on exit. The settings are
-read once; restarting watch applies a changed configuration. Each run uses the
-session's existing indexer, so it sees the same index handle, embedding client,
-egress log, and `e.ctx` cancellation as `idxr index`.
+read once; restarting watch applies a changed configuration. Before each run,
+watch compares the session's open root with the directory now at the watched
+path; if the folder was removed and replaced, it closes the session and opens
+another one for the same path with the settings captured at start. If the
+folder is missing or is not a directory, the run fails and watch keeps waiting.
+Each run uses the session's existing indexer, so it sees the same index handle,
+embedding client, egress log, and `e.ctx` cancellation as `idxr index`.
 
 A failure of the initial checks exits before watching and writes no state. A
 failure of a later run is reported as a failed run; watch continues waiting,
@@ -121,12 +125,19 @@ The platform layer uses native kernel notifications:
 
 The controller walks the root and its visible subdirectories when it starts and
 after a directory creation, removal, or rename event, adding new directories
-and dropping stale ones. Visible means the same rule as the indexer: a name
-that does not start with a dot and is not a symbolic link. Events for hidden
-paths are ignored. A directory that cannot be added to the watch set causes one
-warning until it can be watched again; the periodic scan still covers it. A
-watch setup failure at startup, such as inotify watch exhaustion, is reported as
-a warning and leaves the process running with periodic scans only.
+and dropping stale ones. Every path check and directory listing goes through
+an `os.Root` of the watched folder and checks each path component with Lstat,
+so a directory swapped for a symbolic link cannot make the watcher look outside
+the root. Visible means the same rule as the indexer: a name that does not
+start with a dot and is not a symbolic link. Events for hidden paths are
+ignored. The controller also keeps the set of visible supported files last
+known in the folder, so a link put in place of an indexed file schedules a run
+even on backends that watch only directories; a new link at a name that was
+never a supported file does not. A directory that cannot be added to the watch
+set causes one warning until it can be watched again; the periodic scan still
+covers it. A watch setup failure at startup, such as inotify watch exhaustion,
+is reported as a warning and leaves the process running with periodic scans
+only.
 
 The periodic timer lives beside the event timer in the run loop, and there is
 no separate polling interval: the 5-minute periodic scan is the fallback. After
@@ -237,3 +248,67 @@ None. The feature is additive: an installation without `idxr watch` behaves as
 before, the configuration file and index schema do not change, and no data is
 migrated. A rollback removes the command and its platform watcher files; the
 index remains usable by the existing commands.
+
+## Implementation Notes
+
+Decisions taken while applying the change, where the design left a choice
+open:
+
+- **N1. The periodic timer restarts after every run.** Every run is a full
+  incremental scan, so "5 minutes" is measured from the last run, not from
+  process start. A period that elapses during a run is owed: one follow-up
+  run starts after the debounce and counts as the periodic one, and the
+  watch set is walked again after it.
+- **N2. The follow-up run waits a full debounce.** After a run that saw
+  changes arrive, the next run starts 500 ms after the last of them, not
+  after "the remaining debounce period"; the watcher folds signals into one,
+  so a remaining period has no clock to be measured from.
+- **N3. Runs are synchronous with the loop.** `watch.Loop.Serve` calls the
+  run on its own goroutine, so runs cannot overlap by construction, and
+  watcher warnings are written between runs, never interleaved with a run's
+  lines.
+- **N4. The rebuild reason is cleared after each run.** `Session.Indexer`
+  passes `Session.Rebuilt` on every call; the watch clears it after each run
+  so later runs do not repeat "The index was rebuilt". The index's own
+  `MetaRebuildReason` keeps the reason until a run completes, so a failed or
+  cancelled first run still reports it next time.
+- **N5. Removal events are filtered by name.** The type of a removed entry is
+  unknown, so a removal is a change when the path was a watched (or
+  unwatchable) directory, the backend flags a directory, or the name has a
+  supported extension. A removed symbolic link named `x.md` therefore causes
+  one harmless incremental run.
+- **N6. kqueue watches supported files too.** Directory vnode events do not
+  report writes to a file in place, so on macOS and the BSDs each visible
+  `.md`/`.markdown`/`.pdf` file holds a descriptor with `NOTE_WRITE`,
+  `NOTE_EXTEND`, and `NOTE_ATTRIB`; a directory event re-lists that
+  directory and compares visible entries, so a hidden or unsupported entry
+  schedules nothing. Descriptors are opened with `O_NOFOLLOW|O_NONBLOCK`
+  (and `O_EVTONLY` on macOS) and type-checked with `fstat`.
+- **N7. Windows uses one non-recursive handle per visible directory**, opened
+  with `FILE_FLAG_OPEN_REPARSE_POINT` and refused when it is a reparse point,
+  so a junction or link is never watched, matching the other systems.
+- **N8. Watch failures are aggregated.** Each walk reports newly unwatchable
+  paths in one warning ("N paths cannot be watched, such as …"), and an
+  overflow is reported once per periodic walk, so watch exhaustion on a huge
+  tree cannot flood standard error.
+- **N9. A signal during startup** (while the session opens, e.g. waiting for
+  the write lock during an index upgrade) writes a `stopped` event with an
+  empty folder and exits 130 or 143, because the status is a signal status.
+- **N10. A broken event stream ends the watch.** When a `--json` event cannot
+  be written, the active run is cancelled and watch exits 1: nobody reads
+  the stream any more.
+- **N11. Cross-build coverage.** `internal/watch` builds and vets for linux,
+  darwin, freebsd, netbsd, openbsd, dragonfly, windows, plan9, solaris, and
+  js/wasm. The `idxr` binary itself does not build for dragonfly or plan9
+  because `modernc.org/sqlite` does not support them; that predates this
+  change.
+- **N12. Review fixes.** An independent review led to three changes. The
+  Windows backend services every directory handle from one I/O completion
+  port, with heap-allocated buffers and OVERLAPPED structures kept alive
+  until each read's completion arrives, instead of one blocked thread per
+  directory (which would hit the runtime's thread limit on a large tree, and
+  kept the kernel's write target on a movable goroutine stack). A "gone" event
+  for a path that is a real directory again re-watches it, which covers a
+  late event after a walk re-added the directory and a kqueue descriptor
+  number reused by a new watch. A directory is checked with `Lstat` before it
+  is listed, so a directory swapped for a link is dropped, not followed.

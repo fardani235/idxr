@@ -286,23 +286,24 @@ Flags go before the folder or the question. Both commands take `--workspace`,
 `--folder`, `--json`, and `--quiet`, and `ask` takes `--out` and `--force`;
 see `./idxr index --help` and `./idxr ask --help`. `--workspace` and a
 folder together are a usage error, because each names the corpus.
-`index`, `ask`, `doctor`, `config`, `mail`, `workspace`, and `contents` are
-commands only as the first argument, so a folder with one of those names is
+`index`, `ask`, `doctor`, `config`, `mail`, `workspace`, `contents`, and
+`watch` are commands only as the first argument, so a folder with one of those names is
 opened in the chat as `./idxr ./index`, `./idxr ./workspace`, or
 `./idxr ./contents`.
 
 ### Output for scripts
 
 Standard output carries only the result: the summary, the answer with its
-citations, or one JSON document. Progress, warnings, and errors go to standard
-error, so standard output is safe to redirect or pipe. `--quiet` silences
-progress, not results, warnings, or errors. The embedding estimate is a
-result: a run that is about to embed writes it to standard error with
-`--quiet` too. In the text form, `ask` writes
-nothing to standard output unless the status is 0, and never a partial answer.
+citations, the watch event lines, or one JSON document. Progress, warnings,
+and errors go to standard error, so standard output is safe to redirect or
+pipe. `--quiet` silences progress, not results, warnings, or errors. The
+embedding estimate is a result: a run that is about to embed writes it to
+standard error with `--quiet` too. In the text form, `ask` writes nothing to
+standard output unless the status is 0, and never a partial answer.
 
-With `--json`, each command writes exactly one document on one line, also
-when it fails:
+With `--json`, each command except `watch` writes exactly one document on one
+line, also when it fails; `watch` writes one JSON object per event on its own
+line, as described under [Watching a folder](#watching-a-folder):
 
 ```sh
 ./idxr index --json
@@ -449,9 +450,10 @@ own in the workspace; see [Google Docs](#google-docs). A seventh, `idxr contents
 prints the folders, files, and sections of the index and only reads it; see
 [Contents](#contents). An eighth, `idxr db`, keeps a local description of
 the schema of a PostgreSQL database in the workspace; see
-[PostgreSQL](#postgresql).
+[PostgreSQL](#postgresql). A ninth, `idxr watch`, keeps the index up to date
+while the folder is edited; see [Watching a folder](#watching-a-folder).
 
-The safety rules of the chat apply. `index` and `ask` write nothing inside
+The safety rules of the chat apply. `index`, `ask`, and `watch` write nothing inside
 the folder, refuse a folder that contains idxr's own cache, configuration, or
 state directory, and refuse a configuration that sends data off the machine unless
 it was confirmed in the setup screen on this machine for that folder; the
@@ -472,6 +474,92 @@ not confirmed, because it sends no note to a model and opens no index; see
 because it names an index and not a folder to read: the folder may be gone.
 It writes only when it removes an entry, and then only in the cache; see
 [The index cache](#the-index-cache).
+
+## Watching a folder
+
+`idxr watch` keeps the index of a workspace up to date while its folder is
+edited, so a question in the chat or from `idxr ask` does not wait for an
+index run first. It runs until it is stopped:
+
+```sh
+./idxr watch
+```
+
+```text
+idxr: watching /home/you/notes; press ctrl+c to stop
+idxr: Indexed /home/you/notes: 4 files with text, 12 passages (0 read, 6 unchanged, 0 removed), 2 problems.
+```
+
+It selects the folder as `idxr index` does: the active workspace, another
+with `--workspace NAME` or `IDXR_WORKSPACE`, or a folder for this run as the
+argument, with `--folder`, or in `IDXR_FOLDER`, which is not saved. It takes
+`--json` and `--quiet` as well. It applies the same checks before it watches
+anything: a missing configuration or workspace, an unusable folder, and a
+configuration that sends data off the machine without a confirmation all
+exit with status 1, and nothing is indexed or sent. The configuration is
+read once; restart watch to use a changed one.
+
+- **When it runs.** One incremental index when it starts, then one after
+  each burst of changes to `.md`, `.markdown`, and `.pdf` files, once no
+  change has come for half a second. Changes made during a run cause one
+  more run after it; two runs never happen at the same time. A run reads
+  only the files that changed and drops those that are gone, as
+  `idxr index` does.
+- **What it watches.** The folder and its subfolders, with the change
+  notifications of the system: inotify on Linux, kqueue on macOS and the
+  BSDs, and `ReadDirectoryChangesW` on Windows. Hidden entries, those whose
+  name starts with a dot, are not watched, and symbolic links are not
+  followed, as in the index. A folder created later is watched, and one
+  removed or renamed is no longer watched.
+- **The scan every 5 minutes.** A full incremental run also happens when 5
+  minutes have passed without one, so a change the system did not report
+  is still picked up. Where changes cannot be watched at all, or a folder
+  cannot be watched (Linux limits the number of watches with
+  `fs.inotify.max_user_watches`), watch says so on standard error and goes
+  on with that scan.
+- **The write lock.** Each run takes the index's write lock while it
+  writes, as `idxr index` does, and waits for another run that holds it.
+  An idle watch holds no lock, so `idxr index`, `idxr ask`, and the chat run
+  alongside it. Stop watch before removing its index with
+  `idxr cache remove`: it keeps the index open while it runs. Where there is
+  no advisory file lock, on Windows, two runs at once can fail with a busy
+  database; neither damages the index.
+- **Failures.** A run that fails, because the model service is down for
+  example, is reported, and watch goes on and tries again at the next
+  change or scan.
+
+Everything a person reads goes to standard error: the start line, each run's
+summary, warnings, problems, failures, and the stop line. Standard output
+stays empty, except with `--json`, which writes one JSON object per line:
+
+```sh
+./idxr watch --json
+```
+
+```json
+{"version":1,"command":"watch","event":"ready","folder":"/home/you/notes","error":""}
+```
+
+```json
+{"version":1,"command":"watch","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":0,"unchanged":6,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[],"error":"","index_bytes":81920,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0,"tokenizer":"english","keyword_rebuilt":false,"embedding":null,"event":"run"}
+```
+
+```json
+{"version":1,"command":"watch","event":"stopped","folder":"/home/you/notes","error":""}
+```
+
+`ready` comes once watching has started and before the first run. `run`
+follows each run, with the keys of the `idxr index --json` document, and a
+non-empty `error` when the run failed. `error` is a failure before watching
+starts, followed by status 1, or a usage error, followed by status 2.
+`stopped` comes last. `--quiet` leaves out the start line and the progress
+lines, not the summaries, warnings, or problems.
+
+`ctrl+c` or `SIGTERM` cancels the active run, which leaves the previous index
+in use; the cancelled run is reported, with `"cancelled":true` and an `error`
+in its `run` event, before `stopped`, and watch exits with 130 or 143. A
+second signal ends it at once. watch is not a service: run it in a terminal,
+or under the tool you use to keep processes running.
 
 ## Mail
 
@@ -1627,9 +1715,9 @@ shows `config.tui` only when the file holds it.
 
 ### Where the settings come from
 
-The commands (`index`, `ask`, `doctor`, `config`, and `mail`) build their settings
-from the defaults, then the configuration file, then the environment, then
-their flags. A variable that is empty is not set.
+The commands (`index`, `ask`, `doctor`, `config`, `mail`, and `watch`) build
+their settings from the defaults, then the configuration file, then the
+environment, then their flags. A variable that is empty is not set.
 
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
@@ -1660,9 +1748,9 @@ their flags. A variable that is empty is not set.
 | `IDXR_DB_SSLMODE` | `--db-sslmode` | `db.sslmode` | `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`; `prefer` when it is not set |
 | `IDXR_DB_FOLDER` | `--db-folder` | `db.folder` | an absolute folder of its own, or `~/...`; empty is `Database` in the workspace; see [A folder of its own](#a-folder-of-its-own) |
 
-`index`, `ask`, and `doctor` take only `--workspace` and `--folder`, which
-override `IDXR_WORKSPACE` and `IDXR_FOLDER` for that run; they refuse the
-two flags together. A folder, from `IDXR_FOLDER` or `--folder`, wins over a
+`index`, `ask`, `doctor`, and `watch` take only `--workspace` and `--folder`,
+which override `IDXR_WORKSPACE` and `IDXR_FOLDER` for that run; they refuse
+the two flags together. A folder, from `IDXR_FOLDER` or `--folder`, wins over a
 workspace, from `IDXR_WORKSPACE` or `--workspace`: `IDXR_WORKSPACE=work idxr
 index --folder ~/notes` indexes `~/notes`. A workspace name the file does not
 hold stops the command with status 1 and names `idxr workspace list`. A
@@ -1845,11 +1933,11 @@ or the folder is refused, the name does not exist, or the file cannot be read
 or written), and 2 for a usage error, including no subcommand.
 
 A run selects a workspace without changing the active one. `index`, `ask`,
-`doctor`, `config`, and `contents` take `--workspace NAME`, and read
+`doctor`, `config`, `contents`, and `watch` take `--workspace NAME`, and read
 `IDXR_WORKSPACE`; the flag wins over the variable. A folder for one run, from
-`--folder`, the argument of `index`, or `IDXR_FOLDER`, wins over both and is
-not saved; with `--workspace` on the same command line it is a usage error,
-so one choice cannot silently replace the other. `contents` prints the index
+`--folder`, the argument of `index` or `watch`, or `IDXR_FOLDER`, wins over
+both and is not saved; with `--workspace` on the same command line it is a
+usage error, so one choice cannot silently replace the other. `contents` prints the index
 of a workspace, so it refuses `--folder` and an argument even without
 `--workspace`, and ignores `IDXR_FOLDER`.
 
@@ -3820,8 +3908,9 @@ are added, and nothing is read or embedded again.
   are all that applies.
 - No multi-hop answers across many documents.
 - No bundled model. The chat and embedding models run elsewhere.
-- The index is brought up to date when the tool starts or on request; the
-  folder is not watched while the tool runs.
+- The chat and the commands bring the index up to date when they start or on
+  request; they do not watch the folder. `idxr watch` does, as a separate
+  process; see [Watching a folder](#watching-a-folder).
 - **A rebuild embeds everything again.** Embeddings are not kept across a
   rebuild of the index, so a rebuild costs as much as the first run, and with
   remote embeddings it sends the text of every file again. There is no

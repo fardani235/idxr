@@ -9,6 +9,7 @@ import (
 
 	"idxr/internal/index"
 	"idxr/internal/safetext"
+	idxsession "idxr/internal/session"
 	"idxr/internal/tokenizer"
 )
 
@@ -229,8 +230,7 @@ const cancelledText = "Indexing was cancelled. The previous index is still in us
 
 func runIndex(e *cmdEnv, args []string) int {
 	c := newFlags("index")
-	doc := indexDocument{Version: documentVersion, Command: "index", Problems: []problemDocument{},
-		VectorIndex: index.VectorKindNone}
+	doc := newIndexDocument("index")
 	// end reports a failure, if any, writes the document, and returns status.
 	end := func(status int, failure string) int {
 		if failure != "" {
@@ -252,22 +252,8 @@ func runIndex(e *cmdEnv, args []string) int {
 	case err != nil:
 		return end(exitUsage, c.usage(sentence(err.Error())))
 	}
-	folder := c.folder
-	switch {
-	case c.flags.NArg() > 1:
-		c.json = c.json || wantsJSON(c.flags.Args())
-		return end(exitUsage, c.usage("Give at most one folder, and flags before it"))
-	case c.folderGiven() && strings.TrimSpace(folder) == "":
-		return end(exitUsage, c.usage("The folder given with --folder is empty"))
-	case c.flags.NArg() == 1 && folder != "":
-		return end(exitUsage, c.usage("Give the folder once: as the argument or with --folder"))
-	case c.flags.NArg() == 1:
-		folder = c.flags.Arg(0)
-		if strings.TrimSpace(folder) == "" {
-			return end(exitUsage, c.usage("The folder is empty"))
-		}
-	}
-	if problem := c.workspaceProblem(folder); problem != "" {
+	folder, problem := c.runFolder()
+	if problem != "" {
 		return end(exitUsage, c.usage(problem))
 	}
 
@@ -286,7 +272,55 @@ func runIndex(e *cmdEnv, args []string) int {
 		e.say("indexing " + sess.RootPath)
 	}
 	sum, runErr := e.indexer(sess, c.quiet).Run(e.ctx)
+	if status, failure := e.reportIndexRun(sess, sum, runErr, c.json, c.quiet, &doc); status != exitOK {
+		return end(status, failure)
+	}
+	if !c.json {
+		if _, err := fmt.Fprintln(e.stdout, indexSummary(sess.RootPath, sum)); err != nil {
+			e.say("The summary could not be written: " + err.Error())
+			return exitFailure
+		}
+	}
+	return end(exitOK, "")
+}
 
+// runFolder is the folder a command that takes one positional folder, index
+// and watch, is given for the run: the argument or --folder, or "" for the
+// workspace's. problem is the usage error, or "". A --json written after the
+// folder still asks for a document.
+func (c *common) runFolder() (folder, problem string) {
+	folder = c.folder
+	switch {
+	case c.flags.NArg() > 1:
+		c.json = c.json || wantsJSON(c.flags.Args())
+		return "", "Give at most one folder, and flags before it"
+	case c.folderGiven() && strings.TrimSpace(folder) == "":
+		return "", "The folder given with --folder is empty"
+	case c.flags.NArg() == 1 && folder != "":
+		return "", "Give the folder once: as the argument or with --folder"
+	case c.flags.NArg() == 1:
+		folder = c.flags.Arg(0)
+		if strings.TrimSpace(folder) == "" {
+			return "", "The folder is empty"
+		}
+	}
+	return folder, c.workspaceProblem(folder)
+}
+
+// newIndexDocument is the document of an indexing run before it starts.
+func newIndexDocument(command string) indexDocument {
+	return indexDocument{Version: documentVersion, Command: command, Problems: []problemDocument{},
+		VectorIndex: index.VectorKindNone}
+}
+
+// reportIndexRun fills doc with the result of a run and writes what a person
+// reads about it to standard error: on success the problems, the warnings,
+// and the sizes; on a stop what the run did before it stopped. It returns
+// exitOK, or the status and the sentence of a failure, which the caller
+// reports. The summary line is the caller's: index writes it to standard
+// output, watch to standard error. index and watch share it, so a watch run
+// event carries what an index document carries.
+func (e *cmdEnv) reportIndexRun(sess *idxsession.Session, sum index.Summary, runErr error, json, quiet bool, doc *indexDocument) (int, string) {
 	doc.Files, doc.Passages, doc.Total = sum.Files, sum.Chunks, sum.Total
 	doc.Indexed, doc.Unchanged, doc.Removed = sum.Indexed, sum.Unchanged, sum.Removed
 	doc.Rebuilt = sum.Rebuilt
@@ -297,7 +331,7 @@ func runIndex(e *cmdEnv, args []string) int {
 		doc.VectorIndex = sum.VectorIndex
 	}
 	doc.VectorIndexBytes, doc.VectorBuildMS = sum.VectorIndexBytes, buildMillis(sum.VectorBuild)
-	if c.json && !sum.Maintained {
+	if json && !sum.Maintained {
 		// The document carries the sizes of every run. A run too small to
 		// maintain the index did not measure it, and a run that was
 		// interrupted has a context that is over.
@@ -345,11 +379,11 @@ func runIndex(e *cmdEnv, args []string) int {
 	if sum.Cancelled || e.ctx.Err() != nil {
 		doc.Cancelled = true
 		stopped()
-		return end(e.interrupted(), fmt.Sprintf(cancelledText, plural(sum.Indexed, "file", "files")))
+		return e.interrupted(), fmt.Sprintf(cancelledText, plural(sum.Indexed, "file", "files"))
 	}
 	if runErr != nil {
 		stopped()
-		return end(exitFailure, "Indexing stopped: "+sentence(runErr.Error())+". The previous index is still in use.")
+		return exitFailure, "Indexing stopped: " + sentence(runErr.Error()) + ". The previous index is still in use."
 	}
 
 	for _, p := range sum.Problems {
@@ -358,7 +392,7 @@ func runIndex(e *cmdEnv, args []string) int {
 	for _, w := range warnings {
 		e.say(w)
 	}
-	if !c.quiet {
+	if !quiet {
 		if sum.Rebuilt == "" && sum.Embedded > 0 {
 			e.say(fmt.Sprintf("embedded %s with %s", plural(sum.Embedded, "passage", "passages"), sess.EmbeddedWith()))
 		}
@@ -372,11 +406,5 @@ func runIndex(e *cmdEnv, args []string) int {
 	if line := vectorIndexLine(sum); line != "" {
 		e.say(line)
 	}
-	if !c.json {
-		if _, err := fmt.Fprintln(e.stdout, indexSummary(sess.RootPath, sum)); err != nil {
-			e.say("The summary could not be written: " + err.Error())
-			return exitFailure
-		}
-	}
-	return end(exitOK, "")
+	return exitOK, ""
 }
