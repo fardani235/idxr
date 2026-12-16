@@ -102,7 +102,7 @@ that index.
 
 ### Requirement: A run selects one workspace
 
-`index`, `ask`, `doctor`, `config`, and `contents` SHALL use the active
+`index`, `ask`, `doctor`, `config`, `contents`, and `watch` SHALL use the active
 workspace unless `--workspace NAME` or `IDXR_WORKSPACE` names another. The flag
 SHALL win over the variable, and neither SHALL be saved.
 
@@ -143,18 +143,24 @@ SHALL win over the variable, and neither SHALL be saved.
 - **THEN** the work workspace's outline is printed and the active workspace is
   unchanged
 
+#### Scenario: Watch selects a workspace
+
+- **WHEN** `idxr watch --workspace work` runs
+- **THEN** the work workspace's folder is watched and the active workspace is
+  unchanged
+
 ### Requirement: A workspace and a folder are not mixed by a run
 
-`index`, `ask`, `doctor`, and `contents` SHALL refuse `--workspace` together
-with a folder, as `--folder` or, for `index`, as the only argument, with a
-usage error (2). `contents` SHALL refuse a folder even when no workspace is
-named. `config` SHALL accept both and show the folder for that run; `config
-set` SHALL accept both and write the folder into the named workspace.
+`index`, `ask`, `doctor`, `contents`, and `watch` SHALL refuse `--workspace`
+together with a folder, as `--folder` or, for `index` and `watch`, as the only
+argument, with a usage error (2). `contents` SHALL refuse a folder even when no
+workspace is named. `config` SHALL accept both and show the folder for that run;
+`config set` SHALL accept both and write the folder into the named workspace.
 
 #### Scenario: A workspace and a folder are given
 
-- **WHEN** `--workspace` and a folder are given to `index`, `ask`, `doctor`, or
-  `contents`
+- **WHEN** `--workspace` and a folder are given to `index`, `ask`, `doctor`,
+  `contents`, or `watch`
 - **THEN** the status is 2 and nothing runs
 
 #### Scenario: Contents refuses a folder
@@ -185,8 +191,8 @@ set` SHALL accept both and write the folder into the named workspace.
 
 ### Requirement: A folder for one run is not saved
 
-A folder given as `--folder`, as the only argument to `index`, or through
-`IDXR_FOLDER` SHALL be used for that run and SHALL NOT be written to the
+A folder given as `--folder`, as the only argument to `index` or `watch`, or
+through `IDXR_FOLDER` SHALL be used for that run and SHALL NOT be written to the
 configuration, except on a first run, when there is no configuration and the
 folder pre-fills setup. The index is the one the cache holds for that folder.
 
