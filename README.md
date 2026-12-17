@@ -99,7 +99,10 @@ see [Workspaces](#workspaces).
   to read scanned PDF pages by OCR. Without either, such pages have no text,
   as before; `idxr doctor` names what is missing. On Debian and Ubuntu:
   `sudo apt install tesseract-ocr poppler-utils`; on macOS with Homebrew:
-  `brew install tesseract poppler`.
+  `brew install tesseract poppler`. Scans in another language need that
+  language's tesseract pack as well, such as `tesseract-ocr-ind` for
+  Indonesian (on macOS, `brew install tesseract-lang` installs them all), and
+  the `ocr.language` setting; see [The OCR language](#the-ocr-language).
 - Optional: Ollama on `localhost:11434` for local chat and embeddings, or an
   OpenAI-compatible endpoint and a key.
 
@@ -1680,6 +1683,7 @@ credential     keyring idxr, account api-key, env IDXR_API_KEY
 mail           address (none), folder default
 google         not set; run idxr google setup
 db             not set; run idxr db setup (folder Database in the workspace (default))
+ocr            language eng (default)
 tui            motion full (default)
 redaction      allow none (default)
 ok
@@ -1725,7 +1729,15 @@ a port that is not a number from 1 to 65535, an sslmode that is not one of
 the six, and a name with a line break or a control character are each a
 problem that names the setting. An empty port is 5432 and an empty sslmode
 `prefer`. The database password is in the keyring or in `IDXR_DB_PASSWORD`;
-`config` reads neither and connects to nothing. `tui` is the motion of the
+`config` reads neither and connects to nothing. `ocr` is the language
+scanned PDF pages are recognized with; see
+[The OCR language](#the-ocr-language). Its line shows `language eng
+(default)` when no language is set, and the language without the mark when
+the file, `IDXR_OCR_LANGUAGE`, or `--ocr-language` sets one. The document
+shows `config.ocr`, as in `"ocr":{"language":"ind+eng"}`, only when the
+settings hold the section: a file with an empty section shows
+`"ocr":{"language":""}`, and a file without one, or with `null`, shows no
+`ocr` key. `tui` is the motion of the
 terminal chat; see
 [Settings only the file holds](#settings-only-the-file-holds). The document
 shows `config.tui` only when the file holds it.
@@ -1764,6 +1776,7 @@ environment, then their flags. A variable that is empty is not set.
 | `IDXR_DB_USER` | `--db-user` | `db.user` | the role to connect as; its case is kept |
 | `IDXR_DB_SSLMODE` | `--db-sslmode` | `db.sslmode` | `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`; `prefer` when it is not set |
 | `IDXR_DB_FOLDER` | `--db-folder` | `db.folder` | an absolute folder of its own, or `~/...`; empty is `Database` in the workspace; see [A folder of its own](#a-folder-of-its-own) |
+| `IDXR_OCR_LANGUAGE` | `--ocr-language` | `ocr.language` | one to eight tesseract language names joined by `+`, such as `ind+eng` or `script/Latin+eng`; `eng` when it is not set, and an empty flag clears it; see [The OCR language](#the-ocr-language) |
 
 `index`, `ask`, `doctor`, and `watch` take only `--workspace` and `--folder`,
 which override `IDXR_WORKSPACE` and `IDXR_FOLDER` for that run; they refuse
@@ -1849,8 +1862,9 @@ indicator and the whole waiting sentence, a shorter one is shown, so
 `config set` starts from the current file, or from the defaults when there
 is none, lays the environment and then the flags over it, checks the result
 as `config` does, and writes it. Settings that are not given keep their
-value. An empty model flag (`--local-model ""`) clears that model; any other
-flag needs a value. The file is replaced in one step and has mode `0600`.
+value. An empty model flag (`--local-model ""`) clears that model, and an
+empty `--ocr-language ""` clears the OCR language, which is `eng` again; any
+other flag needs a value. The file is replaced in one step and has mode `0600`.
 
 The folder is written into a workspace: the one `--workspace` or
 `IDXR_WORKSPACE` names, or else the active one, and `active` does not change.
@@ -2706,11 +2720,12 @@ image. When `tesseract` and `pdftoppm` are both installed, `idxr index`
 renders that page alone and recognizes its text, and the page is then
 searched and cited like any other: the citation names the PDF and the page
 number, and the character range is within the recognized text. A page that
-already has enough text is never sent to OCR. There is no setting: OCR runs
-whenever both programs are on `PATH`.
+already has enough text is never sent to OCR. OCR runs whenever both
+programs are on `PATH`; its one setting is the language.
 
-The choices are fixed: 300 DPI, English (`eng`), one block of text per page
-(`--psm 6`), and a confidence threshold of 60. A page is used when the mean
+The language is English (`eng`) unless `ocr.language` names another; see
+[The OCR language](#the-ocr-language). The other choices are fixed: 300 DPI,
+one block of text per page (`--psm 6`), and a confidence threshold of 60. A page is used when the mean
 confidence of its recognized words is at least 60 and it yields at least
 `min_page_chars` non-space characters. Any other page, and a page whose OCR
 fails or takes more than a minute, produces no passage and is never cited;
@@ -2733,8 +2748,9 @@ Interrupting it is safe: the PDF being read is left as it was, and the
 previous index still answers.
 
 Recognized pages are cached in the index, by the content of the PDF and the
-page number, with the OCR engine that read them: a PDF read again with the
-same content, also under another name, is not recognized again. A refused
+page number, with the OCR engine that read them, its language included: a
+PDF read again with the same content and the same language, also under
+another name, is not recognized again. A refused
 page is cached too, so its reason comes back without OCR running again; a
 page whose OCR failed is not, and the PDF is read again on the next run.
 The cache holds about as much text as the recognized pages, beside their
@@ -2751,6 +2767,78 @@ extractable text, and OCR is unavailable: tesseract is not installed`. Such
 a PDF is read again, unedited, by the first run that has both programs, and
 so is a PDF an earlier build left without text. `idxr doctor` reports the
 two programs in its `ocr` check.
+
+### The OCR language
+
+`tesseract` recognizes a page with the language it is told, and reads a
+language it was not told poorly. The language is the setting `ocr.language`;
+without it, it is English (`eng`). To read Indonesian scans that also hold
+English:
+
+```text
+idxr config set --ocr-language ind+eng
+idxr index
+```
+
+The value is one to eight tesseract language names joined by `+`, at most 64
+bytes in all. A name is 1 to 32 ASCII letters, digits, underscores, dashes,
+or slashes; it starts with a letter or a digit, and has no slash at its
+start or end and no two in a row, so the script packs are names too, as in
+`script/Latin+eng`. Any other value is refused, and the message names
+`ocr.language` and the flag or variable that gave it. More languages make
+OCR slower and can lower a page's confidence, so name the ones the scans
+hold.
+
+The language is set in three ways, like most settings: `"ocr": {"language":
+"ind+eng"}` in the configuration file, `IDXR_OCR_LANGUAGE` for a run, or
+`idxr config set --ocr-language`, which writes it to the file. An empty
+`--ocr-language ""` removes the setting from the file, and the language is
+`eng` again. `idxr config` shows the language in use on its `ocr` line, and
+`idxr config set` with other flags keeps it. The terminal chat uses the
+language in the file. `IDXR_OCR_LANGUAGE` given to one run changes the
+language for that run and back for the next, and each is a change of
+language as described below; set it in the file unless every run has the
+variable.
+
+Each language needs its tesseract language pack, which is installed apart
+from idxr: on Debian and Ubuntu `sudo apt install tesseract-ocr-ind` for
+Indonesian, and likewise for other languages; on macOS with Homebrew `brew
+install tesseract-lang`. `tesseract --list-langs` lists what is installed.
+`idxr doctor` checks the two OCR programs and not the packs. A language
+whose pack is missing makes every OCR page fail, also when the packs of the
+other languages named with it are installed, and the indexing summary names
+each page and the language:
+
+```text
+idxr: report.pdf: 1 of 12 pages have no usable text (page 2: tesseract failed: the data of the language ind is not installed)
+```
+
+Those pages have no passage until the pack is installed. Until then every
+run, of `index` and of an `ask` that brings the index up to date, reads
+those PDFs again and tries their pages again, and with meaning-based search
+embeds the passages of their text pages again; install the pack, or set the
+language back, before indexing a large folder of scans.
+
+The language is part of the OCR engine recorded with each cached page, so a
+page recognized in one language is never reused for another. After the
+language changes, the next `idxr index` that has both OCR programs reads
+again, unedited, every PDF whose pages were recognized, and no other file: a
+PDF with a text layer on every page, a Markdown file, and any other
+unchanged file are skipped as usual. In a PDF that is read again, only the
+pages without a text layer are recognized again, in the new language; the
+PDF's passages are all written again, those of its text pages included, and
+with meaning-based search they are all embedded again. With an API endpoint
+for embeddings those passages are sent again, and the egress log records
+it. The cached pages of the other language are removed as each PDF is
+written, also for a page the new language could not read, so once a PDF is
+written again a source view no longer shows its pages in the old language;
+until then it shows the pages as they were last recognized. Changing back
+recognizes the pages again. A run that is interrupted leaves the index
+usable, with the PDFs it finished in the new language; the next run reads
+the PDFs again, whatever its language, also the one from before the change,
+and recognizes only the pages that are not cached in its language. A run
+without the OCR programs reads nothing again for the language, and the
+first run that has them does.
 
 ## Checking the machine
 
@@ -4020,16 +4108,22 @@ are added, and nothing is read or embedded again.
   check, is written as a quote.
 - **PDF tables** become plain text and may lose their structure. Check a figure
   taken from a table against the page.
-- **OCR is best effort, English, and fixed.** A scanned page is read with
-  `tesseract` in English at 300 DPI with one page layout mode, and only when
-  `tesseract` and `pdftoppm` are installed; without them a scanned PDF, or a
-  page that is only an image, has no text to index. Handwriting, rotated or
-  skewed scans, other languages, and poor images may not be read. A page
+- **OCR is best effort, and fixed apart from its language.** A scanned page
+  is read with `tesseract` at 300 DPI with one page layout mode, in English
+  unless `ocr.language` names other languages, and only when `tesseract` and
+  `pdftoppm` are installed; without them a scanned PDF, or a page that is
+  only an image, has no text to index. The language is one setting for every
+  PDF: it is not detected, and it is not chosen per page or per workspace.
+  The language packs are installed apart from idxr, `idxr doctor` does not
+  check them, and a missing pack shows as failed OCR pages in the indexing
+  summary, which every run then tries again until the pack is installed. Changing the language reads the scanned PDFs again and embeds
+  all their passages again. Handwriting, rotated or skewed scans, languages
+  that are not configured, and poor images may not be read. A page
   whose words have a mean confidence below 60, or that yields too little
   text, is refused: it is listed in the indexing summary with its page number
   and reason and is never cited. A page above the threshold can still hold a
-  wrong word, so check a figure against the page. None of this is a setting.
-  See [Scanned PDFs and OCR](#scanned-pdfs-and-ocr).
+  wrong word, so check a figure against the page. Apart from the language,
+  none of this is a setting. See [Scanned PDFs and OCR](#scanned-pdfs-and-ocr).
 - **Unsupported files** are skipped silently: only `.md`, `.markdown`, and
   `.pdf` are indexed. Hidden files and directories (names starting with a dot)
   are skipped, and symbolic links are not followed.

@@ -71,6 +71,13 @@ data SHALL use the existing per-page failure reporting.
   reason that quotes no recognized text, it is never cited, and the run
   completes
 
+#### Scenario: One of several languages is missing
+
+- **WHEN** tesseract reports that it could not load one of the configured
+  languages and recognizes the page with the others
+- **THEN** the page is reported as an OCR failure naming the language, its
+  text is not used or cached, and a later run tries it again
+
 ### Requirement: Changing the OCR language re-runs eligible PDFs
 
 Changing the effective OCR language SHALL make the next indexing run with OCR
@@ -126,3 +133,10 @@ removed during the file write.
 - **THEN** files already written use the new language, the previous index
   remains usable, and the next run retries the remaining eligible PDFs while
   reusing cached pages already recognized in the new language
+
+#### Scenario: An interrupted change is taken back
+
+- **WHEN** a language change is interrupted after some PDFs were written in
+  the new language, and the next run has the language from before the change
+- **THEN** those PDFs are read again and recognized in that language, and no
+  page of the abandoned language stays indexed or cached

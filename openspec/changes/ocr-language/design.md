@@ -178,9 +178,11 @@ and page with the new engine identity, replacing old rows of the same page.
 After file writes complete and before embedding, set `ocr_language` to the
 effective language when OCR tools are available; this happens even if
 embedding later fails, matching the cache-prune lifetime. If the run is
-interrupted during file writes, the meta value stays old; already-written
-files carry new engine rows, and the next run's retry hits their cache rows
-without re-running OCR for successful pages, so the operation is resumable.
+interrupted during file writes, the meta value is not the new language;
+already-written files carry new engine rows, and the next run's retry hits
+their cache rows without re-running OCR for successful pages, so the
+operation is resumable. See A2 under "Decisions made during apply" for what
+the meta value holds meanwhile.
 The source view does not inspect the language and continues to show cached
 page text; a later indexing run replaces or removes it.
 
@@ -193,6 +195,88 @@ example `tesseract-ocr-ind`).
 
 The `corpus-indexing` delta modifies "Incremental update" to add this
 language-change retry exception while keeping its existing scenarios.
+
+## Decisions made during apply
+
+These were decided while implementing, where the design was silent or where
+testing against the real programs showed it to be wrong. Each is covered by
+tests.
+
+### A1. One validator, in `internal/extract`
+
+The language syntax is `extract.CheckOCRLanguage`, and `config.Normalize`
+calls it. `OCRExtractor.Prepare` calls it again and refuses to prepare an
+engine for a value it does not accept, so no caller of the extractor, the
+configuration included, can put another value on the tesseract command line.
+An indexer given such a value directly treats OCR as unavailable for the run,
+runs nothing, and leaves the recorded language alone. The syntax admits no
+dot, so no name leaves the tesseract data directory, and no `;` or `=`, so
+the language cannot forge another field of the engine identity.
+
+### A2. An interrupted change is recorded as mixed
+
+D5 left the old language in `ocr_language` when a change was interrupted.
+That loses a change that is then taken back: `eng` to `ind`, interrupted
+after some PDFs were rewritten, then back to `eng`, compares `eng` with
+`eng`, reads nothing again, and keeps the rewritten PDFs in `ind` for good.
+Instead, the transaction that writes the first PDF whose pages the engine
+handled in a changed language sets `ocr_language` to the marker `*`, which no
+valid language equals. Any later run with the tools then sees a change,
+whatever its language, reads the eligible PDFs again, and records its
+language when every file is written. A run that stops before it writes such
+a PDF leaves the recorded language as it was, so taking that change back
+reads nothing.
+
+### A3. A language tesseract could not load is a page failure
+
+With the real tesseract 5.3.4, two things differ from what a fake program
+that only exits 1 shows:
+
+- When every configured language is missing, tesseract exits before it reads
+  the image, and `pdftoppm` is ended by the broken pipe. The page's reason
+  was `pdftoppm failed: signal: broken pipe`. A renderer ended by SIGPIPE
+  while the recognizer failed is now reported as the recognizer's failure.
+- When one of several languages is missing (`ind+eng` with only `eng`
+  installed), tesseract prints `Failed loading language 'ind'`, recognizes
+  with the rest, and exits 0. The page would be cached under an identity
+  naming a language that was not used, and installing the pack later would
+  read nothing again. A `Failed loading language` line on tesseract's error
+  output is therefore a page failure whatever the exit status.
+
+The reason is `tesseract failed: the data of the language <name> is not
+installed`. The name is taken from that line only when it is one name of the
+accepted syntax; otherwise no name is given. Nothing else of the error output
+is kept. This replaces the first line of tesseract's output, which held a
+path that the 80-byte page reason cut before the language.
+
+### A4. Save writes the section under one key
+
+`Save` removes the section for a cleared language whatever the letter case
+of its key in the file, and writes a section that stays present under `ocr`
+and `language` only: another spelling the file held is folded into them, with
+the keys this build does not know, so no second section or key is left that
+would never be read again.
+
+### A5. Left as designed, and worth knowing
+
+- A missing language pack leaves the PDF `incomplete`, and `incomplete` is
+  retried by every run, as before this change. With a pack missing, every
+  `index`, and every `ask` that updates the index, therefore reads the
+  scanned PDFs again, runs both programs per page, and re-embeds the
+  passages of mixed PDFs. The README says so. Making a load failure "OCR is
+  unavailable" for the run would avoid it, but contradicts the "Language
+  data is missing" scenario, which makes it a page failure; it is a
+  candidate for a later change.
+- `IDXR_OCR_LANGUAGE` for one run is a change of language, and the next run
+  without it is a change back; both re-run OCR. The README says so.
+- The `config --json` document carries an invalid overlaid value whole,
+  JSON-escaped, as it does for every other setting; the text row and the
+  error are bounded.
+- An unrelated `config set` over a file with `"ocr": {}` writes
+  `"ocr": {"language": ""}`: the value is written even when empty (D1), and
+  the effective language is unchanged.
+- `index` and `ask` write an error as a sentence, so there the setting reads
+  `Ocr.language`, as every setting does; `config` writes `ocr.language`.
 
 ## Risks / Trade-offs
 

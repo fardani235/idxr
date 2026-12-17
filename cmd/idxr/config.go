@@ -95,14 +95,17 @@ Flags, each with the environment variable that sets the same value:
     --db-user name              IDXR_DB_USER             the role to connect as
     --db-sslmode mode           IDXR_DB_SSLMODE          disable, allow, prefer, require, verify-ca, or verify-full
     --db-folder folder          IDXR_DB_FOLDER           where the description is written; empty is Database in the workspace
+  OCR
+    --ocr-language names        IDXR_OCR_LANGUAGE        tesseract languages for scanned PDF pages, such as ind+eng; empty is eng
   Output
     --json                                               write one JSON document to standard output
 
 A flag overrides its variable. A variable that is empty is not set. An empty
 model flag clears that model, an empty --mail-address clears the account, and
 an empty --mail-folder selects the default mail folder, and an empty
---google-client-id with an empty --google-account clears the Google account;
-any other flag needs a value. The mail app password is not a setting; see
+--google-client-id with an empty --google-account clears the Google account,
+and an empty --ocr-language clears the OCR language, which is eng again; any
+other flag needs a value. The mail app password is not a setting; see
 idxr mail setup --help.
 
 The Google client ID and account are given together or not at all. They are
@@ -144,6 +147,22 @@ The embedding price is what the API endpoint charges for embeddings. It is
 used only to estimate the cost of an embedding run before it starts, and it
 changes nothing that is stored or sent. Without it the estimate names the
 tokens and no cost.
+
+The OCR language is what tesseract recognizes the pages of a scanned PDF
+with: one to eight tesseract language names joined by +, as in ind+eng or
+script/Latin+eng, at most 64 bytes. A name is 1 to 32 ASCII letters, digits,
+underscores, dashes, or slashes, starts with a letter or a digit, and has no
+slash at its start or end and no two in a row. It is ocr.language in the
+configuration file, as in "ocr": {"language": "ind+eng"}; without it the
+language is eng. Each language needs its tesseract language pack, which is
+installed apart from idxr (the package is often named like
+tesseract-ocr-ind); idxr doctor checks the OCR programs and not the packs,
+and a missing pack shows as failed OCR pages, tried again by every run,
+when the folder is indexed.
+After the language changes, the next idxr index that has the OCR programs
+reads again the PDFs whose pages were recognized, recognizes those pages in
+the new language, and writes and embeds all the passages of those PDFs
+again. With an API endpoint for embeddings those passages are sent again.
 
 The secret scan has one setting, and it has no flag and no variable:
 redaction.allow in the configuration file. It is a list of at most 100
@@ -193,6 +212,7 @@ var configFlags = []configFlag{
 	{"db-user", true, func(o *config.Overrides) **string { return &o.DBUser }},
 	{"db-sslmode", false, func(o *config.Overrides) **string { return &o.DBSSLMode }},
 	{"db-folder", true, func(o *config.Overrides) **string { return &o.DBFolder }},
+	{"ocr-language", true, func(o *config.Overrides) **string { return &o.OCRLanguage }},
 }
 
 // configDocument is the --json output of the config command. Its keys are a
@@ -546,6 +566,7 @@ func configText(path string, exists bool, cfg config.Config, stored int, sources
 		{"mail", mailText(cfg, mailFolder, mailDefault)},
 		{"google", googleText(cfg)},
 		{"db", dbText(cfg)},
+		{"ocr", ocrText(cfg)},
 		{"tui", motionText(cfg)},
 		{"redaction", redactionText(cfg)},
 	}...)
@@ -601,6 +622,22 @@ func motionText(cfg config.Config) string {
 		text += " (default)"
 	}
 	return text
+}
+
+// ocrLanguageShow is the most characters of an OCR language the ocr row
+// shows. A valid language is at most 64 bytes; only a value that was refused
+// is longer, and it is shown cut.
+const ocrLanguageShow = 64
+
+// ocrText is the ocr row of the settings: the effective OCR language, marked
+// when no section sets one. A value from a flag or a variable is shown also
+// when it was refused, so it is made one line and cut: it can be of any
+// length and hold anything.
+func ocrText(cfg config.Config) string {
+	if cfg.OCR == nil || cfg.OCR.Language == "" {
+		return "language " + cfg.OCRLanguage() + " (default)"
+	}
+	return "language " + safetext.Truncate(safetext.Line(cfg.OCR.Language), ocrLanguageShow)
 }
 
 // redactionText is the redaction row of the settings: how many patterns

@@ -60,12 +60,20 @@ func newOCRBench(t *testing.T) *ocrBench {
 if [ "$4" = "-f" ]; then printf '%s' "$doc" | awk -v RS='|' -v n="$5" 'NR==n{printf "%s\f", $0}'; else printf '%s' "$doc" | tr '|' '\f'; fi`)}
 	b.ocr = extract.OCRExtractor{
 		Pdftoppm: script("pdftoppm", enter+`cat > /dev/null; printf '%s %s' "$4" "$$"`),
+		// The language is the fourth of seven fixed arguments; it is logged
+		// with the count, so a language split into two arguments shows. A
+		// file missing.L makes language L fail as a missing language pack
+		// does, and pageN.L.tsv answers page N for language L alone; in a
+		// file name the "/" and "+" of a language are "_".
 		Tesseract: script("tesseract", `read n pid; echo "$n" >> `+b.ctl+`/calls
 c=`+b.ctl+`
+echo "$#:$3:$4" >> $c/langs
+l=$(printf '%s' "$4" | tr '/+' '__')
 [ -f $c/page$n.sleep ] && sleep $(cat $c/page$n.sleep)
 rm -f `+b.slots+`/run.$pid
+if [ -f $c/missing.$l ]; then printf "Error opening data file /usr/share/tessdata/%s.traineddata\nFailed loading language '%s'\n" "$4" "$4" >&2; exit 1; fi
 if [ -f $c/page$n.fail ]; then echo "tesseract: page $n could not be read" >&2; exit 1; fi
-if [ -f $c/page$n.tsv ]; then cat $c/page$n.tsv; else printf '%s\n' "`+tsvHeaderForTest+`"; fi`),
+if [ -f $c/page$n.$l.tsv ]; then cat $c/page$n.$l.tsv; elif [ -f $c/page$n.tsv ]; then cat $c/page$n.tsv; else printf '%s\n' "`+tsvHeaderForTest+`"; fi`),
 		Version: func(context.Context, string) (string, error) { return "5.3.0", nil },
 	}
 	return b
@@ -76,12 +84,17 @@ const tsvHeaderForTest = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_nu
 // page makes tesseract recognize page n as text with confidence conf.
 func (b *ocrBench) page(n int, conf float64, text string) {
 	b.t.Helper()
+	b.control(fmt.Sprintf("page%d.tsv", n), pageTSV(conf, text))
+}
+
+// pageTSV is tesseract's output for a page of text with confidence conf.
+func pageTSV(conf float64, text string) string {
 	var s strings.Builder
 	s.WriteString(tsvHeaderForTest + "\n")
 	for i, w := range strings.Fields(text) {
 		fmt.Fprintf(&s, "5\t1\t1\t1\t1\t%d\t0\t0\t1\t1\t%g\t%s\n", i+1, conf, w)
 	}
-	b.control(fmt.Sprintf("page%d.tsv", n), s.String())
+	return s.String()
 }
 
 func (b *ocrBench) control(name, content string) {
@@ -103,6 +116,34 @@ func (b *ocrBench) calls() []int {
 	}
 	os.Remove(filepath.Join(b.ctl, "calls"))
 	return out
+}
+
+// langs are the languages tesseract was run with since the last reset, one
+// per call. A call whose language was not the one argument after -l among
+// the seven fixed ones fails the test.
+func (b *ocrBench) langs() []string {
+	b.t.Helper()
+	data, _ := os.ReadFile(filepath.Join(b.ctl, "langs"))
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.SplitN(line, ":", 3)
+		if len(f) != 3 || f[0] != "7" || f[1] != "-l" {
+			b.t.Fatalf("tesseract arguments %q: the language is not the single -l argument", line)
+		}
+		out = append(out, f[2])
+	}
+	os.Remove(filepath.Join(b.ctl, "langs"))
+	return out
+}
+
+// pageFor makes tesseract recognize page n as text with confidence conf when
+// it is run with the language lang, and only then.
+func (b *ocrBench) pageFor(lang string, n int, conf float64, text string) {
+	b.t.Helper()
+	b.control(fmt.Sprintf("page%d.%s.tsv", n, strings.NewReplacer("/", "_", "+", "_").Replace(lang)), pageTSV(conf, text))
 }
 
 // doc writes a PDF stand-in of the given page texts.
@@ -212,6 +253,11 @@ func TestOCRScannedPDFBecomesSearchable(t *testing.T) {
 	}
 	if got := b.calls(); !reflect.DeepEqual(got, []int{1, 2}) {
 		t.Fatalf("OCR calls %v", got)
+	}
+	// ocr-language 2.2: without a configured language every page is
+	// recognized with -l eng, as one argument.
+	if got := b.langs(); !reflect.DeepEqual(got, []string{"eng", "eng"}) {
+		t.Fatalf("OCR languages %v", got)
 	}
 	if rec := fileRecord(t, ix.Store, "scan.pdf"); rec.OCR != OCRDone || rec.Status != StatusOK {
 		t.Fatalf("record %+v", rec)

@@ -23,6 +23,18 @@ const ocrWords = "The quokka ledger records the annual audit of every burrow in 
 // reads it.
 func ocrDesk(t *testing.T, conf string) (*desk, func() int) {
 	t.Helper()
+	d, count, _, _ := ocrDeskLang(t, conf)
+	return d, count
+}
+
+// ocrDeskLang is ocrDesk with the languages tesseract was run with, one per
+// call since the last time they were asked for, and the directory of its
+// control files: a file missing.L there makes the language L fail as a
+// missing language pack does ("/" and "+" in L are "_" in the file name).
+// A call whose language is not the single argument after -l among the seven
+// fixed ones fails the test.
+func ocrDeskLang(t *testing.T, conf string) (*desk, func() int, func() []string, string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake OCR programs are shell scripts")
 	}
@@ -32,6 +44,7 @@ func ocrDesk(t *testing.T, conf string) (*desk, func() int) {
 	d := newDesk(t)
 	tools := t.TempDir()
 	calls := filepath.Join(tools, "calls")
+	langsFile := filepath.Join(tools, "langs")
 	script := func(name, body string) string {
 		p := filepath.Join(tools, name)
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
@@ -49,21 +62,38 @@ func ocrDesk(t *testing.T, conf string) (*desk, func() int) {
 		t.Fatal(err)
 	}
 	d.ocr = extract.OCRExtractor{
-		Pdftoppm:  script("pdftoppm", `cat > /dev/null; printf IMG`),
-		Tesseract: script("tesseract", `cat > /dev/null; echo x >> `+calls+`; cat `+tsvFile),
-		Version:   func(context.Context, string) (string, error) { return "5.3.0", nil },
+		Pdftoppm: script("pdftoppm", `cat > /dev/null; printf IMG`),
+		Tesseract: script("tesseract", `cat > /dev/null; echo x >> `+calls+`; echo "$#:$3:$4" >> `+langsFile+`
+l=$(printf '%s' "$4" | tr '/+' '__')
+if [ -f `+tools+`/missing.$l ]; then printf "Error opening data file /usr/share/tessdata/%s.traineddata\nFailed loading language '%s'\n" "$4" "$4" >&2; exit 1; fi
+cat `+tsvFile),
+		Version: func(context.Context, string) (string, error) { return "5.3.0", nil },
 	}
 	count := func() int {
 		b, _ := os.ReadFile(calls)
 		return strings.Count(string(b), "x")
 	}
-	return d, count
+	langs := func() []string {
+		t.Helper()
+		b, _ := os.ReadFile(langsFile)
+		os.Remove(langsFile)
+		var out []string
+		for _, line := range strings.Fields(string(b)) {
+			f := strings.SplitN(line, ":", 3)
+			if len(f) != 3 || f[0] != "7" || f[1] != "-l" {
+				t.Fatalf("tesseract arguments %q: the language is not the single -l argument", line)
+			}
+			out = append(out, f[2])
+		}
+		return out
+	}
+	return d, count, langs, tools
 }
 
 // Task 3.3: a scanned PDF is indexed through OCR and cited; --no-index uses
 // the cached pages without running OCR.
 func TestCommandsIndexAndCiteAnOCRPage(t *testing.T) {
-	d, calls := ocrDesk(t, "91")
+	d, calls, langs, _ := ocrDeskLang(t, "91")
 	srv := llmtest.NewServer(llmtest.ChatModel("qwen-test", 10))
 	defer srv.Close()
 	d.configure(localChat(srv))
@@ -73,6 +103,11 @@ func TestCommandsIndexAndCiteAnOCRPage(t *testing.T) {
 	doc, _ := document(t, r.stdout)
 	if doc["files"] != 3.0 || len(doc["problems"].([]any)) != 0 || calls() != 1 {
 		t.Fatalf("index document %s (OCR calls %d)", r.stdout, calls())
+	}
+	// ocr-language 2.2: without a configured language the page is recognized
+	// with -l eng.
+	if got := langs(); !reflect.DeepEqual(got, []string{"eng"}) {
+		t.Fatalf("tesseract languages %v", got)
 	}
 
 	r = d.run("ask", "--json", "--no-index", "quokka ledger audit")
@@ -160,5 +195,118 @@ func TestOCRIndexingIgnoresTheChatBackend(t *testing.T) {
 	}
 	if local, remote := index(false), index(true); !reflect.DeepEqual(local, remote) {
 		t.Fatalf("local %v, remote %v", local, remote)
+	}
+}
+
+// ocr-language 2.2 and 3.1: the commands recognize with the configured
+// language, read a scanned PDF again when the language changes and not
+// otherwise, report a missing language pack as a page problem, and refuse an
+// invalid language before any program is run.
+func TestCommandsUseTheOCRLanguage(t *testing.T) {
+	d, calls, langs, tools := ocrDeskLang(t, "91")
+	d.configure(nil)
+	indexed := func(r result) float64 {
+		t.Helper()
+		wantStatus(t, r, exitOK)
+		doc, _ := document(t, r.stdout)
+		return doc["indexed"].(float64)
+	}
+
+	if n := indexed(d.run("index", "--json", "--quiet")); n != 3 {
+		t.Fatalf("first run indexed %v files", n)
+	}
+	if got := langs(); !reflect.DeepEqual(got, []string{"eng"}) {
+		t.Fatalf("languages %v", got)
+	}
+
+	// The file names another language: the scanned PDF, and nothing else,
+	// is read again, with it.
+	wantStatus(t, d.run("config", "set", "--ocr-language", "ind+eng"), exitOK)
+	if n := indexed(d.run("index", "--json", "--quiet")); n != 1 {
+		t.Fatalf("after the change %v files were read", n)
+	}
+	if got := langs(); !reflect.DeepEqual(got, []string{"ind+eng"}) {
+		t.Fatalf("languages %v", got)
+	}
+	// The language is settled: nothing is read, by index or by ask.
+	before := calls()
+	if n := indexed(d.run("index", "--json", "--quiet")); n != 0 {
+		t.Fatalf("an unchanged language read %v files", n)
+	}
+	// No chat model is configured; ask still brings the index up to date.
+	if r := d.run("ask", "--json", "quokka ledger audit"); !strings.Contains(r.stdout, `"path":"scan.pdf"`) {
+		t.Fatalf("ask did not find the page: %s", r.stdout)
+	}
+	if calls() != before {
+		t.Fatalf("OCR ran again for an unchanged language")
+	}
+
+	// The variable sets it for a run.
+	d.environ["IDXR_OCR_LANGUAGE"] = "script/Latin"
+	if n := indexed(d.run("index", "--json", "--quiet")); n != 1 {
+		t.Fatalf("with the variable %v files were read", n)
+	}
+	if got := langs(); !reflect.DeepEqual(got, []string{"script/Latin"}) {
+		t.Fatalf("languages %v", got)
+	}
+
+	// An invalid variable stops the command before any program runs, names
+	// the setting and the variable, and leaves the index as it was.
+	before = calls()
+	for _, bad := range []string{"--tessdata-dir", "-l", "eng+", "../../etc/passwd", "eng ind"} {
+		d.environ["IDXR_OCR_LANGUAGE"] = bad
+		for _, args := range [][]string{{"index"}, {"ask", "quokka ledger audit"}} {
+			r := d.run(args...)
+			wantStatus(t, r, exitFailure)
+			// index and ask write an error as a sentence, so the setting's
+			// first letter is a capital there, as for every setting.
+			if !strings.Contains(r.stderr, "cr.language") || !strings.Contains(r.stderr, "IDXR_OCR_LANGUAGE") {
+				t.Fatalf("%q %q: %s", bad, args, r.stderr)
+			}
+		}
+	}
+	if calls() != before {
+		t.Fatal("OCR ran with an invalid language")
+	}
+	delete(d.environ, "IDXR_OCR_LANGUAGE")
+
+	// A language whose pack is missing: the page is a problem with its
+	// number and what tesseract said, the run completes, and the page is
+	// not cited.
+	if err := os.WriteFile(filepath.Join(tools, "missing.ind"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, d.run("config", "set", "--ocr-language", "ind"), exitOK)
+	r := d.run("index")
+	wantStatus(t, r, exitOK)
+	const reason = "idxr: scan.pdf: no text layer: page 1: tesseract failed: the data of the language ind is not installed\n"
+	if !strings.Contains(r.stderr, reason) {
+		t.Fatalf("standard error:\n%s", r.stderr)
+	}
+	if strings.Contains(r.stderr+r.stdout, "quokka") || strings.Contains(r.stderr, "Failed loading") || strings.Contains(r.stderr, "traineddata") {
+		t.Fatalf("the output quotes text or more than one line of the program:\n%s", r.stderr)
+	}
+	r = d.run("ask", "--no-index", "quokka ledger audit")
+	if strings.Contains(r.stdout, "scan.pdf") {
+		t.Fatalf("a page that was not recognized is cited:\n%s", r.stdout)
+	}
+	// The pack is installed: the next run reads the PDF again and it is
+	// cited again.
+	os.Remove(filepath.Join(tools, "missing.ind"))
+	langs()
+	if n := indexed(d.run("index", "--json", "--quiet")); n != 1 {
+		t.Fatalf("after the pack is installed %v files were read", n)
+	}
+	if got := langs(); !reflect.DeepEqual(got, []string{"ind"}) {
+		t.Fatalf("languages %v", got)
+	}
+
+	// Clearing the setting is a change back to English.
+	wantStatus(t, d.run("config", "set", "--ocr-language", ""), exitOK)
+	if n := indexed(d.run("index", "--json", "--quiet")); n != 1 {
+		t.Fatalf("after clearing %v files were read", n)
+	}
+	if got := langs(); !reflect.DeepEqual(got, []string{"eng"}) {
+		t.Fatalf("languages %v", got)
 	}
 }

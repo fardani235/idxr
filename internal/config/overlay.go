@@ -40,6 +40,9 @@ type Overrides struct {
 	// number as it was written, so a value that is not a port is reported
 	// with the flag that gave it.
 	DBHost, DBPort, DBDatabase, DBUser, DBSSLMode, DBFolder *string
+	// OCRLanguage is the language scanned PDF pages are recognized with. An
+	// empty value clears the setting, which is English again.
+	OCRLanguage *string
 }
 
 // overlayField ties one setting to its key in the file, its environment
@@ -165,6 +168,8 @@ var overlayFields = []overlayField{
 		func(o *Overrides) *string { return o.DBSSLMode }, func(c *Config) *string { return &c.DB.SSLMode }, nil},
 	{"db.folder", "IDXR_DB_FOLDER", "--db-folder",
 		func(o *Overrides) *string { return o.DBFolder }, func(c *Config) *string { return &c.DB.Folder }, nil},
+	{"ocr.language", "IDXR_OCR_LANGUAGE", "--ocr-language",
+		func(o *Overrides) *string { return o.OCRLanguage }, nil, setOCRLanguage},
 }
 
 // EnvNames are the environment variables Apply reads, in the order of the

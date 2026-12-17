@@ -114,3 +114,44 @@ func TestOCRBoundsLeaveNoProcess(t *testing.T) {
 		})
 	}
 }
+
+// ocr-language, task 2.1: tesseract without the data of its language fails
+// before it reads the image, and the renderer is then ended by the broken
+// pipe. The page's failure names tesseract and what it said, not the
+// renderer the failure took with it.
+func TestOCRMissingLanguagePackEndsTheRenderer(t *testing.T) {
+	// exec makes dd the renderer itself, so the signal ends the program the
+	// engine waits for and not a child of a shell.
+	e, _ := fakeOCR(t,
+		`cat > /dev/null; sleep 0.3; exec dd if=/dev/zero bs=65536 count=64 2>/dev/null`,
+		`printf "Error opening data file /usr/share/tessdata/%s.traineddata\nFailed loading language '%s'\n" "$4" "$4" >&2; exit 1`)
+	e.Language = "ind"
+	_, err := prepare(t, e).Page(context.Background(), []byte("pdf"), 2)
+	if err == nil || err.Error() != "tesseract failed: the data of the language ind is not installed" {
+		t.Fatalf("error %v", err)
+	}
+	// A recognizer that fails before it reads the image for another reason
+	// is named too, with what it said.
+	e, _ = fakeOCR(t,
+		`cat > /dev/null; sleep 0.3; exec dd if=/dev/zero bs=65536 count=64 2>/dev/null`,
+		`echo 'tesseract: cannot start' >&2; exit 1`)
+	if _, err := prepare(t, e).Page(context.Background(), []byte("pdf"), 2); err == nil || err.Error() != "tesseract failed: tesseract: cannot start" {
+		t.Fatalf("error %v", err)
+	}
+
+	// A renderer ended by the pipe while the recognizer succeeded is still
+	// the renderer's failure, and one that failed on its own stays named
+	// when the recognizer then fails too.
+	e, _ = fakeOCR(t,
+		`cat > /dev/null; sleep 0.3; exec dd if=/dev/zero bs=65536 count=64 2>/dev/null`,
+		`printf '%s' '`+tsv("1 90 ok")+`'`)
+	if _, err := prepare(t, e).Page(context.Background(), []byte("pdf"), 1); err == nil || !strings.HasPrefix(err.Error(), "pdftoppm failed: ") {
+		t.Fatalf("error %v", err)
+	}
+	e, _ = fakeOCR(t,
+		`cat > /dev/null; echo 'Syntax Error: not a PDF' >&2; exit 1`,
+		`cat > /dev/null; echo 'Error in pixReadStream: nothing to read' >&2; exit 1`)
+	if _, err := prepare(t, e).Page(context.Background(), []byte("pdf"), 1); err == nil || err.Error() != "pdftoppm failed: Syntax Error: not a PDF" {
+		t.Fatalf("error %v", err)
+	}
+}

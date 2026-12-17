@@ -86,6 +86,9 @@ type Config struct {
 	// Redaction holds the allowlist of the secret scan. It is absent by
 	// default and is only set by editing the file.
 	Redaction *Redaction `json:"redaction,omitempty"`
+	// OCR holds the language scanned PDF pages are recognized with. It is
+	// absent by default, which is English.
+	OCR *OCR `json:"ocr,omitempty"`
 }
 
 // Values of tui.motion.
@@ -349,6 +352,12 @@ func (c *Config) Normalize() error {
 			return err
 		}
 	}
+	// An absent section stays absent, and an empty language stays empty.
+	if c.OCR != nil {
+		if err := c.OCR.normalize(); err != nil {
+			return err
+		}
+	}
 	if _, err := llm.NewLocal(c.Local.URL); err != nil {
 		return fmt.Errorf("local.url: %w", err)
 	}
@@ -598,13 +607,22 @@ func Save(path string, cfg Config) error {
 		if v, err := fileVersion(existing); err == nil && v > CurrentVersion {
 			return &NewerConfigError{Path: path, Found: v, Supported: CurrentVersion}
 		}
+		// The file may spell the ocr section's keys in another letter case,
+		// which is read; it is written under the one this build writes.
+		foldOCRSection(existing)
 		merged = merge(existing, known)
+		foldOCRLanguage(merged)
 		merged["workspaces"] = mergeWorkspaces(existing["workspaces"], known["workspaces"])
 		if cfg.Chunking == nil {
 			delete(merged, "chunking")
 		}
 		if cfg.TUI == nil {
 			delete(merged, "tui")
+		}
+		// A cleared language removes the section: an empty --ocr-language
+		// is how the default is chosen again. The fold above left it one key.
+		if cfg.OCR == nil {
+			delete(merged, "ocr")
 		}
 		// The redaction section is not deleted like the two above: a save
 		// from a program that read the file before the section was written

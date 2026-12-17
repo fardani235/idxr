@@ -154,6 +154,12 @@ type Indexer struct {
 	// tesseract and pdftoppm up on PATH; without them such pages are left
 	// without text, as before.
 	OCR extract.OCRExtractor
+	// OCRLanguage is the tesseract language scanned pages are recognized
+	// with, as extract.CheckOCRLanguage accepts. Empty means OCR.Language,
+	// and extract.DefaultOCRLanguage when that is empty too. A run whose
+	// language is not the one recorded in the index reads again the PDFs
+	// whose pages were recognized.
+	OCRLanguage string
 	// Embedder is nil for keyword-only indexing.
 	Embedder Embedder
 	// EmbeddingPricePerMillion is the price of the embedding backend in US
@@ -244,7 +250,9 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		return sum, err
 	}
 	sum.Total = len(found)
-	ix.ocr = ix.prepareOCR()
+	if ix.ocr, err = ix.prepareOCR(); err != nil {
+		return sum, err
+	}
 	ix.progress("files", 0, sum.Total, "")
 
 	present := make(map[string]bool, len(found))
@@ -279,8 +287,15 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		}
 		return ix.finish(ctx, sum, err)
 	}
-	// Every file is written. Cached OCR pages of contents no PDF holds any
-	// more go now, before embedding, which may fail.
+	// Every file is written, so every PDF whose pages were recognized was
+	// read with the run's OCR language. It is recorded now, before
+	// embedding, which may fail. A run interrupted before this leaves the
+	// index marked as holding more than one language, if it wrote any such
+	// PDF, and the next run reads those PDFs again, from the pages cached.
+	if err := ix.recordOCRLanguage(); err != nil {
+		return sum, err
+	}
+	// Cached OCR pages of contents no PDF holds any more go now too.
 	if err := ix.Store.pruneOCR(ctx); err != nil {
 		if ctx.Err() != nil {
 			return ix.finish(ctx, sum, err)
@@ -553,8 +568,10 @@ func (ix *Indexer) syncMeta(sum *Summary) error {
 type fileResult struct {
 	rec    FileRecord
 	chunks []chunk.Chunk
-	// ocr are the OCR pages to cache with the file.
-	ocr []ocrRow
+	// ocr are the OCR pages to cache with the file. ocrEngine is the
+	// identity of the engine that handled its pages, or "" when none did.
+	ocr       []ocrRow
+	ocrEngine string
 }
 
 // read loads and chunks one file. A file that cannot be used is not an
@@ -645,7 +662,7 @@ func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf ch
 			return res, err
 		}
 		data = nil // only the page text is kept from here on
-		res.rec.OCR, res.ocr = ocr.state, ocr.rows
+		res.rec.OCR, res.ocr, res.ocrEngine = ocr.state, ocr.rows, ocr.engine
 		letters := 0
 		var empty []int
 		for i, p := range pages {
@@ -812,8 +829,16 @@ func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
 	}
 	// The pages OCR recognized for this file are cached with it, so a file
 	// that is not written caches nothing, and one that is keeps its pages
-	// whatever happens to a later file.
-	if err := writeOCRPages(tx, r.Hash, res.ocr); err != nil {
+	// whatever happens to a later file. Pages of the same content cached
+	// by another engine go in the same step.
+	if err := writeOCRPages(tx, r.Hash, res.ocrEngine, res.ocr); err != nil {
+		return err
+	}
+	// The first PDF recognized in a changed language marks the index as
+	// holding more than one, in this transaction: the mark and the pages
+	// are there together or not at all.
+	marked, err := ix.markOCRLanguageMixed(tx, res)
+	if err != nil {
 		return err
 	}
 	sectionIDs, err := writeSections(tx, fileID, res.chunks)
@@ -832,7 +857,13 @@ func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if marked {
+		ix.ocr.mixed = true
+	}
+	return nil
 }
 
 func (ix *Indexer) removeFile(id int64) error {

@@ -63,6 +63,20 @@ func addOCR(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// MetaOCRLanguage records the OCR language last applied to the index: the
+// language of the last run that had the OCR programs and wrote every file.
+// An index without it was recognized in extract.DefaultOCRLanguage, the only
+// language there was before the key. It is never an argument of a program.
+const MetaOCRLanguage = "ocr_language"
+
+// ocrLanguageMixed is recorded under MetaOCRLanguage while a change of
+// language is under way: from the first PDF written with pages of the new
+// language until every file is written. An interrupted change leaves it, so
+// the index is known to hold pages of more than one language whatever
+// language the next run has, also the one from before the change. It is not
+// a language: no value extract.CheckOCRLanguage accepts equals it.
+const ocrLanguageMixed = "*"
+
 // ocrRow is one recognized page to cache.
 type ocrRow struct {
 	page       int
@@ -142,7 +156,18 @@ func (s *Store) OCRPageText(ctx context.Context, hash string, page int) (string,
 
 // writeOCRPages caches recognized pages in the transaction that writes their
 // file. A row of another engine for the same page is replaced.
-func writeOCRPages(tx *sql.Tx, hash string, rows []ocrRow) error {
+//
+// engine is the identity of the engine that handled the file's pages, or ""
+// when OCR did not run for it. With one, every cached page of the content
+// from another engine goes first, also a page with no new result: a page
+// whose OCR now fails, or that the text limit refuses, would otherwise keep
+// the text of another language, and a source view would show it.
+func writeOCRPages(tx *sql.Tx, hash, engine string, rows []ocrRow) error {
+	if engine != "" {
+		if _, err := tx.Exec(`DELETE FROM ocr_pages WHERE content_hash = ? AND engine <> ?`, hash, engine); err != nil {
+			return err
+		}
+	}
 	if len(rows) == 0 {
 		return nil
 	}
@@ -173,8 +198,16 @@ func (s *Store) pruneOCR(ctx context.Context) error {
 type ocrRun struct {
 	engine      *extract.OCREngine
 	unavailable string
-	mu          sync.Mutex
-	memo        map[ocrMemoKey]*ocrMemo
+	// language is the effective OCR language of the run. languageChanged
+	// says it is not the one recorded in the index; it is only ever true
+	// with an engine, so nothing is read again while the tools are missing.
+	language        string
+	languageChanged bool
+	// mixed says this run has recorded ocrLanguageMixed. Only the goroutine
+	// that writes files reads and sets it.
+	mixed bool
+	mu    sync.Mutex
+	memo  map[ocrMemoKey]*ocrMemo
 }
 
 // ocrMemoKey identifies a page result shared by two readers in one run.
@@ -192,12 +225,62 @@ type ocrMemo struct {
 	ok   bool
 }
 
-func (ix *Indexer) prepareOCR() ocrRun {
-	g, err := ix.OCR.Prepare()
-	if err != nil {
-		return ocrRun{unavailable: reasonText(err)}
+// ocrLanguage is the effective OCR language of a run: the indexer's own,
+// then its extractor's, then the default. It is the one value the engine is
+// prepared with and the index's recorded language is compared with.
+func (ix *Indexer) ocrLanguage() string {
+	switch {
+	case ix.OCRLanguage != "":
+		return ix.OCRLanguage
+	case ix.OCR.Language != "":
+		return ix.OCR.Language
 	}
-	return ocrRun{engine: g}
+	return extract.DefaultOCRLanguage
+}
+
+// prepareOCR prepares the OCR fallback of a run with the effective language
+// and compares that language with the one recorded in the index. The
+// extractor is copied: the indexer's own is not changed. The only error is a
+// failure to read the index.
+func (ix *Indexer) prepareOCR() (ocrRun, error) {
+	e := ix.OCR
+	e.Language = ix.ocrLanguage()
+	g, err := e.Prepare()
+	if err != nil {
+		// Missing tools, or a language the extractor refuses: the recorded
+		// language stays, so a later run that can recognize sees the change.
+		return ocrRun{unavailable: reasonText(err), language: e.Language}, nil
+	}
+	recorded, err := ix.Store.Meta(MetaOCRLanguage)
+	if err != nil {
+		return ocrRun{}, err
+	}
+	if recorded == "" {
+		recorded = extract.DefaultOCRLanguage
+	}
+	return ocrRun{engine: g, language: e.Language, languageChanged: recorded != e.Language}, nil
+}
+
+// markOCRLanguageMixed records, in the transaction that writes the first PDF
+// whose pages the engine handled in a language the index does not record,
+// that the index now holds pages of more than one language. It reports
+// whether it recorded it, for the caller to remember once the transaction is
+// committed.
+func (ix *Indexer) markOCRLanguageMixed(tx *sql.Tx, res fileResult) (bool, error) {
+	if res.ocrEngine == "" || !ix.ocr.languageChanged || ix.ocr.mixed {
+		return false, nil
+	}
+	return true, setMeta(tx, MetaOCRLanguage, ocrLanguageMixed)
+}
+
+// recordOCRLanguage records the run's language as the one applied to the
+// index, once every file is written. Without the tools nothing was
+// recognized, and nothing is recorded.
+func (ix *Indexer) recordOCRLanguage() error {
+	if ix.ocr.engine == nil {
+		return nil
+	}
+	return ix.Store.SetMeta(MetaOCRLanguage, ix.ocr.language)
 }
 
 // recognize runs OCR for a page once per run. Two readers of identical content
@@ -269,9 +352,11 @@ func (r *ocrRun) remove(key ocrMemoKey, m *ocrMemo) {
 
 // retryForOCR says an unchanged PDF is read again because OCR can now do
 // what it could not: the tools were missing, a page's OCR failed, or the file
-// was indexed before OCR existed and has a page without text. Nothing is
-// retried while the tools are missing, and a file whose OCR is done is not
-// read again only because the engine changed.
+// was indexed before OCR existed and has a page without text. A file whose
+// OCR is done is read again when the OCR language is not the one recorded in
+// the index, and not only because the engine's version changed. Nothing is
+// retried while the tools are missing. A file no page of which needed OCR is
+// never read again for OCR.
 func (ix *Indexer) retryForOCR(f extract.File, rec FileRecord) bool {
 	if f.Kind != extract.KindPDF || rec.Kind != string(extract.KindPDF) || ix.ocr.engine == nil {
 		return false
@@ -279,6 +364,8 @@ func (ix *Indexer) retryForOCR(f extract.File, rec FileRecord) bool {
 	switch rec.OCR {
 	case OCRUnavailable, OCRIncomplete:
 		return true
+	case OCRDone:
+		return ix.ocr.languageChanged
 	case OCRLegacy:
 		return rec.Status == StatusNoText || strings.Contains(rec.Reason, "no text layer")
 	}
@@ -296,6 +383,9 @@ type ocrOutcome struct {
 	reasons map[int]string
 	// unavailable says why OCR could not run, when it could not.
 	unavailable string
+	// engine is the identity of the engine that handled the pages, or ""
+	// when none did: no page needed OCR, or OCR could not run.
+	engine string
 }
 
 // ocrPages fills the pages without enough text with OCR text, in place.
@@ -332,8 +422,8 @@ func (ix *Indexer) ocrPages(ctx context.Context, data []byte, hash string, pages
 		}
 		return ocrOutcome{state: OCRUnavailable, unavailable: why}, nil
 	}
-	out := ocrOutcome{state: OCRDone, reasons: map[int]string{}}
 	identity := g.Identity()
+	out := ocrOutcome{state: OCRDone, reasons: map[int]string{}, engine: identity}
 	// The pages share the extracted text, which the page breaks are part of.
 	held := int64(len(pages))
 	for _, p := range pages {

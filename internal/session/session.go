@@ -525,6 +525,7 @@ func (s *Session) Indexer(onProgress func(index.Progress)) *index.Indexer {
 	return &index.Indexer{
 		Store: s.Store, Root: s.Root, RootPath: s.RootPath,
 		Settings: s.Config.Settings(), PDF: s.opts.PDF, OCR: s.opts.OCR, Embedder: s.Embedder,
+		OCRLanguage:   s.Config.OCRLanguage(),
 		RebuildReason: s.Rebuilt, OnProgress: onProgress,
 		EmbeddingPricePerMillion: s.Config.Search.EmbeddingPricePerMillion,
 		RemoteEmbeddings:         s.Config.RemoteEmbeddings(),

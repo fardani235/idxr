@@ -60,7 +60,67 @@ type ocrParams struct {
 	Format string
 }
 
-var defaultOCRParams = ocrParams{DPI: 300, Raster: "png", Lang: "eng", PSM: 6, Format: "tsv"}
+// DefaultOCRLanguage is the tesseract language used when none is configured.
+const DefaultOCRLanguage = "eng"
+
+var defaultOCRParams = ocrParams{DPI: 300, Raster: "png", Lang: DefaultOCRLanguage, PSM: 6, Format: "tsv"}
+
+// Bounds of an OCR language value: the tesseract names joined by "+".
+const (
+	// OCRLanguageMaxNames is the most names one value holds.
+	OCRLanguageMaxNames = 8
+	// OCRLanguageMaxName is the most bytes one name holds.
+	OCRLanguageMaxName = 32
+	// OCRLanguageMax is the most bytes the whole value holds.
+	OCRLanguageMax = 64
+)
+
+// CheckOCRLanguage reports what is wrong with an OCR language value, or nil.
+// A value is one to OCRLanguageMaxNames names joined by "+", at most
+// OCRLanguageMax bytes; a name is 1 to OCRLanguageMaxName ASCII letters,
+// digits, underscores, dashes, or slashes, starts with a letter or digit, and
+// has no leading, trailing, or doubled slash, so "script/Latin" is a name.
+//
+// The value becomes one argument of tesseract and part of a file name
+// tesseract opens under its data directory. The syntax therefore admits no
+// dash at the start, which tesseract would read as an option, no dot, so no
+// name can climb out of the data directory, and no leading slash, so no name
+// is an absolute path. The error never holds the value.
+func CheckOCRLanguage(v string) error {
+	if v == "" {
+		return errors.New("is empty")
+	}
+	if len(v) > OCRLanguageMax {
+		return fmt.Errorf("is longer than %d bytes", OCRLanguageMax)
+	}
+	names := strings.Split(v, "+")
+	if len(names) > OCRLanguageMaxNames {
+		return fmt.Errorf("holds more than %d names", OCRLanguageMaxNames)
+	}
+	for _, name := range names {
+		switch {
+		case name == "":
+			return errors.New("holds an empty name; names are joined by a single +")
+		case len(name) > OCRLanguageMaxName:
+			return fmt.Errorf("holds a name longer than %d bytes", OCRLanguageMaxName)
+		}
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+			switch {
+			case alnum:
+			case i == 0:
+				return errors.New("holds a name that does not start with a letter or a digit")
+			case c == '/' && (i == len(name)-1 || name[i-1] == '/'):
+				return errors.New("holds a name with a trailing or doubled slash")
+			case c == '_' || c == '-' || c == '/':
+			default:
+				return errors.New("holds a character that is not an ASCII letter, a digit, _, -, /, or +")
+			}
+		}
+	}
+	return nil
+}
 
 func (p ocrParams) renderArgs(page int) []string {
 	n := strconv.Itoa(page)
@@ -115,6 +175,9 @@ type OCRExtractor struct {
 	// match in the current directory, so a program in the indexed folder is
 	// never run. A result that is not an absolute path counts as not found.
 	Find func(name string) (string, error)
+	// Language is the tesseract language: names joined by "+", as
+	// CheckOCRLanguage accepts. Empty is DefaultOCRLanguage.
+	Language string
 	// Version reports the version of the tesseract at program; nil runs
 	// TesseractVersion.
 	Version func(ctx context.Context, program string) (string, error)
@@ -133,9 +196,17 @@ func NoOCR() OCRExtractor {
 }
 
 // Prepare resolves both programs. It returns an *OCRUnavailableError naming
-// what is missing. It runs nothing; the version probe runs once, the first
-// time the engine identity is asked for.
+// what is missing, and refuses a language CheckOCRLanguage does not accept,
+// so no other value is ever an argument of tesseract. It runs nothing; the
+// version probe runs once, the first time the engine identity is asked for.
 func (e OCRExtractor) Prepare() (*OCREngine, error) {
+	params := defaultOCRParams
+	if e.Language != "" {
+		if err := CheckOCRLanguage(e.Language); err != nil {
+			return nil, fmt.Errorf("the OCR language %w", err)
+		}
+		params.Lang = e.Language
+	}
 	find := e.Find
 	if find == nil {
 		find = exec.LookPath
@@ -163,7 +234,7 @@ func (e OCRExtractor) Prepare() (*OCREngine, error) {
 		return nil, &OCRUnavailableError{Missing: missing}
 	}
 	g := &OCREngine{
-		tesseract: tess, pdftoppm: ppm, params: defaultOCRParams,
+		tesseract: tess, pdftoppm: ppm, params: params,
 		version: e.Version, timeout: e.Timeout, maxTSV: e.MaxTSV, maxText: e.MaxText, memory: e.MemoryLimit,
 	}
 	if g.version == nil {
@@ -197,6 +268,9 @@ type OCREngine struct {
 	once     sync.Once
 	identity string
 }
+
+// Language is the tesseract language the engine recognizes with.
+func (g *OCREngine) Language() string { return g.params.Lang }
 
 // MaxText is the most cleaned text one page can yield.
 func (g *OCREngine) MaxText() int64 { return g.maxText }
@@ -462,21 +536,58 @@ func (g *OCREngine) Page(ctx context.Context, data []byte, page int) (OCRPage, e
 	<-written
 	files = nil
 
+	// A language tesseract could not load is a failure whatever its exit
+	// status: with one of several languages missing it recognizes with the
+	// rest and exits 0, and the page would be kept as recognized with them
+	// all.
+	unloaded := unloadedLanguage(recognizeErr.String())
 	switch {
 	case ctx.Err() != nil:
 		return OCRPage{}, ctx.Err()
-	case !tooLarge && renderWait == nil && recognizeWait == nil && readErr == nil:
+	case !tooLarge && renderWait == nil && recognizeWait == nil && readErr == nil && unloaded == nil:
 		return parseTSV(out, g.maxText)
 	case tctx.Err() != nil:
 		return OCRPage{}, fmt.Errorf("%s and %s did not finish within %s", PdftoppmName, TesseractName, g.timeout)
 	case tooLarge:
 		return OCRPage{}, fmt.Errorf("%s produced more than %s of output", TesseractName, mib(g.maxTSV))
-	case renderWait != nil:
+	case unloaded != nil && (renderWait == nil || brokenPipe(renderWait)):
+		// Also when the renderer was ended by the pipe the recognizer left
+		// behind: without the data of any of its languages tesseract fails
+		// before it reads the image, and it is the one to name.
+		return OCRPage{}, unloaded
+	case renderWait != nil && !(recognizeWait != nil && brokenPipe(renderWait)):
 		return OCRPage{}, programError(PdftoppmName, renderErr.String(), renderWait)
 	case recognizeWait != nil:
+		// Also when the renderer was ended by the pipe the recognizer left
+		// behind: a recognizer that fails before it reads the image is the
+		// one to name.
 		return OCRPage{}, programError(TesseractName, recognizeErr.String(), recognizeWait)
 	}
 	return OCRPage{}, fmt.Errorf("%s output could not be read", TesseractName)
+}
+
+// unloadedPrefix starts the line tesseract writes to its error output for
+// each language whose data it could not load, followed by the language in
+// single quotes.
+const unloadedPrefix = "Failed loading language"
+
+// unloadedLanguage is the failure of a page whose recognizer said it could
+// not load a language, or nil when it said no such thing. The language is
+// named when it is one the syntax of a language accepts, which is all the
+// engine ever asks for; nothing else from the error output is kept.
+func unloadedLanguage(stderr string) error {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), unloadedPrefix)
+		if !ok {
+			continue
+		}
+		name := strings.Trim(strings.TrimSpace(rest), "'")
+		if name == "" || strings.Contains(name, "+") || CheckOCRLanguage(name) != nil {
+			return fmt.Errorf("%s failed: the data of a language is not installed", TesseractName)
+		}
+		return fmt.Errorf("%s failed: the data of the language %s is not installed", TesseractName, name)
+	}
+	return nil
 }
 
 func startError(program string, err error) error {

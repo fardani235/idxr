@@ -818,4 +818,68 @@ func TestIndexerCarriesTheOCRExtractor(t *testing.T) {
 	if ix.OCR.Tesseract != "/fake/tesseract" || ix.OCR.Pdftoppm != "/fake/pdftoppm" || ix.OCR.MaxTSV != 1234 || ix.PDF.Program != "/fake/pdftotext" {
 		t.Fatalf("indexer OCR %+v, PDF %+v", ix.OCR, ix.PDF)
 	}
+	// ocr-language, task 2.2: without a configured language the indexer is
+	// given the default, and the extractor is carried as it was given.
+	if ix.OCRLanguage != extract.DefaultOCRLanguage || ix.OCR.Language != "" {
+		t.Fatalf("indexer language %q, extractor language %q", ix.OCRLanguage, ix.OCR.Language)
+	}
+}
+
+// ocr-language, task 2.2: the session's indexers carry the configured OCR
+// language, from the file or from the variable laid over it, and it wins
+// over a language the extractor was given.
+func TestIndexerCarriesTheOCRLanguage(t *testing.T) {
+	for name, c := range map[string]struct {
+		section  *config.OCR
+		variable string
+		want     string
+	}{
+		"no section":         {nil, "", "eng"},
+		"empty section":      {&config.OCR{}, "", "eng"},
+		"the file":           {&config.OCR{Language: "ind+eng"}, "", "ind+eng"},
+		"the variable":       {nil, "script/Latin+eng", "script/Latin+eng"},
+		"variable over file": {&config.OCR{Language: "ind+eng"}, "script/Latin+eng", "script/Latin+eng"},
+		"an empty variable":  {&config.OCR{Language: "ind+eng"}, "  ", "ind+eng"},
+	} {
+		w := newWorld(t)
+		w.configure(func(cfg *config.Config) { cfg.OCR = c.section })
+		opts := w.options()
+		opts.OCR = extract.OCRExtractor{Tesseract: "/fake/tesseract", Pdftoppm: "/fake/pdftoppm", Language: "deu"}
+		inner := opts.Getenv
+		opts.Getenv = func(k string) string {
+			if k == "IDXR_OCR_LANGUAGE" {
+				return c.variable
+			}
+			if inner == nil {
+				return ""
+			}
+			return inner(k)
+		}
+		s, err := Open(opts)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		ix := s.Indexer(nil)
+		if ix.OCRLanguage != c.want || ix.OCR.Language != "deu" {
+			t.Errorf("%s: indexer language %q, extractor language %q, want %q", name, ix.OCRLanguage, ix.OCR.Language, c.want)
+		}
+		s.Close()
+	}
+	// An invalid variable stops the run before anything is opened, naming
+	// the setting and the variable.
+	w := newWorld(t)
+	w.configure(nil)
+	opts := w.options()
+	opts.Getenv = func(k string) string {
+		if k == "IDXR_OCR_LANGUAGE" {
+			return "--tessdata-dir"
+		}
+		return ""
+	}
+	if s, err := Open(opts); err == nil {
+		s.Close()
+		t.Fatal("an invalid IDXR_OCR_LANGUAGE opened a session")
+	} else if !strings.Contains(err.Error(), "ocr.language") || !strings.Contains(err.Error(), "IDXR_OCR_LANGUAGE") {
+		t.Fatalf("%v", err)
+	}
 }

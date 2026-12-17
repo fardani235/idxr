@@ -21,6 +21,8 @@ func FuzzLoad(f *testing.F) {
 		`{"version": 1.5}`, `{"version": "1"}`, `{"version": null}`, `{"version": 1e999}`, `{"version": 99999999999999999999}`,
 		`{"chat": {"backend": "remote"}, "remote": {"url": "https://a.example/v1"}}`,
 		`{"chunking": {"max_chars": 900, "overlap": 100}, "x": [1, {"y": 2}]}`, `[]`, `null`, `{"version": 1}{"version": 9}`,
+		`{"ocr": {"language": "ind+eng"}}`, `{"ocr": {}}`, `{"ocr": null}`, `{"OCR": {"Language": "script/Latin"}, "ocr": {"x": 1}}`,
+		`{"ocr": {"language": "-l"}}`, `{"ocr": {"language": null}}`, `{"ocr": "eng"}`,
 	} {
 		f.Add([]byte(seed))
 	}
@@ -64,7 +66,8 @@ func FuzzLoad(f *testing.F) {
 			t.Fatalf("what Save wrote cannot be loaded: %v", err)
 		}
 		if saved.Folder != cfg.Folder || !reflect.DeepEqual(saved.Workspaces, cfg.Workspaces) || saved.Active != cfg.Active || saved.Chat != cfg.Chat || saved.Search != cfg.Search || saved.Local != cfg.Local ||
-			saved.Remote != cfg.Remote || saved.Credential != cfg.Credential || saved.Version != CurrentVersion {
+			saved.Remote != cfg.Remote || saved.Credential != cfg.Credential || saved.Version != CurrentVersion ||
+			saved.OCRLanguage() != cfg.OCRLanguage() || (saved.OCR == nil) != (cfg.OCR == nil) {
 			t.Fatalf("a save changed the settings:\n%+v\n%+v", cfg, saved)
 		}
 	})

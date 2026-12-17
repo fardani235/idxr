@@ -23,3 +23,6 @@ func awaitExit(pid int) bool { return false }
 
 // ownGroup does nothing here; the program itself is still killed.
 func ownGroup(*exec.Cmd) {}
+
+// brokenPipe is never true where a closed pipe ends no program by a signal.
+func brokenPipe(error) bool { return false }
