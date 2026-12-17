@@ -44,6 +44,9 @@ type Step struct {
 //     it was cut from. Both are filled from the passages already stored, so
 //     no file is read and no vector is computed again; see addSections. The
 //     passage text, the full-text table, and the vectors are not touched.
+//   - 5 adds the OCR page cache, empty, and each file's OCR state; a PDF
+//     already indexed is marked legacy, so a scanned one is read again once
+//     the OCR programs are there. See addOCR.
 var migrations = []Step{
 	{To: 2, Apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, vectorIndexSchema)
@@ -53,6 +56,7 @@ var migrations = []Step{
 		return setMeta(tx, MetaSearchTokenizer, tokenizer.English.String())
 	}},
 	{To: 4, Apply: addSections},
+	{To: 5, Apply: addOCR},
 }
 
 // targetVersion is SchemaVersion as a number. It is a variable only so a test

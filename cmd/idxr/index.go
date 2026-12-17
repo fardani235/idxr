@@ -24,7 +24,10 @@ IDXR_WORKSPACE, selects another workspace. A folder given here, with
 workspace, and is not saved; --workspace together with a folder is a usage
 error. The summary goes to standard output;
 progress, warnings, and one line per file that could not be fully indexed go
-to standard error. Run idxr --setup in a terminal once before the first use.
+to standard error. A PDF page without a text layer is read by OCR when
+tesseract and pdftoppm are installed; a page OCR cannot use is named in its
+file's line with the reason. Run idxr --setup in a terminal once before the
+first use.
 
 Exit status: 0 the run finished, 1 failure, 2 usage error, 130 or 143
 interrupted.
@@ -144,6 +147,8 @@ func (e *cmdEnv) progressLines(quiet bool) func(index.Progress) {
 			e.say(fmt.Sprintf("placed %d of %d vectors in the approximate index", p.Done, p.Total))
 		case "embed":
 			e.say(fmt.Sprintf("embedded %d of %d passages", p.Done, p.Total))
+		case "ocr":
+			e.say(fmt.Sprintf("OCRed %d of %d pages of %s", p.Done, p.Total, safetext.Line(p.Path)))
 		default:
 			e.say(fmt.Sprintf("read %d of %d files", p.Done, p.Total))
 		}

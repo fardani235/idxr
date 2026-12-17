@@ -76,12 +76,38 @@ func makeVersion1(t *testing.T, s *Store) {
 	}
 }
 
-// dropSections removes what schema version 4 added, leaving the passages as a
-// version 3 build wrote them. The order matters: the index and the column go
-// before the table, because dropping the table first would remove every
-// passage through the cascade.
+// dropOCR removes what schema version 5 added, leaving the index as a
+// version 4 build wrote it: the OCR page cache and the files' OCR state.
+func dropOCR(t *testing.T, s *Store) {
+	t.Helper()
+	for _, q := range []string{
+		`DROP TABLE ocr_pages`,
+		`ALTER TABLE files DROP COLUMN ocr`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// makeVersion4 turns an index this build wrote into the one a version 4 build
+// wrote: the same files, passages, sections, and vectors, without the OCR
+// page cache and state.
+func makeVersion4(t *testing.T, s *Store) {
+	t.Helper()
+	dropOCR(t, s)
+	if _, err := s.db.Exec(`UPDATE meta SET value = '4' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dropSections removes what schema versions 4 and 5 added, leaving the
+// passages as a version 3 build wrote them. The order matters: the index and
+// the column go before the table, because dropping the table first would
+// remove every passage through the cascade.
 func dropSections(t *testing.T, s *Store) {
 	t.Helper()
+	dropOCR(t, s)
 	for _, q := range []string{
 		`DROP INDEX chunks_section`,
 		`ALTER TABLE chunks DROP COLUMN section_id`,
@@ -263,23 +289,22 @@ func TestShippedMigrations(t *testing.T) {
 	if plan, err := PlanUpgrade("0"); err != nil || !plan.Destructive || plan.Reason == "" {
 		t.Fatalf("version 0: %+v %v", plan, err)
 	}
-	if plan, err := PlanUpgrade("1"); err != nil || plan.Destructive || len(plan.Steps) != 3 ||
-		plan.Steps[0].To != 2 || plan.Steps[1].To != 3 || plan.Steps[2].To != 4 {
-		t.Fatalf("version 1: %+v %v", plan, err)
+	for from, want := range map[string][]int{"1": {2, 3, 4, 5}, "2": {3, 4, 5}, "3": {4, 5}, "4": {5}} {
+		plan, err := PlanUpgrade(from)
+		var got []int
+		for _, s := range plan.Steps {
+			got = append(got, s.To)
+		}
+		if err != nil || plan.Destructive || !reflect.DeepEqual(got, want) {
+			t.Fatalf("version %s: %+v %v", from, plan, err)
+		}
 	}
-	if plan, err := PlanUpgrade("2"); err != nil || plan.Destructive || len(plan.Steps) != 2 ||
-		plan.Steps[0].To != 3 || plan.Steps[1].To != 4 {
-		t.Fatalf("version 2: %+v %v", plan, err)
-	}
-	if plan, err := PlanUpgrade("3"); err != nil || plan.Destructive || len(plan.Steps) != 1 || plan.Steps[0].To != 4 {
-		t.Fatalf("version 3: %+v %v", plan, err)
-	}
-	if SchemaVersion != "4" {
+	if SchemaVersion != "5" {
 		t.Fatalf("SchemaVersion %q", SchemaVersion)
 	}
 	var newer *NewerSchemaError
-	if _, err := PlanUpgrade("5"); !errors.As(err, &newer) {
-		t.Fatalf("version 5: %v", err)
+	if _, err := PlanUpgrade("6"); !errors.As(err, &newer) {
+		t.Fatalf("version 6: %v", err)
 	}
 
 	noop := func(context.Context, *sql.Tx) error { return nil }
@@ -476,7 +501,7 @@ func TestUpgradeInterruptedInAStep(t *testing.T) {
 // Task 1.2: an index written by a newer build is refused, by every open, and
 // is not touched. It is refused at once, without waiting for a writer.
 func TestNewerIndexIsRefused(t *testing.T) {
-	for _, version := range []string{"5", "999", strings.Repeat("7", 64)} {
+	for _, version := range []string{"6", "999", strings.Repeat("7", 64)} {
 		file := embeddedIndex(t)
 		setVersion(t, file, version)
 		sum := fileSum(t, file)
@@ -493,12 +518,12 @@ func TestNewerIndexIsRefused(t *testing.T) {
 		if !errors.As(err, &newer) || s != nil || rebuilt != "" {
 			t.Fatalf("version %s: store %v, rebuilt %q, err %v", version, s, rebuilt, err)
 		}
-		if newer.Path != file || newer.Found != version || newer.Build != 4 {
+		if newer.Path != file || newer.Found != version || newer.Build != 5 {
 			t.Fatalf("newer = %+v", newer)
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "newer build") || !strings.Contains(msg, shortVersion(version)) ||
-			!strings.Contains(msg, "this build uses 4") || len(msg) > len(file)+300 {
+			!strings.Contains(msg, "this build uses 5") || len(msg) > len(file)+300 {
 			t.Fatalf("message: %s", msg)
 		}
 

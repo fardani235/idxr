@@ -117,7 +117,7 @@ func shuffled(ix *Indexer, seed uint64) readFunc {
 		d := time.Duration(r.IntN(4000)) * time.Microsecond
 		mu.Unlock()
 		time.Sleep(d)
-		return ix.read(ctx, f, allow, nil)
+		return ix.read(ctx, f, allow, nil, nil)
 	}
 }
 
@@ -219,7 +219,7 @@ func TestProgressFollowsFileOrder(t *testing.T) {
 		// The earlier the file, the slower its read.
 		pos, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(f.Rel, "n"), ".md"))
 		time.Sleep(time.Duration(n-pos) * 2 * time.Millisecond)
-		res, err := ix.read(ctx, f, allow, nil)
+		res, err := ix.read(ctx, f, allow, nil, nil)
 		mu.Lock()
 		finished = append(finished, f.Rel)
 		mu.Unlock()
@@ -313,7 +313,7 @@ func watchBudget(ix *Indexer, budget int64, alone ...string) *inflight {
 	ix.readFile = func(ctx context.Context, f extract.File, allow int64) (fileResult, error) {
 		w.start(f.Rel, min(ix.readCost(f), budget))
 		time.Sleep(10 * time.Millisecond)
-		return ix.read(ctx, f, allow, nil)
+		return ix.read(ctx, f, allow, nil, nil)
 	}
 	ix.OnProgress = func(p Progress) {
 		if p.Phase == "files" && p.Path != "" {
@@ -427,7 +427,7 @@ func TestPDFSlotsBoundExtractions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	f := extract.File{Rel: "n.md", Kind: extract.KindMarkdown, Size: int64(len(note(1)))}
-	res, err := ix.read(ctx, f, ix.readAllow(f), full)
+	res, err := ix.read(ctx, f, ix.readAllow(f), full, nil)
 	if err != nil || res.rec.Status != StatusOK {
 		t.Fatalf("markdown read: %v %+v", err, res.rec)
 	}
@@ -451,7 +451,7 @@ func TestCancelStopsTheReaders(t *testing.T) {
 				<-ctx.Done()
 				return fileResult{}, ctx.Err()
 			}
-			return ix.read(ctx, f, allow, nil)
+			return ix.read(ctx, f, allow, nil, nil)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -489,7 +489,7 @@ func TestCancelStopsTheReaders(t *testing.T) {
 		f := extract.File{Rel: "p.pdf", Kind: extract.KindPDF, Size: int64(len(longNote(1)))}
 		done := make(chan error, 1)
 		go func() {
-			_, err := ix.read(ctx, f, ix.readAllow(f), held)
+			_, err := ix.read(ctx, f, ix.readAllow(f), held, nil)
 			done <- err
 		}()
 		select {
@@ -551,7 +551,7 @@ func TestFailingReaderEndsTheRun(t *testing.T) {
 		if f.Rel == "n05.md" {
 			return fileResult{}, boom
 		}
-		return ix.read(ctx, f, allow, nil)
+		return ix.read(ctx, f, allow, nil, nil)
 	}
 	sum, err := ix.Run(context.Background())
 	if !errors.Is(err, boom) || sum.Cancelled {
@@ -610,7 +610,7 @@ func TestFileThatGrewIsReadNextRun(t *testing.T) {
 	}
 	f := found[0]
 	write(t, dir, "grows.md", note(1)+strings.Repeat("x", growSlack+64<<10)) // past the slack
-	res, err := ix.read(context.Background(), f, ix.readAllow(f), nil)
+	res, err := ix.read(context.Background(), f, ix.readAllow(f), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func retained(t *testing.T, ix *Indexer, f extract.File) (fileResult, int64) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	res, err := ix.read(context.Background(), f, ix.readAllow(f), nil)
+	res, err := ix.read(context.Background(), f, ix.readAllow(f), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

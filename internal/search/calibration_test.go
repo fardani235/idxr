@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode"
 
+	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/search"
 	"idxr/internal/settings"
@@ -75,7 +76,7 @@ func calibrationIndex(t *testing.T, emb index.Embedder) (*index.Store, map[strin
 		t.Fatal(err)
 	}
 	defer root.Close()
-	ix := &index.Indexer{Store: store, Root: root, RootPath: rootPath, Settings: settings.Default(), Embedder: emb}
+	ix := &index.Indexer{Store: store, Root: root, RootPath: rootPath, Settings: settings.Default(), Embedder: emb, OCR: extract.NoOCR()}
 	sum, err := ix.Run(ctx)
 	if err != nil || sum.EmbedError != "" || len(sum.Problems) != 0 {
 		t.Fatalf("index: %v %q %+v", err, sum.EmbedError, sum.Problems)

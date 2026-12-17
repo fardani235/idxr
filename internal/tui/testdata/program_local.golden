@@ -70,11 +70,11 @@ idxr · first-run setup
 
 
 
-
   events (5) · ctrl+x hide
   · Embedded 12 passages with nomic-embed-text.
   ! 2 files could not be fully indexed:
-  !   scan.pdf — no text layer: the pages hold no extractable text, and OCR is not supported
+  !   scan.pdf — no text layer: the pages hold no extractable text, and OCR is unavailable:
+    tesseract and pdftoppm are not installed
   !   tiny.md — too little text: 2 letters, the minimum is 40
   · Indexed ~/notes: 4 files with text, 12 passages (6 read, 0 unchanged, 0 removed).
 ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -368,17 +368,55 @@ type sourceLoadedMsg struct{ data sourceData }
 //
 // An entry of the contents screen is not a citation either: the file is
 // shown as it is now, at the section, with nothing compared.
-func loadSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, v sourceView) tea.Cmd {
+//
+// A PDF page that was recognized by OCR when it was indexed is shown from the
+// OCR text cached in the index, found by the content hash of the bytes just
+// read and the page number; ocr looks it up, and nil means no cache. No OCR
+// program is ever started here. A page without a cached text is extracted
+// with pdftotext, as before.
+func loadSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, v sourceView) tea.Cmd {
 	hit, id := v.hit, v.id
 	return func() tea.Msg {
 		switch {
 		case v.contents:
-			return sourceLoadedMsg{data: buildContentsSource(ctx, root, pdf, hit, id)}
+			return sourceLoadedMsg{data: buildContentsSource(ctx, root, pdf, ocr, hit, id)}
 		case v.stored:
-			return sourceLoadedMsg{data: buildStoredSource(ctx, root, pdf, hit, id)}
+			return sourceLoadedMsg{data: buildStoredSource(ctx, root, pdf, ocr, hit, id)}
 		}
-		return sourceLoadedMsg{data: buildSource(ctx, root, pdf, hit, id)}
+		return sourceLoadedMsg{data: buildSource(ctx, root, pdf, ocr, hit, id)}
 	}
+}
+
+// ocrLookup returns the cached OCR text of a page of the PDF whose content
+// hash is hash, when the index holds one that may be shown.
+type ocrLookup func(ctx context.Context, hash string, page int) (string, bool)
+
+// storeOCR is the lookup of the cached OCR pages in store, or nil without an
+// index. A page that cannot be read from the index is not found.
+func storeOCR(store *index.Store) ocrLookup {
+	if store == nil {
+		return nil
+	}
+	return func(ctx context.Context, hash string, page int) (string, bool) {
+		text, ok, err := store.OCRPageText(ctx, hash, page)
+		return text, ok && err == nil
+	}
+}
+
+// pdfPage is the text of a page of the PDF data: the cached OCR text of its
+// content when there is one, and pdftotext's otherwise.
+func pdfPage(ctx context.Context, pdf extract.PDFExtractor, ocr ocrLookup, data []byte, page int) (string, error) {
+	if ocr != nil && page > 0 {
+		if text, ok := ocr(ctx, contentHash(data), page); ok {
+			return text, nil
+		}
+	}
+	return pdf.Page(ctx, data, page)
+}
+
+func contentHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // storedBanner says what the view of a stored citation is.
@@ -388,8 +426,8 @@ const storedBanner = "From a stored conversation: the passage was not kept, so t
 // the cited lines marked, or the cited page of a PDF. The file is opened
 // through the folder root, like any citation's, so a path from the store
 // cannot reach outside the indexed folder.
-func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) sourceData {
-	return buildPlaceSource(ctx, root, pdf, hit, id, placeTexts{
+func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int) sourceData {
+	return buildPlaceSource(ctx, root, pdf, ocr, hit, id, placeTexts{
 		banner: storedBanner,
 		gone:   " A stored conversation keeps the place of a source, not its text.",
 		short:  "The file is shorter now than the cited lines.",
@@ -407,8 +445,9 @@ type placeTexts struct {
 
 // buildPlaceSource shows the file of hit as it is now: a Markdown file with
 // the lines from FirstLine to LastLine marked, or the text of page Page of a
-// PDF. Nothing is compared with the index.
-func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int, texts placeTexts) sourceData {
+// PDF, from the cached OCR text of the file's current content when the page
+// was recognized by OCR. Nothing else is compared with the index.
+func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int, texts placeTexts) sourceData {
 	d := sourceData{id: id}
 	gone := func(why string) sourceData {
 		d.indexed = sourceDoc{banner: []string{why + texts.gone}}
@@ -428,7 +467,7 @@ func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtract
 		return gone("This file can no longer be read.")
 	}
 	if isPDF {
-		page, perr := pdf.Page(ctx, data, hit.Page)
+		page, perr := pdfPage(ctx, pdf, ocr, data, hit.Page)
 		if perr != nil {
 			return gone("The page text could not be extracted (" + errText(perr) + ").")
 		}
@@ -457,7 +496,7 @@ func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtract
 	return d
 }
 
-func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) sourceData {
+func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int) sourceData {
 	d := sourceData{id: id}
 	limit := int64(index.MaxMarkdownBytes)
 	if hit.Kind == string(extract.KindPDF) {
@@ -469,10 +508,20 @@ func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, h
 		d.indexed = storedDoc(hit, "This file can no longer be read. Showing the passage as it was indexed.")
 		return d
 	}
-	sum := sha256.Sum256(data)
-	changed := hex.EncodeToString(sum[:]) != hit.FileHash
+	hash := contentHash(data)
+	changed := hash != hit.FileHash
 
 	if hit.Kind == string(extract.KindPDF) {
+		// A page recognized by OCR is shown from its cached text, which the
+		// stored range must reproduce, as pdftotext's text must otherwise.
+		if !changed && ocr != nil {
+			if text, ok := ocr(ctx, hash, hit.Page); ok {
+				if doc, ok := pdfDoc(text, nil, hit); ok {
+					d.indexed = doc
+					return d
+				}
+			}
+		}
 		page, perr := pdf.Page(ctx, data, hit.Page)
 		if !changed {
 			if doc, ok := pdfDoc(page, perr, hit); ok {

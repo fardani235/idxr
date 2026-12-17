@@ -58,6 +58,7 @@ const (
 	CheckWorkspace    = "workspace"
 	CheckFolder       = "folder"
 	CheckPdftotext    = "pdftotext"
+	CheckOCR          = "ocr"
 	CheckIndex        = "index"
 	CheckDisk         = "disk"
 	CheckLocalService = "local service"
@@ -161,6 +162,9 @@ type Options struct {
 	// PDF is the extractor the commands use. Its Program, when set, is the
 	// pdftotext that is examined.
 	PDF extract.PDFExtractor
+	// OCR is the OCR fallback the commands use. Its Tesseract and Pdftoppm,
+	// when set, are the programs examined.
+	OCR extract.OCRExtractor
 	// Probes replace the parts that look outside the process. A nil field is
 	// the real implementation.
 	Probes Probes
@@ -176,6 +180,13 @@ type Probes struct {
 	FindPdftotext func() (string, error)
 	// PdftotextVersion runs program and returns the version it reports.
 	PdftotextVersion func(ctx context.Context, program string) (string, error)
+	// FindTesseract and FindPdftoppm resolve the two OCR programs.
+	FindTesseract func() (string, error)
+	FindPdftoppm  func() (string, error)
+	// TesseractVersion and PdftoppmVersion run a program and return the
+	// version it reports.
+	TesseractVersion func(ctx context.Context, program string) (string, error)
+	PdftoppmVersion  func(ctx context.Context, program string) (string, error)
 	// FreeBytes is the free space on the filesystem that holds dir. It
 	// returns errors.ErrUnsupported where that cannot be asked.
 	FreeBytes func(dir string) (uint64, error)
@@ -198,6 +209,18 @@ func (p Probes) withDefaults() Probes {
 	}
 	if p.PdftotextVersion == nil {
 		p.PdftotextVersion = pdftotextVersion
+	}
+	if p.FindTesseract == nil {
+		p.FindTesseract = extract.FindTesseract
+	}
+	if p.FindPdftoppm == nil {
+		p.FindPdftoppm = extract.FindPdftoppm
+	}
+	if p.TesseractVersion == nil {
+		p.TesseractVersion = extract.TesseractVersion
+	}
+	if p.PdftoppmVersion == nil {
+		p.PdftoppmVersion = extract.PdftoppmVersion
 	}
 	if p.FreeBytes == nil {
 		p.FreeBytes = freeBytes
@@ -234,7 +257,7 @@ func Run(ctx context.Context, opts Options) Report {
 
 	var report Report
 	for _, check := range []func() Check{
-		d.runtime, d.configuration, d.workspaces, d.folder, d.pdftotext, d.index,
+		d.runtime, d.configuration, d.workspaces, d.folder, d.pdftotext, d.ocr, d.index,
 		d.disk, d.localService, d.chatModel, d.embeddingModel, d.egressLog,
 	} {
 		if ctx.Err() != nil {
@@ -538,6 +561,57 @@ func (d *run) pdftotext() Check {
 		return warn(CheckPdftotext, program+" did not report a version", hint)
 	}
 	return ok(CheckPdftotext, program+", version "+version)
+}
+
+// ocr reports the two programs of the OCR fallback. A missing one is a
+// warning: scanned PDF pages are then left without text, as they always
+// were, and nothing else changes.
+func (d *run) ocr() Check {
+	type program struct {
+		name, path, install string
+		find                func() (string, error)
+		version             func(context.Context, string) (string, error)
+	}
+	programs := []program{
+		{name: extract.TesseractName, path: d.opts.OCR.Tesseract, install: "tesseract (the package is often named tesseract-ocr)",
+			find: d.opts.Probes.FindTesseract, version: d.opts.Probes.TesseractVersion},
+		{name: extract.PdftoppmName, path: d.opts.OCR.Pdftoppm, install: "poppler (the package is often named poppler-utils)",
+			find: d.opts.Probes.FindPdftoppm, version: d.opts.Probes.PdftoppmVersion},
+	}
+	var missing, installs []string
+	for i, p := range programs {
+		if p.path != "" {
+			continue
+		}
+		found, err := p.find()
+		if err != nil || found == "" {
+			missing, installs = append(missing, p.name), append(installs, p.install)
+			continue
+		}
+		programs[i].path = found
+	}
+	if len(missing) > 0 {
+		verb := " is"
+		if len(missing) > 1 {
+			verb = " are"
+		}
+		return warn(CheckOCR, strings.Join(missing, " and ")+verb+" not installed; scanned PDF pages are not OCRed, and text PDF pages are still indexed",
+			"install "+strings.Join(installs, " and "))
+	}
+	var found []string
+	for _, p := range programs {
+		ctx, cancel := d.probeContext()
+		version, err := p.version(ctx, p.path)
+		cancel()
+		switch {
+		case err != nil:
+			return warn(CheckOCR, p.path+" did not report a version: "+reason(err), "install "+p.install)
+		case version == "":
+			return warn(CheckOCR, p.path+" did not report a version", "install "+p.install)
+		}
+		found = append(found, p.path+", version "+version)
+	}
+	return ok(CheckOCR, strings.Join(found, "; ")+"; scanned PDF pages are OCRed")
 }
 
 func (d *run) index() Check {

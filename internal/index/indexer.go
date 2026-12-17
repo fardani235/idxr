@@ -69,7 +69,10 @@ type Embedder interface {
 
 // Progress is one step of an indexing run.
 type Progress struct {
-	// Phase is "files" while files are read, "embed" while chunks are
+	// Phase is "files" while files are read, "ocr" while the pages of the
+	// PDF at Path that lack text are recognized (Done and Total then count
+	// those pages, not page numbers; the event is supplemental and comes
+	// between the "files" events of the run), "embed" while chunks are
 	// embedded, "ivf" while the approximate vector index is built or brought
 	// up to date (Done and Total then count vectors), and "maintain" while
 	// the index is tidied.
@@ -147,6 +150,10 @@ type Indexer struct {
 	RootPath string   // the resolved absolute path of the folder
 	Settings settings.Settings
 	PDF      extract.PDFExtractor
+	// OCR recognizes PDF pages without enough text. The zero value looks
+	// tesseract and pdftoppm up on PATH; without them such pages are left
+	// without text, as before.
+	OCR extract.OCRExtractor
 	// Embedder is nil for keyword-only indexing.
 	Embedder Embedder
 	// EmbeddingPricePerMillion is the price of the embedding backend in US
@@ -179,6 +186,9 @@ type Indexer struct {
 	readers    int
 	readBudget int64
 	pdfSlots   int
+
+	// ocr is the OCR fallback of the current run, prepared when it starts.
+	ocr ocrRun
 }
 
 // Run updates the index. A file whose size and modification time match the
@@ -234,6 +244,7 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		return sum, err
 	}
 	sum.Total = len(found)
+	ix.ocr = ix.prepareOCR()
 	ix.progress("files", 0, sum.Total, "")
 
 	present := make(map[string]bool, len(found))
@@ -267,6 +278,14 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 			return sum, we.err
 		}
 		return ix.finish(ctx, sum, err)
+	}
+	// Every file is written. Cached OCR pages of contents no PDF holds any
+	// more go now, before embedding, which may fail.
+	if err := ix.Store.pruneOCR(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ix.finish(ctx, sum, err)
+		}
+		return sum, fmt.Errorf("prune the OCR cache: %w", err)
 	}
 
 	if ix.Embedder != nil {
@@ -534,6 +553,8 @@ func (ix *Indexer) syncMeta(sum *Summary) error {
 type fileResult struct {
 	rec    FileRecord
 	chunks []chunk.Chunk
+	// ocr are the OCR pages to cache with the file.
+	ocr []ocrRow
 }
 
 // read loads and chunks one file. A file that cannot be used is not an
@@ -542,8 +563,9 @@ type fileResult struct {
 //
 // allow is the most bytes read, the size the file was charged for. A file
 // that grew past it since the walk is recorded as unreadable, which the next
-// run retries. pdf bounds the pdftotext runs at once; nil means no bound.
-func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf chan struct{}) (fileResult, error) {
+// run retries. pdf bounds the pdftotext runs and OCR pipelines at once; nil
+// means no bound. ocrProgress, when set, is told of each page OCR handles.
+func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf chan struct{}, ocrProgress func(done, total int)) (fileResult, error) {
 	res := fileResult{rec: FileRecord{
 		Path: f.Rel, Kind: string(f.Kind), Size: f.Size, MTimeNS: f.ModTimeNS, Status: StatusOK,
 	}}
@@ -616,22 +638,34 @@ func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf ch
 			}
 			return fail(StatusUnreadable, reasonText(err))
 		}
-		data = nil // only the extracted text is kept from here on
 		res.rec.Pages = len(pages)
+		// The bytes are kept until OCR is over: the renderer reads them.
+		ocr, err := ix.ocrPages(ctx, data, res.rec.Hash, pages, pdf, ocrProgress)
+		if err != nil {
+			return res, err
+		}
+		data = nil // only the page text is kept from here on
+		res.rec.OCR, res.ocr = ocr.state, ocr.rows
 		letters := 0
-		for _, p := range pages {
+		var empty []int
+		for i, p := range pages {
 			letters += chunk.Letters(p)
+			if chunk.NonSpace(p) < ix.Settings.MinPageChars {
+				empty = append(empty, i+1)
+			}
 		}
 		if letters < ix.Settings.MinFileLetters {
-			return fail(StatusNoText, "no text layer: the pages hold no extractable text, and OCR is not supported")
+			return fail(StatusNoText, ocr.noTextReason(empty))
 		}
-		var empty []int
 		var more bool
 		if res.chunks, empty, more = chunk.PDFLimit(pages, ix.Settings, MaxChunksPerFile); more {
 			return tooManyChunks()
 		}
+		if len(res.chunks) == 0 {
+			return fail(StatusNoText, ocr.noTextReason(empty))
+		}
 		if len(empty) > 0 {
-			res.rec.Reason = fmt.Sprintf("%d of %d pages have no text layer (%s)", len(empty), len(pages), pageList(empty))
+			res.rec.Reason = ocr.partReason(empty, len(pages))
 		}
 	}
 	if len(res.chunks) == 0 {
@@ -751,8 +785,8 @@ func pageList(pages []int) string {
 	return b.String()
 }
 
-// writeFile replaces one file's record, sections, and chunks in a single
-// transaction: the old passages go first, then the old sections, then the
+// writeFile replaces one file's record, sections, chunks, and new OCR pages
+// in a single transaction: the old passages go first, then the old sections, then the
 // new sections are inserted, and then the new passages, each naming its
 // section.
 func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
@@ -767,13 +801,19 @@ func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
 		}
 	}
 	r := res.rec
-	out, err := tx.Exec(`INSERT INTO files(path, kind, size, mtime_ns, content_hash, status, reason, pages)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.Path, r.Kind, r.Size, r.MTimeNS, r.Hash, r.Status, r.Reason, r.Pages)
+	out, err := tx.Exec(`INSERT INTO files(path, kind, size, mtime_ns, content_hash, status, reason, pages, ocr)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.Path, r.Kind, r.Size, r.MTimeNS, r.Hash, r.Status, r.Reason, r.Pages, r.OCR)
 	if err != nil {
 		return err
 	}
 	fileID, err := out.LastInsertId()
 	if err != nil {
+		return err
+	}
+	// The pages OCR recognized for this file are cached with it, so a file
+	// that is not written caches nothing, and one that is keeps its pages
+	// whatever happens to a later file.
+	if err := writeOCRPages(tx, r.Hash, res.ocr); err != nil {
 		return err
 	}
 	sectionIDs, err := writeSections(tx, fileID, res.chunks)

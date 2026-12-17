@@ -19,6 +19,10 @@ see [Workspaces](#workspaces).
 
 - Indexes one folder of `.md`, `.markdown`, and `.pdf` files into a local SQLite
   file, and updates it incrementally when files change.
+- Reads scanned PDF pages, and pages that are only an image, by optical
+  character recognition (OCR) when `tesseract` and `pdftoppm` are installed,
+  so they are searched and cited like any page; see
+  [Scanned PDFs and OCR](#scanned-pdfs-and-ocr).
 - Searches by keyword with SQLite full-text search (FTS5), which needs no setup
   and no network. The keyword tokenizer is a setting: English stemming, whole
   words of any language, or substrings.
@@ -91,6 +95,11 @@ see [Workspaces](#workspaces).
   toolchain by itself.
 - `pdftotext` from poppler, for PDF text. Without it, PDF files are reported as
   unreadable and Markdown still works.
+- Optional: `tesseract` (with its English data) and `pdftoppm` from poppler,
+  to read scanned PDF pages by OCR. Without either, such pages have no text,
+  as before; `idxr doctor` names what is missing. On Debian and Ubuntu:
+  `sudo apt install tesseract-ocr poppler-utils`; on macOS with Homebrew:
+  `brew install tesseract poppler`.
 - Optional: Ollama on `localhost:11434` for local chat and embeddings, or an
   OpenAI-compatible endpoint and a key.
 
@@ -310,7 +319,7 @@ line, as described under [Watching a folder](#watching-a-folder):
 ```
 
 ```json
-{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is not supported"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0,"tokenizer":"english","keyword_rebuilt":false,"embedding":null}
+{"version":1,"command":"index","folder":"/home/you/notes","files":4,"passages":12,"total":6,"indexed":1,"unchanged":5,"removed":0,"cancelled":false,"rebuilt":"","warning":"","problems":[{"path":"scan.pdf","status":"no_text","reason":"no text layer: the pages hold no extractable text, and OCR is unavailable: tesseract is not installed"}],"error":"","index_bytes":53248,"vector_bytes":0,"maintained":false,"vector_index":"none","vector_index_bytes":0,"vector_build_ms":0,"tokenizer":"english","keyword_rebuilt":false,"embedding":null}
 ```
 
 `index_bytes` and `vector_bytes` are the size of the index and of the stored
@@ -1123,10 +1132,12 @@ One document does not stop the run:
 `google sync` runs two passes: the Docs, then the PDFs. The PDF pass lists
 the files of type `application/pdf` that **you own** and that are **not in
 the trash**, with the same grant, and downloads each one as Drive holds it:
-no conversion to Markdown, no header, and no OCR. `idxr index` reads them
-page by page with `pdftotext`, as it reads any PDF, so an answer cites
-`Drive PDFs/report-1a2b3c4d.pdf` and a page; a scanned PDF has no text and
-is indexed as `no_text`. PDFs shared with you, PDFs in shared drives, and
+no conversion to Markdown and no header, and the sync does no OCR itself.
+`idxr index` reads them page by page with `pdftotext`, as it reads any PDF,
+so an answer cites `Drive PDFs/report-1a2b3c4d.pdf` and a page. `idxr index`
+can OCR the copied PDF's scanned pages when `tesseract` and `pdftoppm` are
+installed (see [Scanned PDFs and OCR](#scanned-pdfs-and-ocr)); without them
+a scanned PDF has no text and is indexed as `no_text`. PDFs shared with you, PDFs in shared drives, and
 PDFs owned by someone else are not copied. `--no-pdfs` skips the pass and
 leaves the `Drive PDFs` folder, its state, and its files as they are.
 
@@ -2687,6 +2698,60 @@ There is no confirmation prompt: the run states the estimate and goes on.
 Interrupt it if the figure is not what you want; what was already embedded
 is kept. See [Limits](#limits) for how far the figures can be off.
 
+## Scanned PDFs and OCR
+
+A page of a PDF that holds fewer than `min_page_chars` non-space characters
+(40 by default) after `pdftotext` is a scanned page, or one that is only an
+image. When `tesseract` and `pdftoppm` are both installed, `idxr index`
+renders that page alone and recognizes its text, and the page is then
+searched and cited like any other: the citation names the PDF and the page
+number, and the character range is within the recognized text. A page that
+already has enough text is never sent to OCR. There is no setting: OCR runs
+whenever both programs are on `PATH`.
+
+The choices are fixed: 300 DPI, English (`eng`), one block of text per page
+(`--psm 6`), and a confidence threshold of 60. A page is used when the mean
+confidence of its recognized words is at least 60 and it yields at least
+`min_page_chars` non-space characters. Any other page, and a page whose OCR
+fails or takes more than a minute, produces no passage and is never cited;
+the file's reason in the indexing summary names it, with at most eight pages
+listed:
+
+```text
+idxr: report.pdf: 3 of 12 pages have no usable text (page 2: OCR confidence 41 is below 60; page 7: pdftoppm and tesseract did not finish within 1m0s; page 9: OCR found too little text)
+```
+
+The other pages of that PDF are indexed. A PDF none of whose pages is
+usable keeps the `no_text` status, with a reason that begins `no text
+layer:`. Recognized text is never quoted in a reason.
+
+While pages are recognized, the commands write progress such as
+`idxr: OCRed 3 of 12 pages of report.pdf` (not with `--quiet`), and the
+indexing screen counts the pages of the PDF it is reading. OCR is slow: a
+large scanned PDF can make a run many times longer than a text PDF.
+Interrupting it is safe: the PDF being read is left as it was, and the
+previous index still answers.
+
+Recognized pages are cached in the index, by the content of the PDF and the
+page number, with the OCR engine that read them: a PDF read again with the
+same content, also under another name, is not recognized again. A refused
+page is cached too, so its reason comes back without OCR running again; a
+page whose OCR failed is not, and the PDF is read again on the next run.
+The cache holds about as much text as the recognized pages, beside their
+passages, and the rows of a PDF that is no longer in the folder are removed
+by the next run. The text one PDF holds, from its text layer and OCR
+together, is bounded at 64 MiB; pages past it are named with `OCR text limit
+reached`. Opening a citation, a stored conversation's citation, or a PDF from
+the contents screen shows the cached page text when the file is unchanged,
+and starts no OCR.
+
+Without the OCR programs, a scanned page stays without text, and the reason
+names the missing program, such as `no text layer: the pages hold no
+extractable text, and OCR is unavailable: tesseract is not installed`. Such
+a PDF is read again, unedited, by the first run that has both programs, and
+so is a PDF an earlier build left without text. `idxr doctor` reports the
+two programs in its `ocr` check.
+
 ## Checking the machine
 
 When a run goes wrong, `doctor` shows in one place what the machine has and
@@ -2703,6 +2768,8 @@ ok    workspaces       2 workspaces, default is active
 ok    folder           workspace default: /home/you/notes, 6 supported files
 warn  pdftotext        not installed; PDF files will be reported as unreadable, and Markdown files are still indexed
       hint             install poppler (the package is often named poppler-utils)
+warn  ocr              pdftoppm is not installed; scanned PDF pages are not OCRed, and text PDF pages are still indexed
+      hint             install poppler (the package is often named poppler-utils)
 ok    index            /home/you/.cache/idxr/3f0c9a1d5b7e2468ace013579bdf2468/index.sqlite, 4 files, 12 passages, english tokenizer
 ok    disk             8.2 GiB free
 ok    local service    http://localhost:11434, 2 models
@@ -2710,7 +2777,7 @@ fail  chat model       llama3.2 is not offered by the local service
       hint             ollama pull llama3.2
 skip  embedding model  keyword search is configured
 ok    egress log       no request has been recorded; there is no log at /home/you/.local/state/idxr/egress.log
-8 ok, 1 warn, 1 fail, 1 skip
+8 ok, 2 warn, 1 fail, 1 skip
 ```
 
 Each check has one status. `ok` is fine, `warn` is something that still
@@ -2726,6 +2793,7 @@ line below it. The last line counts the statuses.
 | workspace | | (status `skip`) one line for each workspace not examined whose folder is missing |
 | folder | missing, not a folder, unreadable, or it contains idxr's own cache, configuration, or state directory; the workspace named does not exist; or there is no workspace and no folder | no Markdown or PDF file |
 | pdftotext | | not installed, or it reports no version |
+| ocr | | `tesseract` or `pdftoppm` is not installed (the detail names which, and says scanned PDF pages are not OCRed), or one reports no version |
 | index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is; or it records a keyword tokenizer this build does not know, which the next `idxr index` repairs | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
 | disk | less than 1 MiB free for the cache | less than 256 MiB free |
 | local service | not reachable, or the chat model is not installed, while it writes the answers | not reachable while it only computes embeddings, or the embedding model is not installed |
@@ -2838,8 +2906,18 @@ fails, says so, and nothing is sent. When the endpoint lists its models, the
 configured chat and embedding names are compared with the list. A name that
 is missing is a warning, not a failure, because a gateway may accept a name
 it does not list; a list with no names is a warning that the name was not
-verified. Each wait on a model service, the keyring, or `pdftotext` is given
-up after three seconds.
+verified. Each wait on a model service, the keyring, `pdftotext`, `tesseract`,
+or `pdftoppm` is given up after three seconds.
+
+With both OCR programs installed, the `ocr` line names them and their
+versions:
+
+```text
+ok    ocr              /usr/bin/tesseract, version 5.3.0; /usr/bin/pdftoppm, version 24.02.0; scanned PDF pages are OCRed
+```
+
+A missing OCR program is a warning, never a failure: the exit status stays
+0, and indexing goes on without OCR.
 
 ## API key
 
@@ -3667,7 +3745,11 @@ index it finds:
   rebuilt. The layout that records sections (version 4) is such a change: an
   index from an earlier build gets its sections from the passages it already
   holds, by starting a new section wherever the heading path or the page
-  changes.
+  changes. The layout that caches OCR pages (version 5) is another: an index
+  from an earlier build gets an empty OCR cache, and each PDF it holds is
+  marked as indexed before OCR existed, so a scanned PDF left without text
+  is read again by the first run that has the OCR tools, and no other file
+  is read or embedded again.
 - **Rebuild it.** When the change cannot keep the stored passages, the index
   is discarded and every file is read again. A change of the chunk settings
   in the configuration file does the same. (A change of the keyword
@@ -3830,7 +3912,9 @@ are added, and nothing is read or embedded again.
   are copied as documents: no Sheets, Slides, Word files, shared documents,
   shared drives, comments, or suggestions.
 - **A Drive PDF is copied as it is.** Only owned, non-trashed PDFs, up to
-  256 MiB each; there is no OCR, so a scanned PDF is indexed as `no_text`.
+  256 MiB each. The sync does no OCR itself; `idxr index` can OCR the copied
+  PDF's scanned pages when the OCR tools are installed, and otherwise a
+  scanned PDF is indexed as `no_text`.
   The Drive folders are only in the state, and every new or changed PDF is
   downloaded in full. To check that a file was not changed here, each sync
   reads every PDF file in `Drive PDFs` once.
@@ -3936,9 +4020,16 @@ are added, and nothing is read or embedded again.
   check, is written as a quote.
 - **PDF tables** become plain text and may lose their structure. Check a figure
   taken from a table against the page.
-- **No optical character recognition (OCR).** A scanned PDF, or a page that is
-  only an image, has no text to index. Such files and pages are listed in the
-  indexing summary with the reason and are never cited.
+- **OCR is best effort, English, and fixed.** A scanned page is read with
+  `tesseract` in English at 300 DPI with one page layout mode, and only when
+  `tesseract` and `pdftoppm` are installed; without them a scanned PDF, or a
+  page that is only an image, has no text to index. Handwriting, rotated or
+  skewed scans, other languages, and poor images may not be read. A page
+  whose words have a mean confidence below 60, or that yields too little
+  text, is refused: it is listed in the indexing summary with its page number
+  and reason and is never cited. A page above the threshold can still hold a
+  wrong word, so check a figure against the page. None of this is a setting.
+  See [Scanned PDFs and OCR](#scanned-pdfs-and-ocr).
 - **Unsupported files** are skipped silently: only `.md`, `.markdown`, and
   `.pdf` are indexed. Hidden files and directories (names starting with a dot)
   are skipped, and symbolic links are not followed.
@@ -4079,6 +4170,16 @@ are added, and nothing is read or embedded again.
 - `pdftotext` runs on every PDF in the folder. A PDF from an untrusted source is
   parsed by poppler, so keep poppler up to date. idxr bounds each run in time
   (two minutes), in output (64 MiB), and, on Linux, in memory (4 GiB).
+- `pdftoppm` and `tesseract` run on the pages of a PDF that have no text,
+  when both are installed, so a crafted PDF or image reaches them too; keep
+  both up to date. They are found on `PATH`, never in the indexed folder, run
+  with fixed arguments and a fixed environment, and get the PDF and the image
+  through pipes: no file name is on their command line and no temporary file
+  is written. Each page is bounded in time (one minute), in output (4 MiB),
+  and, on Linux, in memory (2 GiB per program, set before the PDF reaches
+  them); both run in one process group that is killed on a timeout, an
+  overflow, or an interruption. Recognized text is never put in an error or
+  a reason.
 - **Secret redaction is a filter for common shapes, not a guarantee.** It
   applies to the passages sent to a remote chat model and to nothing else:
   not the question, not the earlier turns, not file names, and not remote

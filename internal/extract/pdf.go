@@ -141,7 +141,7 @@ func (e PDFExtractor) run(ctx context.Context, data []byte, page int) (string, e
 		}
 		return "", fmt.Errorf("%s could not start: %w", PdftotextName, err)
 	}
-	limitMemory(cmd.Process.Pid)
+	limitMemory(cmd.Process.Pid, PDFMemoryLimit)
 	out, readErr := io.ReadAll(io.LimitReader(stdout, maxOut+1))
 	tooLarge := int64(len(out)) > maxOut
 	if tooLarge {

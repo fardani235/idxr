@@ -47,6 +47,10 @@ type Env struct {
 	ForceSetup bool
 	// PDF runs pdftotext.
 	PDF extract.PDFExtractor
+	// OCR recognizes PDF pages without text when indexing; the zero value
+	// looks the OCR programs up on PATH. A source view never runs it: it
+	// shows the OCR text cached in the index.
+	OCR extract.OCRExtractor
 	// Tick schedules one frame of the chat's motion; nil means tea.Tick. A
 	// test replaces it to turn the real ticker off and sends the frames
 	// itself.
@@ -328,6 +332,7 @@ func (a *App) openIndex() error {
 		Getenv:     a.env.Getenv,
 		SecretsFor: a.env.SecretsFor,
 		PDF:        a.env.PDF,
+		OCR:        a.env.OCR,
 		Config:     &cfg,
 		Folder:     a.env.FolderArg,
 		Confirmed:  a.egressConfirmed,
@@ -705,6 +710,10 @@ func (a *App) indexingView() string {
 	}
 	if p.Phase == "ivf" {
 		unit, label = "vectors", "Building the vector index"
+	}
+	if p.Phase == "ocr" {
+		// The pages of one PDF that had no text, not the files.
+		unit, label = "pages", "Recognizing text (OCR) in"
 	}
 	count := fmt.Sprintf("  %d/%d %s", p.Done, p.Total, unit)
 	if p.Phase == "maintain" {

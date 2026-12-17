@@ -100,7 +100,7 @@ func TestNewIndexWithEachTokenizer(t *testing.T) {
 	if def := ftsDefinition(t, fresh); !strings.Contains(def, "tokenize='porter unicode61 remove_diacritics 2'") {
 		t.Fatalf("a new index: %s", def)
 	}
-	if v, _ := fresh.Meta(MetaSchemaVersion); v != "4" || triggerCount(t, fresh) != 2 {
+	if v, _ := fresh.Meta(MetaSchemaVersion); v != "5" || triggerCount(t, fresh) != 2 {
 		t.Fatalf("version %q, %d triggers", v, triggerCount(t, fresh))
 	}
 
@@ -291,7 +291,7 @@ func TestVersion2IndexUpgradesInPlace(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Plan == nil || schema.Plan.Destructive ||
-		len(schema.Plan.Steps) != 2 || schema.Plan.From != 2 || schema.Plan.To != 4 {
+		len(schema.Plan.Steps) != 3 || schema.Plan.From != 2 || schema.Plan.To != 5 {
 		t.Fatalf("OpenReadOnly: %v", err)
 	}
 	if fileSum(t, file) != sum {
@@ -302,7 +302,7 @@ func TestVersion2IndexUpgradesInPlace(t *testing.T) {
 	if err != nil || rebuilt != "" {
 		t.Fatalf("upgrade: rebuilt %q, %v", rebuilt, err)
 	}
-	if v, _ := s.Meta(MetaSchemaVersion); v != "4" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "5" {
 		t.Fatalf("version %q", v)
 	}
 	if v, _ := s.Meta(MetaSearchTokenizer); v != "english" || recordedTokenizer(t, s) != tokenizer.English {

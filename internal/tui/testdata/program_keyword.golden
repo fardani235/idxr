@@ -51,7 +51,7 @@ idxr · first-run setup
   events (5) · ctrl+x hide
   ! 2 files could not be fully indexed:
   !   scan.pdf — no text layer: the pages hold no extractable text, and OCR is
-    not supported
+    unavailable: tesseract and pdftoppm are not installed
   !   tiny.md — too little text: 2 letters, the minimum is 40
   · No chat model is configured. Questions are answered with ranked passages.
     Press ctrl+s for settings.

@@ -673,7 +673,7 @@ func (a *App) openContentsSource(n *contents.Node) tea.Cmd {
 	a.stopSourceLoad()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.srcCancel = cancel
-	return loadSource(ctx, a.root, a.env.PDF, a.src)
+	return loadSource(ctx, a.root, a.env.PDF, storeOCR(a.store), a.src)
 }
 
 // buildContentsSource shows the file of a contents entry as it is now, with
@@ -681,13 +681,13 @@ func (a *App) openContentsSource(n *contents.Node) tea.Cmd {
 // citation: no hash is compared and no passage text is looked for, so there
 // is no notice that a citation is stale. The file is opened through the
 // folder root, so a path from the index cannot reach outside the folder.
-func buildContentsSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, hit search.Hit, id int) sourceData {
+func buildContentsSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int) sourceData {
 	var texts placeTexts
 	if hit.LastLine >= hit.FirstLine {
 		// A file opened with no section names no lines to look for.
 		texts.short = "The file is shorter now than when it was indexed, and this section's lines are past its end. Re-index with ctrl+r in the chat."
 	}
-	return buildPlaceSource(ctx, root, pdf, hit, id, texts)
+	return buildPlaceSource(ctx, root, pdf, ocr, hit, id, texts)
 }
 
 // --- view ---

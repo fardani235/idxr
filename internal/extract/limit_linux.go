@@ -9,9 +9,11 @@ import "golang.org/x/sys/unix"
 // the kernel instead of taking the machine's memory.
 const PDFMemoryLimit = 4 << 30
 
-// limitMemory applies the limit to a started process.
-func limitMemory(pid int) {
-	lim := unix.Rlimit{Cur: PDFMemoryLimit, Max: PDFMemoryLimit}
+// limitMemory applies an address-space limit of limit bytes to a started
+// process. Callers give the process its untrusted input only after this, so
+// the limit is in place before the input can make it grow.
+func limitMemory(pid int, limit uint64) {
+	lim := unix.Rlimit{Cur: limit, Max: limit}
 	// Best effort: the timeout and the output cap still apply without it.
 	_ = unix.Prlimit(pid, unix.RLIMIT_AS, &lim, nil)
 }

@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 
+	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
@@ -286,7 +287,7 @@ func openCorpus(ctx context.Context, cacheBase, dir string, emb index.Embedder) 
 	if emb != nil {
 		set.EmbeddingModel = emb.Model()
 	}
-	ix := &index.Indexer{Store: store, Root: root, RootPath: rootPath, Settings: set, Embedder: emb}
+	ix := &index.Indexer{Store: store, Root: root, RootPath: rootPath, Settings: set, Embedder: emb, OCR: extract.NoOCR()}
 	sum, err := ix.Run(ctx)
 	switch {
 	case err != nil:

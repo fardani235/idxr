@@ -1213,7 +1213,7 @@ func TestReadmeGoogleSection(t *testing.T) {
 		"`doc-…`", "My Drive", "first parent ID in sorted\norder", "10 MB", "`Retry-After`", "no file, no record, no folder, and no lock",
 		"`idxr google --help`", "not a setup", "PKCE", "`state`",
 		"### Drive PDFs", "`--no-pdfs`", ".idxr-drive-pdfs.db", ".idxr-drive-pdfs.lock", ".idxr-drive-pdfs.db.damaged-<time>",
-		"256 MiB", "15 minutes", "`no_text`", "no OCR", "SHA-256", "size and MD5", "**you own**", "PDFs shared with you",
+		"256 MiB", "15 minutes", "`no_text`", "the sync does no OCR itself", "`idxr index`\ncan OCR the copied PDF", "SHA-256", "size and MD5", "**you own**", "PDFs shared with you",
 		"The two passes are independent", "A refused grant stops both", "\"pdfs\":{", "`Drive PDFs/report-1a2b3c4d.pdf`",
 	} {
 		if !strings.Contains(section, want) {

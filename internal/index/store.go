@@ -22,7 +22,7 @@ import (
 
 // SchemaVersion is written to meta. An index of an older version is upgraded
 // in place or rebuilt, and one of a newer version is refused; see OpenUpgrade.
-const SchemaVersion = "4"
+const SchemaVersion = "5"
 
 // Meta keys.
 const (
@@ -82,7 +82,8 @@ CREATE TABLE files(
   content_hash TEXT NOT NULL,
   status       TEXT NOT NULL,
   reason       TEXT NOT NULL DEFAULT '',
-  pages        INTEGER NOT NULL DEFAULT 0
+  pages        INTEGER NOT NULL DEFAULT 0,
+  ocr          TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE chunk_sections(
@@ -122,7 +123,7 @@ CREATE TABLE vectors(
   scale    REAL NOT NULL,
   blob     BLOB NOT NULL
 );
-`
+` + ocrPagesSchema
 
 // ftsSchema is the full-text table and the two triggers that keep it in step
 // with chunks, for the tokenizer t. It must run after the chunks table
@@ -595,11 +596,14 @@ type FileRecord struct {
 	Status  string
 	Reason  string
 	Pages   int
+	// OCR is the OCR state of a PDF: one of the OCRState constants. It is
+	// "" for Markdown and for a PDF whose text could not be extracted.
+	OCR string
 }
 
 // Files returns every file record keyed by relative path.
 func (s *Store) Files() (map[string]FileRecord, error) {
-	rows, err := s.db.Query(`SELECT id, path, kind, size, mtime_ns, content_hash, status, reason, pages FROM files`)
+	rows, err := s.db.Query(`SELECT id, path, kind, size, mtime_ns, content_hash, status, reason, pages, ocr FROM files`)
 	if err != nil {
 		return nil, err
 	}
@@ -607,7 +611,7 @@ func (s *Store) Files() (map[string]FileRecord, error) {
 	out := map[string]FileRecord{}
 	for rows.Next() {
 		var r FileRecord
-		if err := rows.Scan(&r.ID, &r.Path, &r.Kind, &r.Size, &r.MTimeNS, &r.Hash, &r.Status, &r.Reason, &r.Pages); err != nil {
+		if err := rows.Scan(&r.ID, &r.Path, &r.Kind, &r.Size, &r.MTimeNS, &r.Hash, &r.Status, &r.Reason, &r.Pages, &r.OCR); err != nil {
 			return nil, err
 		}
 		out[r.Path] = r

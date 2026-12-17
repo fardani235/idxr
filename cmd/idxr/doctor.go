@@ -14,8 +14,10 @@ Usage:
   idxr doctor [flags]
 
 It checks the runtime, the configuration, the workspaces, the folder,
-pdftotext, the index, free disk space, the local model service, the chat
-model, the embedding model, and the egress log. It runs without a
+pdftotext, the OCR programs (tesseract and pdftoppm), the index, free disk
+space, the local model service, the chat model, the embedding model, and the
+egress log. A missing OCR program is a warning: scanned PDF pages are then
+not OCRed. It runs without a
 configuration: that is then the failed check, and the checks that need one
 are skipped. It examines the active workspace; --workspace NAME, or
 IDXR_WORKSPACE, examines another, and --folder examines a folder that is in no
@@ -110,6 +112,7 @@ func runDoctor(e *cmdEnv, args []string) int {
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,
 		PDF:        e.pdf,
+		OCR:        e.ocr,
 		Probes:     e.probes,
 	})
 	for _, check := range report.Checks {

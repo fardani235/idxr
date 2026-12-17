@@ -51,6 +51,9 @@ type Options struct {
 	SecretsFor func(account string) llm.SecretStore
 	// PDF runs pdftotext.
 	PDF extract.PDFExtractor
+	// OCR recognizes PDF pages without text when indexing. The zero value
+	// looks tesseract and pdftoppm up on PATH.
+	OCR extract.OCRExtractor
 	// Context interrupts a wait for another run to finish writing the index
 	// before it is upgraded or rebuilt. Nil means no cancellation.
 	Context context.Context
@@ -521,7 +524,7 @@ func (s *Session) Floor() (floor float32, model string, source search.FloorSourc
 func (s *Session) Indexer(onProgress func(index.Progress)) *index.Indexer {
 	return &index.Indexer{
 		Store: s.Store, Root: s.Root, RootPath: s.RootPath,
-		Settings: s.Config.Settings(), PDF: s.opts.PDF, Embedder: s.Embedder,
+		Settings: s.Config.Settings(), PDF: s.opts.PDF, OCR: s.opts.OCR, Embedder: s.Embedder,
 		RebuildReason: s.Rebuilt, OnProgress: onProgress,
 		EmbeddingPricePerMillion: s.Config.Search.EmbeddingPricePerMillion,
 		RemoteEmbeddings:         s.Config.RemoteEmbeddings(),

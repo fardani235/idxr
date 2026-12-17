@@ -18,8 +18,9 @@ const (
 	// written. A file whose cost is larger is charged the whole budget, so it
 	// is read alone and never refused.
 	readBudget = 256 << 20
-	// pdfSlots bounds the pdftotext runs at once. Each run has its own
-	// address-space limit, so the slots bound their memory together.
+	// pdfSlots bounds the pdftotext runs and OCR pipelines at once. Each
+	// process has its own address-space limit, so the slots bound their
+	// memory together.
 	pdfSlots = 2
 	// growSlack is how much a file may grow between the walk and the read and
 	// still be read within its charge. A file that grew more is recorded as
@@ -86,7 +87,8 @@ func (ix *Indexer) files(ctx context.Context, found []extract.File, known map[st
 		p := pendingFile{f: f, oldID: rec.ID, hadOld: ok}
 		// An unreadable file is retried: the cause may be gone, for example
 		// pdftotext was installed since the last run.
-		if !ok || rec.Size != f.Size || rec.MTimeNS != f.ModTimeNS || rec.Status == StatusUnreadable {
+		// A PDF whose pages OCR could not read is retried once it can.
+		if !ok || rec.Size != f.Size || rec.MTimeNS != f.ModTimeNS || rec.Status == StatusUnreadable || ix.retryForOCR(f, rec) {
 			p.read = true
 			p.cost = min(ix.readCost(f), budget)
 			todo++
@@ -94,13 +96,6 @@ func (ix *Indexer) files(ctx context.Context, found []extract.File, known map[st
 		plan[i] = p
 	}
 
-	read := readFunc(ix.readFile)
-	if read == nil {
-		gate := make(chan struct{}, slots)
-		read = func(ctx context.Context, f extract.File, allow int64) (fileResult, error) {
-			return ix.read(ctx, f, allow, gate)
-		}
-	}
 	workers := runtime.GOMAXPROCS(0)
 	if ix.readers > 0 {
 		workers = ix.readers
@@ -108,6 +103,23 @@ func (ix *Indexer) files(ctx context.Context, found []extract.File, known map[st
 	workers = max(1, min(workers, todo))
 
 	rctx, cancel := context.WithCancel(ctx)
+	// Readers report OCR pages here, and only this goroutine passes them on,
+	// so OnProgress is never called from two goroutines. The channel has no
+	// buffer: every event of a file is passed on before its result arrives.
+	events := make(chan Progress)
+	read := readFunc(ix.readFile)
+	if read == nil {
+		gate := make(chan struct{}, slots)
+		read = func(ctx context.Context, f extract.File, allow int64) (fileResult, error) {
+			report := func(done, total int) {
+				select {
+				case events <- Progress{Phase: "ocr", Path: f.Rel, Done: done, Total: total}:
+				case <-ctx.Done():
+				}
+			}
+			return ix.read(ctx, f, allow, gate, report)
+		}
+	}
 	// Both channels hold a whole window, so neither side ever blocks on a
 	// send: at most workers files are dispatched and not yet written.
 	jobs := make(chan readJob, workers)
@@ -168,6 +180,10 @@ func (ix *Indexer) files(ctx context.Context, found []extract.File, known map[st
 				case got := <-results:
 					done[got.pos] = got
 					r, ok = done[w]
+				case ev := <-events:
+					if ix.OnProgress != nil {
+						ix.OnProgress(ev)
+					}
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -231,7 +247,14 @@ const (
 		(MaxCodeBlocksPerFile+1)*3*blockBytes
 	// pdfReserve is what a PDF holds next to its chunks: the page list, and
 	// the numbers of the pages without text, which grow by copying.
-	pdfReserve = (extract.MaxPDFPages+1)*stringBytes + (extract.MaxPDFPages+1)*3*8
+	//
+	// OCR adds the numbers of the pages that need it and of the pages still
+	// without text after it, which also grow by copying, and a record of each
+	// page it recognized, whose text the page text budget covers. Its reasons
+	// are kept for a few pages only.
+	pdfReserve = (extract.MaxPDFPages+1)*stringBytes + (extract.MaxPDFPages+1)*3*8 +
+		2*(extract.MaxPDFPages+1)*3*8 + (extract.MaxPDFPages+1)*3*ocrRowBytes
+	ocrRowBytes = int64(unsafe.Sizeof(ocrRow{}))
 )
 
 // readCost is what reading f is charged against the budget: an upper bound on
@@ -245,6 +268,10 @@ const (
 //     extractor's output limit whatever the file size, and its records. The
 //     text exists only after the bytes are read; a file that grew takes a
 //     second buffer while it is read, so the larger of the two is charged.
+//     The bytes are kept while OCR runs, together with the page text, which
+//     OCR keeps within extract.OCRFileTextMax, no more than the output limit
+//     charged. An OCR pipeline in progress is bounded by the PDF slots, like
+//     an extraction.
 //
 // Nothing a read holds grows with the size of the file beyond these: the
 // chunker keeps no table of characters or lines, the parser's records are
@@ -253,13 +280,17 @@ const (
 func (ix *Indexer) readCost(f extract.File) int64 {
 	allow := ix.readAllow(f) + 1 // ReadFile reads one byte past the size
 	if f.Kind == extract.KindPDF {
-		out := ix.PDF.MaxOutput
-		if out <= 0 {
-			out = extract.DefaultPDFMaxOutput
-		}
-		return allow + max(allow, out) + chunkReserve + pdfReserve
+		return allow + max(allow, ix.pdfOutputLimit()) + chunkReserve + pdfReserve
 	}
 	return 2*allow + MaxHeadingBytesPerFile + chunkReserve + markdownReserve
+}
+
+// pdfOutputLimit is the most text pdftotext may produce for one PDF.
+func (ix *Indexer) pdfOutputLimit() int64 {
+	if out := ix.PDF.MaxOutput; out > 0 {
+		return out
+	}
+	return extract.DefaultPDFMaxOutput
 }
 
 // acquire takes a slot of gate, or gives up when ctx ends.

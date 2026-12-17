@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"idxr/internal/config"
+	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
@@ -87,6 +88,9 @@ func (w *world) options() Options {
 		StateDir:   filepath.Join(w.base, "state", "idxr"),
 		Getenv:     func(string) string { return "" },
 		SecretsFor: func(string) llm.SecretStore { return w.secrets },
+		// OCR is pinned unavailable, so the fixtures read the same on a
+		// machine with tesseract.
+		OCR: extract.NoOCR(),
 	}
 }
 
@@ -794,5 +798,24 @@ func TestCheckFolderAcceptsTheManagedSourceFolders(t *testing.T) {
 		if !strings.Contains(comment, want) {
 			t.Errorf("the comment does not name %s", want)
 		}
+	}
+}
+
+// ocr-scanned-pdfs, task 2.5: the session's indexers carry the configured OCR
+// extractor, and its PDF extractor beside it.
+func TestIndexerCarriesTheOCRExtractor(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	opts := w.options()
+	opts.OCR = extract.OCRExtractor{Tesseract: "/fake/tesseract", Pdftoppm: "/fake/pdftoppm", MaxTSV: 1234}
+	opts.PDF = extract.PDFExtractor{Program: "/fake/pdftotext"}
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ix := s.Indexer(nil)
+	if ix.OCR.Tesseract != "/fake/tesseract" || ix.OCR.Pdftoppm != "/fake/pdftoppm" || ix.OCR.MaxTSV != 1234 || ix.PDF.Program != "/fake/pdftotext" {
+		t.Fatalf("indexer OCR %+v, PDF %+v", ix.OCR, ix.PDF)
 	}
 }

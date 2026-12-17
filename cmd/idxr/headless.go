@@ -67,6 +67,9 @@ type cmdEnv struct {
 	stateDir   string // empty means the user state directory
 	secretsFor func(account string) llm.SecretStore
 	pdf        extract.PDFExtractor
+	// ocr recognizes PDF pages without text; the zero value looks the OCR
+	// programs up on PATH.
+	ocr extract.OCRExtractor
 	// probes replace what the doctor command looks at outside the process;
 	// the zero value is the real machine.
 	probes doctor.Probes
@@ -361,6 +364,7 @@ func (e *cmdEnv) open(workspace, folder string, mustExist bool) (*idxsession.Ses
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,
 		PDF:        e.pdf,
+		OCR:        e.ocr,
 		Context:    e.ctx,
 		MustExist:  mustExist,
 	})

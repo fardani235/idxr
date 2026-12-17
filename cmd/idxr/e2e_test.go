@@ -83,7 +83,9 @@ func startTerm(t *testing.T, bin, ollamaHost string, cols, rows int, notes func(
 		"HOME=" + filepath.Join(base, "home"),
 		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"),
 		"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
-		"PATH=" + os.Getenv("PATH"),
+		// Without the OCR programs, so a scanned PDF reads the same on
+		// every machine.
+		"PATH=" + pathWithoutOCR(t),
 		"TERM=xterm-256color",
 		"LANG=C.UTF-8",
 		"OLLAMA_HOST=" + ollamaHost,

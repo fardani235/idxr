@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/settings"
@@ -46,7 +47,7 @@ func newCorpus(t testing.TB, files map[string]string) *corpus {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	c.ix = &index.Indexer{Store: c.store, Root: root, RootPath: rootPath, Settings: settings.Default()}
+	c.ix = &index.Indexer{Store: c.store, Root: root, RootPath: rootPath, Settings: settings.Default(), OCR: extract.NoOCR()}
 	return c
 }
 

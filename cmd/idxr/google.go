@@ -60,8 +60,10 @@ suggestions, and no images. A hidden state database in that folder,
 .idxr-google.db, records what was written.
 
 The PDF pass downloads the PDF files you own that are not in the trash into
-the Drive PDFs folder beside it, as the bytes Drive holds: no conversion,
-no header, and no OCR, so a scanned PDF has no text to index. A file is
+the Drive PDFs folder beside it, as the bytes Drive holds: no conversion
+and no header, and the sync does no OCR itself. idxr index can OCR the
+scanned pages of a copied PDF when tesseract and pdftoppm are installed;
+without them a scanned PDF has no text to index. A file is
 named from its title and its Drive ID, such as report-1a2b3c4d.pdf, and all
 of them sit in that one folder; the Drive folder path is kept in the hidden
 state, .idxr-drive-pdfs.db. PDFs shared with you, PDFs in shared drives,

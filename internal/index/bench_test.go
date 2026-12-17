@@ -177,7 +177,7 @@ func benchIndexer(b *testing.B, dir string, readers, slots int, program string) 
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { root.Close() })
-	ix := &Indexer{Store: store, Root: root, RootPath: rootPath, Settings: settings.Default()}
+	ix := &Indexer{Store: store, Root: root, RootPath: rootPath, Settings: settings.Default(), OCR: extract.NoOCR()}
 	ix.PDF = extract.PDFExtractor{Program: program}
 	ix.readers = readers
 	ix.pdfSlots = slots

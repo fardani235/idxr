@@ -70,6 +70,9 @@ type desk struct {
 	dbCatalog func(s pgsource.Settings, password string) (pgsource.Catalog, error)
 	// asked are the keyring accounts the commands looked up, in order.
 	asked []string
+	// ocr is the OCR fallback of the commands: unavailable unless a test
+	// sets fake programs.
+	ocr extract.OCRExtractor
 }
 
 const (
@@ -93,6 +96,7 @@ func newDesk(t *testing.T) *desk {
 		environ: map[string]string{},
 		secrets: &llm.MemorySecrets{},
 		vault:   map[string]*llm.MemorySecrets{},
+		ocr:     extract.NoOCR(),
 	}
 	d.write(d.notes, "pricing.md", pricingNote)
 	d.write(d.notes, "garden.md", gardenNote)
@@ -196,6 +200,9 @@ func (d *desk) env(in invocation, stdout, stderr io.Writer) *cmdEnv {
 		webTransport:         d.webTransport,
 		webWait:              d.webWait,
 		dbCatalog:            d.dbCatalog,
+		// Pinned unavailable, so the fixtures read the same on a machine
+		// with tesseract; OCR tests set fake programs.
+		ocr: d.ocr,
 	}
 	if e.stdin == nil && in.terminal != nil {
 		e.stdin = in.terminal

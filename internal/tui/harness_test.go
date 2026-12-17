@@ -88,6 +88,9 @@ func newWorld(t *testing.T) *world {
 	}
 	t.Setenv("HOME", w.home)
 	w.env = Env{
+		// OCR is pinned unavailable, so the fixtures read the same on a
+		// machine with tesseract.
+		OCR:        extract.NoOCR(),
 		ConfigPath: w.cfgPath,
 		CacheBase:  w.cache,
 		// Under the home directory, as on a real machine, so a line that

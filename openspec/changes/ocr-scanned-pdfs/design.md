@@ -374,6 +374,79 @@ set fake OCR programs through the seam, and the full test suite is run with OCR
 binaries unavailable and with fake OCR available; the real tesseract binary is
 never required by the suite.
 
+## Implementation Decisions
+
+Decisions made while applying the change, where the design left a choice
+open:
+
+- **The limit comes before the input.** On Linux the address-space limit is
+  applied with `prlimit` after each program starts, as for `pdftotext`, but
+  the PDF is written to the renderer through a pipe only after both programs
+  have their limit, and the recognizer's input is the renderer's output. No
+  untrusted byte reaches either program before its limit is in place.
+- **The process group is signalled only while its leader is unreaped.** The
+  renderer leads the group. On Linux the pipeline waits for it with
+  `waitid(WNOWAIT)`, kills the group (removing anything either program
+  started), and only then reaps it, so the group id cannot have been reused.
+  On other Unix systems the group is killed on timeout, overflow, and
+  cancellation, before the leader is reaped; on Windows each process is
+  killed. Pipes between the programs are `os.Pipe` pairs whose parent copies
+  are closed after start, so a program that exits closes the pipe for the
+  other.
+- **A timeout names both programs** (`pdftoppm and tesseract did not finish
+  within 1m0s`): which of the two stalled cannot be told reliably from the
+  pipeline.
+- **A page over the text budget does not make a file `incomplete`.** The
+  budget is deterministic for unchanged content, so retrying would loop. Such
+  a page is reported as `OCR text limit reached`, its result is not cached,
+  and the file state is `done` unless a process failed. The budget is the
+  lower of `OCRFileTextMax` and the `pdftotext` output limit the file is
+  charged for, so a smaller test limit stays within the charge.
+- **Every OCR text a file holds is charged to the budget**, used or not:
+  cached hits, new results kept for the cache, and the text-layer pages,
+  whose strings share one backing array.
+- **Only the first eight refused pages keep a reason**, so a document of many
+  pages does not hold one per page. The file reason lists fewer than eight
+  pages when that is what fits in 512 bytes, so the `and K more` count is
+  never cut off. A file whose every page has text but too few letters says
+  `no text layer: the pages hold too little text`.
+- **The OCR reserve is charged.** `pdfReserve` adds the candidate and
+  remaining-page number lists and one cache record per page.
+- **The reason when OCR is unavailable** keeps the old shapes with a suffix:
+  `no text layer: the pages hold no extractable text, and OCR is
+  unavailable: tesseract is not installed`, and `N of M pages have no text
+  layer (pages ...); OCR is unavailable: ...`. With OCR available a mixed
+  file says `N of M pages have no usable text (page 2: ...)`.
+- **Order of page checks:** a process failure, then too little text, then
+  confidence. A confidence is named by its whole-number floor, so 59.9 is
+  `59 is below 60`. The confidence is the mean over word rows with text and
+  a confidence of at least 0; a TSV row that is not a TSV row of tesseract
+  (wrong column count, a non-number, NaN, or above 100) makes the whole
+  output a process failure.
+- **A cached row is trusted only if this build could have written it:** valid
+  UTF-8 without NUL, confidence in 0..100, at most 4 MiB. Anything else is a
+  miss and is recognized again. The text is read in the same query that
+  checks its length, so a row over the remaining budget costs nothing.
+- **Source views show only confident cached text.** `OCRPageText` returns a
+  page only when its confidence is at least 60, so a refused page's text is
+  never shown as if it were the page. A citation still checks that the
+  cached range reproduces the passage, and otherwise falls back to
+  `pdftotext`.
+- **The engine identity accepts a leading `v`** in `tesseract --version`
+  (`tesseract v5.0.0-alpha`), still restricted to the version characters.
+- **Fixed environments:** the renderer runs with `LC_ALL=C`; tesseract with
+  `LC_ALL=C` and `OMP_THREAD_LIMIT=1`, so one page does not take every core.
+  `TESSDATA_PREFIX` is not passed: tesseract uses its built-in data path.
+- **`ask` reports the problem count only.** Its JSON document has no
+  problems key and none was added; `index` lists each problem with its page
+  numbers and reasons, in text and JSON.
+- **Tests that run the built binary** (process and E2E) run with a PATH that
+  holds every program of the machine's PATH except `tesseract` and
+  `pdftoppm`, so their recorded screens do not depend on the machine.
+- **An `incomplete` file is retried on every run while the tools are there**,
+  as specified. A page that always fails therefore costs its timeout on each
+  run; the reason names it so the person can act.
+
 ## Risks / Trade-offs
 
 - **OCR is slow on scanned PDFs** -> Only pages below the text minimum are

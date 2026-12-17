@@ -90,7 +90,7 @@ func readPeak(t *testing.T, ix *Indexer, rel string) (fileResult, int64, int64) 
 		}
 		var res fileResult
 		peak := peakLive(t, func() {
-			if res, err = ix.read(context.Background(), f, ix.readAllow(f), gate); err != nil {
+			if res, err = ix.read(context.Background(), f, ix.readAllow(f), gate, nil); err != nil {
 				t.Fatal(err)
 			}
 		}, counted)

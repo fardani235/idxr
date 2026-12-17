@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"idxr/internal/config"
+	"idxr/internal/extract"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
@@ -66,6 +67,10 @@ func newBench(t *testing.T) *bench {
 		probes: Probes{
 			FindPdftotext:    func() (string, error) { return "/usr/bin/pdftotext", nil },
 			PdftotextVersion: func(context.Context, string) (string, error) { return "24.02.0", nil },
+			FindTesseract:    func() (string, error) { return "/usr/bin/tesseract", nil },
+			FindPdftoppm:     func() (string, error) { return "/usr/bin/pdftoppm", nil },
+			TesseractVersion: func(context.Context, string) (string, error) { return "5.3.0", nil },
+			PdftoppmVersion:  func(context.Context, string) (string, error) { return "24.02.0", nil },
 			FreeBytes:        func(string) (uint64, error) { return 8 << 30, nil },
 		},
 	}
@@ -111,7 +116,7 @@ func (b *bench) configure(fn func(*config.Config)) config.Config {
 func (b *bench) build(cfg config.Config) {
 	b.t.Helper()
 	s, err := session.Open(session.Options{
-		ConfigPath: b.cfgPath, CacheBase: b.cache, Config: &cfg, Confirmed: true,
+		ConfigPath: b.cfgPath, CacheBase: b.cache, Config: &cfg, Confirmed: true, OCR: extract.NoOCR(),
 		Getenv:     func(k string) string { return b.environ[k] },
 		SecretsFor: func(string) llm.SecretStore { return b.secrets },
 	})
@@ -211,7 +216,7 @@ func names(r Report) []string {
 	return out
 }
 
-var allChecks = []string{CheckRuntime, CheckConfiguration, CheckWorkspaces, CheckFolder, CheckPdftotext, CheckIndex,
+var allChecks = []string{CheckRuntime, CheckConfiguration, CheckWorkspaces, CheckFolder, CheckPdftotext, CheckOCR, CheckIndex,
 	CheckDisk, CheckLocalService, CheckChatModel, CheckEmbedding, CheckEgress}
 
 func skipAsRoot(t *testing.T) {
@@ -744,7 +749,7 @@ func TestIndexOfAnotherSchemaVersion(t *testing.T) {
 	// deletes it, so it is a failure with the two ways out.
 	before := tree(t, b.base)
 	r := b.run()
-	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 4); this build refuses it and leaves it as it is", "use the newer idxr")
+	c := want(t, r, CheckIndex, Fail, "was written by a newer build of idxr (schema 999, this build uses 5); this build refuses it and leaves it as it is", "use the newer idxr")
 	if r.OK() || !strings.Contains(c.Hint, "remove the index file and run idxr index") {
 		t.Fatalf("a newer index: %+v", c)
 	}
@@ -1580,7 +1585,7 @@ func TestInterruptedRunReportsWhatFinished(t *testing.T) {
 	}
 	// The checks before the local service finished; the one that was
 	// waiting, and the ones after it, are not in the report.
-	if got := strings.Join(names(r), ","); got != strings.Join(allChecks[:7], ",") {
+	if got := strings.Join(names(r), ","); got != strings.Join(allChecks[:8], ",") {
 		t.Fatalf("checks: %s", got)
 	}
 

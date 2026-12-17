@@ -863,7 +863,7 @@ func (a *App) showSource(hit search.Hit, n int, stored bool, from screen) tea.Cm
 	a.stopSourceLoad()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.srcCancel = cancel
-	return loadSource(ctx, a.root, a.env.PDF, a.src)
+	return loadSource(ctx, a.root, a.env.PDF, storeOCR(a.store), a.src)
 }
 
 func (a *App) stopSourceLoad() {

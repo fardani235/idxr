@@ -115,7 +115,9 @@ func newMachine(t *testing.T, notes func(dir string), configure func(*config.Con
 		"HOME=" + filepath.Join(base, "home"),
 		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"),
 		"XDG_CACHE_HOME=" + filepath.Join(base, "cache"),
-		"PATH=" + os.Getenv("PATH"),
+		// Without the OCR programs, so a scanned PDF reads the same on
+		// every machine.
+		"PATH=" + pathWithoutOCR(t),
 		"LANG=C.UTF-8",
 	}
 	// The configuration is what the setup screen would have saved.
@@ -622,7 +624,7 @@ func TestHeadlessDoctor(t *testing.T) {
 	r = m.run("", "doctor", "--json")
 	wantStatus(t, r, exitFailure)
 	doc, keys := document(t, r.stdout)
-	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 11 {
+	if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "1 check failed" || len(checks(t, doc)) != 12 {
 		t.Fatalf("%v", doc)
 	}
 	// Not even the configuration or cache directory was created.
@@ -777,7 +779,7 @@ func TestReadmeDoctorSection(t *testing.T) {
 		outputs[command] = stdout.String()
 	}
 
-	// The text example has the lines of a real report: the eleven checks in
+	// The text example has the lines of a real report: the twelve checks in
 	// order, in the same columns, then the summary.
 	name := func(line string) string {
 		if len(line) < 23 {
@@ -796,10 +798,10 @@ func TestReadmeDoctorSection(t *testing.T) {
 			real = append(real, line)
 		}
 	}
-	if len(shown) != 12 || len(real) != 12 {
+	if len(shown) != 13 || len(real) != 13 {
 		t.Fatalf("README shows %d lines, the program writes %d:\n%s", len(shown), len(real), outputs["./idxr doctor"])
 	}
-	for i := range real[:11] {
+	for i := range real[:12] {
 		// Past the status, the name and its column are the same.
 		if name(shown[i])[6:] != name(real[i])[6:] {
 			t.Errorf("line %d: README %q, program %q", i+1, name(shown[i]), name(real[i]))
@@ -810,8 +812,8 @@ func TestReadmeDoctorSection(t *testing.T) {
 			t.Errorf("line %d: README shows the status %q", i+1, status)
 		}
 	}
-	if !strings.HasSuffix(real[11], " skip") || !strings.HasSuffix(shown[11], " skip") || !strings.Contains(shown[11], " ok, ") {
-		t.Errorf("summary: README %q, program %q", shown[11], real[11])
+	if !strings.HasSuffix(real[12], " skip") || !strings.HasSuffix(shown[12], " skip") || !strings.Contains(shown[12], " ok, ") {
+		t.Errorf("summary: README %q, program %q", shown[12], real[12])
 	}
 
 	// The JSON example has the keys the program writes, at both levels.

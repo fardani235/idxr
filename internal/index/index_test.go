@@ -53,7 +53,9 @@ func indexerAt(t *testing.T, rootPath, file string) *Indexer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	return &Indexer{Store: store, Root: root, RootPath: rootPath, Settings: settings.Default()}
+	// OCR is pinned unavailable, so the fixtures read the same on a machine
+	// with tesseract; the OCR tests opt in with fake programs.
+	return &Indexer{Store: store, Root: root, RootPath: rootPath, Settings: settings.Default(), OCR: extract.NoOCR()}
 }
 
 func mustRun(t *testing.T, ix *Indexer) Summary {
@@ -663,7 +665,7 @@ func TestPartlyScannedPDF(t *testing.T) {
 		t.Fatalf("summary %+v", sum)
 	}
 	p := problemMap(sum)["mixed.pdf"]
-	if p.Status != StatusOK || p.Reason != "2 of 4 pages have no text layer (pages 2, 4)" {
+	if p.Status != StatusOK || p.Reason != "2 of 4 pages have no text layer (pages 2, 4); OCR is unavailable: tesseract and pdftoppm are not installed" {
 		t.Fatalf("problem %+v", p)
 	}
 	hits, _ := ix.Store.SearchKeyword(context.Background(), `"wombats"`, 5)

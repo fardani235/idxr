@@ -256,6 +256,7 @@ func (e *cmdEnv) openWatchAt(cfg config.Config, root string) (*idxsession.Sessio
 		Getenv:     e.getenv,
 		SecretsFor: e.secretsFor,
 		PDF:        e.pdf,
+		OCR:        e.ocr,
 		Context:    e.ctx,
 		Config:     &cfg,
 	})

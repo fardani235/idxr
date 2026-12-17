@@ -13,6 +13,7 @@ import (
 
 	"idxr/internal/config"
 	"idxr/internal/doctor"
+	"idxr/internal/extract"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
 	idxsession "idxr/internal/session"
@@ -27,6 +28,10 @@ func steadyProbes() doctor.Probes {
 	return doctor.Probes{
 		FindPdftotext:    func() (string, error) { return "/usr/bin/pdftotext", nil },
 		PdftotextVersion: func(context.Context, string) (string, error) { return "24.02.0", nil },
+		FindTesseract:    func() (string, error) { return "/usr/bin/tesseract", nil },
+		FindPdftoppm:     func() (string, error) { return "/usr/bin/pdftoppm", nil },
+		TesseractVersion: func(context.Context, string) (string, error) { return "5.3.0", nil },
+		PdftoppmVersion:  func(context.Context, string) (string, error) { return "24.02.0", nil },
 		FreeBytes:        func(string) (uint64, error) { return 8 << 30, nil },
 	}
 }
@@ -170,6 +175,7 @@ func TestDoctorTextForm(t *testing.T) {
 		"ok    workspaces       1 workspace, default is active",
 		"ok    folder           workspace default: " + d.notes + ", 3 supported files",
 		"ok    pdftotext        /usr/bin/pdftotext, version 24.02.0",
+		"ok    ocr              /usr/bin/tesseract, version 5.3.0; /usr/bin/pdftoppm, version 24.02.0; scanned PDF pages are OCRed",
 		"warn  index            this folder has not been indexed yet",
 		"      hint             idxr index",
 		"ok    disk             8.0 GiB free",
@@ -179,7 +185,7 @@ func TestDoctorTextForm(t *testing.T) {
 		"      hint             ollama pull llama3.2",
 		"skip  embedding model  keyword search is configured",
 		"ok    egress log       no request has been recorded; there is no log at " + filepath.Join(d.base, "state", "idxr", "egress.log"),
-		"7 ok, 1 warn, 2 fail, 1 skip",
+		"8 ok, 1 warn, 2 fail, 1 skip",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("%d lines, want %d:\n%s", len(lines), len(want), r.stdout)
@@ -222,7 +228,7 @@ func TestDoctorStatusAndJSON(t *testing.T) {
 
 	// No configuration: status 1, and the checks that need none still ran.
 	doc, cs := run(exitFailure)
-	if doc["error"] != "1 check failed" || len(cs) != 11 {
+	if doc["error"] != "1 check failed" || len(cs) != 12 {
 		t.Fatalf("%v", doc)
 	}
 	if c := cs["configuration"]; c["status"] != "fail" || !strings.Contains(c["detail"].(string), d.cfgPath) || c["hint"] != "idxr --setup" {
@@ -370,14 +376,14 @@ func TestDoctorInterrupted(t *testing.T) {
 			// The checks that finished are reported; the one that waited is not.
 			if len(form) == 1 {
 				if !strings.Contains(r.stdout, "ok    disk ") || strings.Contains(r.stdout, "local service") ||
-					!strings.HasSuffix(r.stdout, "6 ok, 1 warn, 0 fail, 0 skip\n") {
+					!strings.HasSuffix(r.stdout, "7 ok, 1 warn, 0 fail, 0 skip\n") {
 					t.Fatalf("%v: report:\n%s", c.signal, r.stdout)
 				}
 				continue
 			}
 			doc, keys := document(t, r.stdout)
 			cs := checks(t, doc)
-			if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "Interrupted." || len(cs) != 7 {
+			if strings.Join(keys, " ") != doctorKeys || doc["ok"] != false || doc["error"] != "Interrupted." || len(cs) != 8 {
 				t.Fatalf("%v: %v", c.signal, doc)
 			}
 			if _, reported := cs["local service"]; reported {
@@ -433,7 +439,7 @@ func TestDoctorOutputIsSafeForATerminal(t *testing.T) {
 		t.Fatalf("the text form holds %q:\n%q", bad, r.stdout)
 	}
 	// The line break in the name did not make a line of its own.
-	if n := strings.Count(r.stdout, "\n"); n != 11+1+1 { // eleven checks, the index hint, the summary
+	if n := strings.Count(r.stdout, "\n"); n != 12+1+1 { // twelve checks, the index hint, the summary
 		t.Fatalf("%d lines:\n%s", n, r.stdout)
 	}
 
@@ -492,7 +498,7 @@ func TestDoctorDoesNotContactAnUnconfirmedEndpoint(t *testing.T) {
 
 	// Confirmed in the setup screen: the endpoint is asked for its model
 	// list, once, and for nothing else.
-	s, err := idxsession.Open(idxsession.Options{ConfigPath: d.cfgPath, CacheBase: d.cache, Config: &cfg, Confirmed: true})
+	s, err := idxsession.Open(idxsession.Options{ConfigPath: d.cfgPath, CacheBase: d.cache, Config: &cfg, Confirmed: true, OCR: extract.NoOCR()})
 	if err != nil {
 		t.Fatal(err)
 	}
