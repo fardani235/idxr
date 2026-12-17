@@ -27,10 +27,10 @@ the index, the configuration, or any file in the indexed folder.
 ### Requirement: Report contents
 
 The report SHALL cover the runtime, the configuration, the workspaces, the
-folder, `pdftotext`, the index, free disk, the local model service, the chat
-model, the embedding model, and the egress log. It SHALL name the workspace it
-examined. Each check SHALL carry one status, `ok`, `warn`, `fail`, or `skip`, a
-detail, and a hint when an action is needed.
+folder, `pdftotext`, `ocr`, the index, free disk, the local model service, the
+chat model, the embedding model, and the egress log. It SHALL name the
+workspace it examined. Each check SHALL carry one status, `ok`, `warn`, `fail`,
+or `skip`, a detail, and a hint when an action is needed.
 
 #### Scenario: Everything is present
 
@@ -42,6 +42,17 @@ detail, and a hint when an action is needed.
 - **WHEN** `pdftotext` is not installed
 - **THEN** its check is `warn`, the detail says PDF files are unreadable, and
   Markdown is still reported as usable
+
+#### Scenario: The OCR tools are missing
+
+- **WHEN** `tesseract` or `pdftoppm` is not installed
+- **THEN** the `ocr` check is `warn`, its detail names the missing binary, and
+  scanned PDF pages are described as not OCRed
+
+#### Scenario: The OCR tools are present
+
+- **WHEN** `tesseract` and `pdftoppm` are installed
+- **THEN** the `ocr` check is `ok` and names their versions
 
 #### Scenario: The configuration is missing
 
@@ -91,6 +102,11 @@ be opened SHALL be warnings.
 
 - **WHEN** `pdftotext` is missing and the folder was never indexed
 - **THEN** both checks are `warn` and the exit status is 0
+
+#### Scenario: OCR tools are missing
+
+- **WHEN** `tesseract` or `pdftoppm` is missing
+- **THEN** the `ocr` check is `warn` and the exit status is 0
 
 #### Scenario: Low disk
 
