@@ -13,6 +13,9 @@ index, and builds the model clients. `internal/ask` answers through
 `internal/index` runs and reports indexing, `internal/conversation` stores
 sessions and bookmarks, `internal/doctor` builds the report, and `cmd/idxr`
 renders the JSON documents for `ask`, `index`, `doctor`, and `sessions`.
+`document-formats` added text, HTML, DOCX, and EPUB kinds and kind-aware
+locators, and the index stores `kind`, heading, line, page, and character
+range fields for every passage.
 
 The command documents use version 1. The session store and index schema already
 have their own migrations, and the configuration file is at version 2. The new
@@ -24,11 +27,13 @@ work is a protocol layer over those pieces, not a second engine.
 
 - Run one shared service core and expose it through a loopback HTTP server and a
   standard input and output MCP server.
-- Keep the existing safety behavior in one place: folder checks, egress
+- Keep the existing safety behavior in one place: folder checks, scoped egress
   confirmation, secret redaction, no writes inside indexed folders, and no
   secrets in logs or responses.
 - Keep the `/v1` contract stable and reuse existing command JSON fields and
   document versions.
+- Make search, ask, and citation results carry the complete kind-aware locator
+  fields, so a client can open a citation without guessing or parsing text.
 - Bound bodies, questions, concurrency, index runs, and answer lifetimes; make
   cancellation and failure behavior explicit.
 - Avoid a new Go dependency and avoid schema, configuration, or session store
@@ -54,9 +59,9 @@ work is a protocol layer over those pieces, not a second engine.
 Add three packages:
 
 - `internal/api` owns the shared service, request and result documents, request
-  validation and cleaning, error codes, limits, the index run registry, session
-  store lifecycle, and workspace resolution. It calls the existing packages
-  and does not import HTTP or MCP.
+  validation and cleaning, error codes, limits, the index run registry,
+  conversation store lifecycle, and workspace resolution. It calls the existing
+  packages and does not import HTTP or MCP.
 - `internal/httpapi` owns the loopback listener check, token handling, bearer
   and Host checks, request body decoding, server-sent event writing, and the
   access log. It translates HTTP requests into core calls.
@@ -65,49 +70,138 @@ Add three packages:
   tool calls, and progress notifications. It translates tool calls into the
   same core calls.
 
-`cmd/idxr` adds the `serve` and `mcp` subcommands and wiring. The MCP package
-depends on the core, not on the HTTP package, and the core depends on neither
-transport. The standard library provides `net/http`, `encoding/json`, and
-server-sent event encoding, so no new module dependency is added.
+`internal/index` gains read-only helpers: lookup of one stored passage by path
+and locator fields; a public estimate helper; a sidecar file beside the index
+that records the last completed run time, read and written without changing the
+index schema; and a lock probe that distinguishes a write lock from an open
+lock, ignores locks held by the same process, and creates no lock file.
+`cmd/idxr` adds the `serve` and `mcp` subcommands and wiring. The
+MCP package depends on the core, not on the HTTP package, and the core depends
+on neither transport. The standard library provides `net/http`,
+`encoding/json`, and server-sent event encoding, so no new module dependency
+is added.
 
-### D2. Accepting requests and the document contract
+### D2. Requests, workspace selection, and the document contract
 
-The core rejects unknown request fields and trailing JSON values, and it
-enforces the 64 KiB body limit before decoding. Workspace selection is by name
-only. The active workspace is the default, and an unknown workspace returns
-`not_found`. A `folder` field is refused as `bad_request`; a folder override is
-not part of the API contract.
+POST requests take a JSON body with an optional `workspace` string. GET and
+DELETE requests take an optional `workspace` query parameter where a workspace
+applies; `GET /v1/sessions` also accepts `all=true`. A `folder` field in a
+body or query is refused as `bad_request`. The active workspace is the default,
+and an unknown workspace returns `not_found`. Session and bookmark lookups by
+id do not take a workspace; the id determines its folder. The MCP workspace
+rule applies only to workspace-scoped tools; tools without a workspace input
+are listed in the MCP specification.
+
+The core rejects unknown request fields and trailing JSON values, and enforces
+the 64 KiB body limit before decoding. The API reuses the `ask` question
+cleaning and bounds: control characters other than newline and tab and
+invisible direction marks are removed, and the cleaned question must be 1 to
+2000 characters. The cleaning helper moves from `cmd/idxr/ask.go` to a shared
+internal package; CLI output and status codes do not change. An invalid
+question or filter is `bad_request` (400).
 
 The health document keeps `"api": "1"`. Existing command documents keep
-`"version": 1` and their existing keys. New keys, such as `session` and
-`session_saved` on an ask result, are additive. Error responses use
-`{"error":{"code":"...","message":"...","details":{...}}}`. Times are RFC 3339
-strings in local time with their offset, matching the existing documents.
+`"version": 1` and their existing keys. `session` already exists on the ask
+document; the API adds `session_saved`. New API response keys are additive. New
+API documents use UTC RFC 3339 times ending in `Z`. Embedded existing command
+documents keep the time format of their command; session responses use UTC RFC
+3339 like `idxr sessions`.
 
-The API reuses the `ask` question cleaning and bounds: control characters other
-than newline and tab and invisible direction marks are removed, and the cleaned
-question must be 1 to 2000 characters. An invalid question is `bad_request`
-(400). The 64 KiB body bound applies before parsing. The same cleaning helper is
-shared with the CLI without changing CLI output or status codes.
+JSON is the default response form, with explicit exceptions: `DELETE`
+endpoints return 204 with no body, `GET /v1/sessions/{id}/markdown` returns
+`text/markdown`, and ask and index streams return `text/event-stream`. JSON
+errors use `{"error":{"code":"...","message":"...","details":{...}}}`.
 
-### D3. Loopback listener, token, and Host checks
+The core defines concrete documents:
 
-`serve` accepts only a loopback literal and port, or a host name whose every
-resolved address is loopback. It refuses `0.0.0.0`, `::`, public addresses, and
-any host name that resolves to a non-loopback address. The default is
-`127.0.0.1:0`; port 0 lets the operating system choose a free port, and the
-bound address is printed to standard error. The server prints no standard
-output, does not daemonize, and exits with the interrupt status used by the
-other commands.
+- workspaces: `{"active":"name","workspaces":[{"name":"notes","folder":"/path"}]}`.
+- models: `{"chat":{"backend":"local","model":"...","context_tokens":8192,"context_source":"setting|known_model|unknown","key_present":false},"embedding":{"backend":"local","model":"...","key_present":false}}`.
+  A nil configured model is `null`. `context_tokens` is the configured value,
+  the known remote table value, or `0` with `context_source: "unknown"`; the
+  endpoint contacts no model service.
+- filters: `{"filters":["folder","file","kind","heading","section","after","before"],"kinds":["markdown","md","pdf","text","txt","html","docx","epub"]}`.
+- search: `{"mode":"keyword|hybrid","notice":"","filters":{...},"hits":[...],"dropped":[...]}`.
+  A hit has `number`, `path`, `kind`, `heading`, `locator`, `first_line`,
+  `last_line`, `page`, `char_start`, `char_end`, `text`, `score`, `in_keyword`,
+  and `in_vector`; dropped entries have the same fields without `number`.
+- citation: `{"path","kind","locator","heading","first_line","last_line","page","char_start","char_end","text"}`.
+- ask: the existing `ask` document plus `session_saved`; its citations include
+  the kind and character-range fields above.
+- index start: `{"workspace":"notes","started":"<UTC>"}`.
+- index cancel: `{"workspace":"notes","cancelled":true}`.
+- index status: `{"workspace":"notes","last_indexed_at":"<UTC>","active":false,"phase":"","done":0,"total":0,"path":"","plan":null,"other_process":""}`.
+  `other_process` is `""`, `"write"`, or `"open"`; `last_indexed_at` is `""`
+  before any completed run. `plan` is null or the embedding document shape.
+- index events: `progress` data has `phase`, `done`, `total`, `path`, and
+  `plan` in the embedding document shape or null; `done` data is the existing
+  `idxr index --json` document plus `workspace`.
+- bookmarks: `{"bookmarks":[...]}`. A bookmark has `session`, `exchange` (the
+  persistent exchange sequence), `citation` (0 for the answer), `at`,
+  `question`, `answer`, `body`, and `source` when a citation is set. `source`
+  has the stored citation fields `number`, `path`, `kind`, `locator`,
+  `first_line`, `last_line`, `page`, and `heading`.
+- doctor: the existing doctor document (`version`, `command`, `ok`, `checks`,
+  `error`).
+- estimate: the existing embedding document fields `passages`, `tokens`,
+  `seconds`, `cost_usd`, `price_per_million`, and `remote`. `cost_usd` and
+  `price_per_million` are zero unless the embedding backend is remote and a
+  price is set.
+
+When no configuration exists, workspaces returns an empty list and empty
+active, models returns null entries, filters returns the static list, and
+doctor returns a report with its failed configuration check. A workspace-scoped
+operation with no active workspace and no named workspace returns `not_found`;
+`sessions?all=true` lists stored sessions, and `doctor` returns a report.
+
+### D3. Workspace access modes and egress
+
+The core has two workspace access paths:
+
+- A local read opens the configuration, resolves the workspace, checks the
+  folder with `session.CheckFolder`, and opens the index read-only or the
+  conversation store. It builds no model clients and applies no egress rule.
+  Workspaces, models, filters, sessions, bookmarks, citation, index cancel,
+  and estimate use this path. Citation and estimate return 409 `conflict` when
+  the read-only index open reports a pending write-ahead log. Index status and
+  index events do not open SQLite; they use the active run registry, index
+  file existence, the sidecar last-indexed file, and lock state.
+- A model session uses `internal/session.Open` with the same configuration,
+  folder, and workspace selection as the commands. It builds the model clients
+  and applies the egress rule. Ask, search, and index start use this path.
+  Search and ask use `MustExist` so they cannot create or upgrade an index; a
+  workspace without an index returns `no_index`. The core never sets
+  `Confirmed` and never writes a confirmation record.
+
+An unconfirmed configuration that sends data off the machine returns 403
+`forbidden_egress` with the setup sentence on ask, search, and index start,
+before any model call. For those three operations the egress check precedes a
+missing-index check, matching `session.Open`. Local reads do not return 403;
+a missing index on a local read returns 404 `no_index`. Doctor calls
+`internal/doctor.Run` directly, works without a configuration, and reports an
+unconfirmed remote endpoint as a failed check without contacting it. It never
+returns 403. The refusal names the workspace and folder when useful, but not
+the recipient or another secret.
+
+### D4. Loopback listener, token, and Host checks
+
+`serve` accepts only `127.0.0.1`, `[::1]`, or a host name whose every resolved
+address is `127.0.0.1` or `::1`. It refuses `0.0.0.0`, `::`, public addresses,
+other loopback addresses such as `127.0.0.2`, and any host name with another
+address. The default is `127.0.0.1:0`; port 0 lets the operating system choose
+a free port, and the bound address is printed to standard error. The server
+prints no standard output, does not daemonize, and exits with the interrupt
+status used by the other commands.
 
 The token path defaults to `<state dir>/api.token` and may be overridden with
 `--token-file`. If the file is missing, `serve` creates it with 32 random bytes
 encoded as base64url without a newline, with mode 0600 in a directory created
 with mode 0700. If the file exists, it must be a regular file with no group or
 other permission bits; otherwise startup fails naming the path and never the
-value. A missing or wrong token returns 401 `unauthorized`; comparison is
-constant time. `GET /v1/health` is the only route without a token. Rotation is
-manual: stop the server, delete the file, and start it again.
+value. A resolved token path inside any configured workspace folder is refused
+before creation, so no secret file is written inside an indexed folder. A
+missing or wrong token returns 401 `unauthorized`; comparison is constant
+time. `GET /v1/health` is the only route without a token. Rotation is manual:
+stop the server, delete the file, and start it again.
 
 Every request, including health and preflight requests, passes the Host check.
 The accepted `Host` values are `127.0.0.1:<port>`, `localhost:<port>`, and
@@ -117,57 +211,94 @@ does not answer a preflight request, so a browser page cannot read a response.
 
 Both `serve` and `mcp` refuse to start when the state directory is inside a
 configured workspace folder, matching the existing state-directory rule. The
-check uses resolved paths.
+checks use resolved paths.
 
-### D4. Egress, privacy, and write boundaries
+### D5. Privacy and write boundaries
 
-Every operation that opens a workspace goes through `internal/session.Open`
-with the same configuration, folder, and workspace selection as the commands.
-The core never sets `Confirmed` and never writes a confirmation record. An
-unconfirmed configuration that sends data off the machine maps to 403
-`forbidden_egress` with the setup sentence; nothing leaves the machine. The
-refusal names the workspace and folder when useful, but not the recipient or
-another secret.
-
-Responses never carry an API key, a mail password, a keyring value, or a
-session secret. The access log records method, path, status, duration,
+Responses never carry an API key, a mail password, a keyring value, a token, or
+a session secret. The access log records method, path, status, duration,
 workspace name, and byte counts only. It records no question, answer, passage,
 Authorization header, token, or request body. Error messages may name a
 folder, a model, or a setting, never a secret, and quote no passage text unless
 the endpoint returns a requested passage to its caller.
 
-Read endpoints use `MustExist` and do not create an index. `POST /v1/index`
+Read endpoints use an existing index and do not create one. `POST /v1/index`
 starts an explicit run and may create the index outside the indexed folder.
 The only state-changing operations are starting or cancelling an index run,
 an ask with a session, and session or bookmark changes. The API exposes no
 configuration write, mail sync, evaluation, cache maintenance, or setup caller.
+The token path check in D4 keeps startup from writing inside an indexed folder.
 
-### D5. Ask behavior and streaming
+### D6. Search, filters, and citation lookup
+
+Search calls no chat model. Keyword search calls no model; hybrid search calls
+the configured embedding model to embed the query, which may leave the machine
+and is covered by the egress rule and egress log. Search uses an existing
+index and does not create or upgrade one; no index returns 404 `no_index`. The
+response carries `mode`, `notice`, `filters`, numbered hits with all locator
+fields, and dropped passages. Search stores nothing.
+
+The filter endpoint reports all seven filters and the accepted kind values.
+The kind values come from the shared filter parser so the endpoint and parser
+cannot drift.
+
+Citation lookup uses the stored passage fields, not a guess from a text
+locator. The request supplies `path` and optional `kind`, `heading`,
+`first_line`, `last_line`, `page`, `char_start`, and `char_end`. The index
+lookup matches a stored passage whose path and every supplied field equal the
+request. One match returns the citation document; no match returns 404
+`not_found`; more than one match returns 400 `bad_request` asking for more
+locator fields. A request with no path or no locator field returns 400. The
+lookup reads the index only, creates nothing, and does not read or re-extract
+files. It returns 409 `conflict` when the read-only open reports a pending
+write-ahead log.
+
+### D7. Ask behavior, outcomes, and streaming
 
 `POST /v1/ask` never indexes. It requires an existing index and returns 404
-`no_index` otherwise, even when the folder changed since the last run.
-`GET /v1/index/status` reports the last index time so a client can choose to
-start a run. With `session`, the core loads the stored exchanges as history and
-the last stored question as the previous question, then appends the finished
-exchange as the terminal and `ask --session` do. Without `session`, the call
+`no_index` otherwise, even when the folder changed since the last run, after
+the egress check. With `session`, the core loads the stored exchanges as
+history and the last stored question as the previous question, then appends
+the finished exchange as the terminal and `ask --session` do. A session id
+from another workspace returns 400 `bad_request`. Without `session`, the call
 writes nothing to the session store.
 
-The ask deadline is ten minutes. The design document mentions both five and
-ten minutes; this change uses ten minutes consistently in the spec and error
-table. A cancelled request stops retrieval or model work through its context.
-Closing a streaming connection cancels the answer; no further token is sent,
-and a partial answer is saved only when the request named a session, as the
-terminal does.
+The ask deadline is ten minutes. A cancelled request stops retrieval or model
+work through its context. Closing a streaming connection cancels the answer; no
+further token is sent, and a partial answer is saved only when the request
+named a session, as the terminal does.
 
-The stream format is server-sent events. Events are `retrieved`, `token`, and
-`done`, with `error` only before the first token. After a token, an error is
-reported in `done` with `"outcome":"answered"`, `"partial":true`, and a note.
-The non-streaming response returns the ask document plus `session` and
-`session_saved`. If a session save fails after a good answer, the answer is
-returned with `session_saved: false` and a warning; the answer is not
-discarded.
+Non-streaming outcomes map as follows:
 
-### D6. Index run registry and cancellation
+- When no chat model is configured, a `no_passages` result is reported as
+  `no_model`, matching the CLI.
+- `answered`, `no_passages`, `no_model`, `no_room`, and `model_empty` return
+  200 with the ask document and `outcome` set. `too_long` returns 200 with the
+  partial answer and outcome `too_long`. An `answered` result with an error
+  after text returns 200 with outcome `model_failed` and the partial answer,
+  matching the CLI.
+- `model_failed` before any text returns 503 `model_unavailable`.
+- A filter parse error returns 400 `bad_request` with field, value, and reason.
+  Another search failure returns 500 `internal`.
+- The ask deadline returns 504 `timeout`. A client disconnect cancels with no
+  response.
+
+The stream format is server-sent events. `retrieved` data has the search
+document fields plus `budget_dropped`: `hits` are the numbered prompt sources
+after the token budget, `dropped` holds search cap-dropped passages, and
+`budget_dropped` holds token-budget-dropped passages. `token` data is
+`{"text":"..."}`. `done` data is the ask document plus `session`,
+`session_saved`, `partial`, and `note`. `error` data is the standard error
+object. A successful search emits `retrieved`; completed outcomes without
+tokens (`no_passages`, `no_model`, `no_room`, `model_empty`) then emit `done`.
+`too_long` carries text and tokens and follows the after-token rule.
+`model_failed` before any token, timeout before any token, and another failure
+before any token emit `error` and close. After tokens, an error or size limit
+keeps the text and emits `done` with `outcome: "answered"`, `partial: true`,
+and a note. A session save failure after a good answer returns the answer with
+`session_saved: false` and a warning.
+
+### D8. Index run registry, status, and events
 
 One run is active per workspace in a server process. A second `POST /v1/index`
 for that workspace returns 409 `conflict`. The server owns a process-scoped
@@ -176,71 +307,106 @@ context for a run, not the request context of the request that returned 202.
 server shutdown or interrupt cancels active runs. Closing an index event stream
 only stops that subscription and does not cancel the run.
 
-The existing index lock in `internal/index` still protects across processes.
-`GET /v1/index/status` reports the lock and index metadata when another
-process is writing, or says that another process holds the lock. A run started
-by another process is not in the server registry and cannot be cancelled by
-this server's cancel endpoint.
+The existing index lock still protects across processes. Status and events do
+not open the SQLite index: they use workspace and cache resolution, index file
+existence, the active run registry, a sidecar file beside the index that records
+the last completed run time, and a read-only lock probe. The sidecar file is
+written only after a successful run and is preserved across a destructive
+rebuild; a cancelled or failed run leaves its value unchanged. It does not
+change the index schema. Status returns 404 `no_index` when no index file exists
+and this server has no active run. Status does not persist or require a last
+summary after a restart.
 
-Index events deliver one `progress` event per phase change or at most every
-200 milliseconds, whichever comes first, with the fields of
-`index.Progress`: phase (`files`, `ocr`, `embed`, `ivf`, `maintain`), done,
-total, path, and the shared embedding plan when present. A final `done` event
-carries the summary. The event stream ends after `done` or when the client
-closes it.
+The lock probe distinguishes a write lock from an open lock and excludes locks
+held by this server process. An active in-process run takes precedence and
+reports `active: true` with `other_process: ""`. A different process holding
+the write lock reports `write`; an open lock reports `open`. `POST /v1/index/cancel`
+returns `{"workspace":"...","cancelled":true}` on success.
 
-### D7. Sessions, bookmarks, and store lifecycle
+`GET /v1/index/events` streams only when this server has an active run for the
+workspace. With no active run it returns 404 `not_found`. Progress events carry
+`phase`, `done`, `total`, `path`, and the shared embedding plan when present.
+A progress event is sent immediately on a phase change; within a phase at most
+one event is sent every 200 milliseconds. A final `done` event carries the
+existing index document plus `workspace`. The stream ends after `done` or when
+the client closes it. A run started by another process is not in the server
+registry and cannot be cancelled here.
 
-The core opens the conversation store lazily and keeps it for the process.
-Reads use `conversation.OpenExisting`; a save opens the store when needed.
-Writes are serialized by the store connection. The server caches at most one
-open workspace session per workspace, keyed by folder and configuration
-modification time, and closes a cached session when the configuration changes
-or an index run finishes. The first version may open per request; the cache is
-an internal performance choice and does not change results.
+### D9. Sessions, bookmarks, and store lifecycle
 
-Session deletion removes exchanges and bookmarks only. The HTTP API has no
-confirmation prompt; the client is responsible for asking its user, and the MCP
-`session_delete` tool is marked destructive. `GET /v1/sessions/{id}/markdown`
-returns `text/markdown` and writes no file. Bookmark creation toggles an
-existing bookmark: it returns 201 with the bookmark when added and 200 with
-`"removed": true` when removed.
+The core keeps one conversation store per process, opened lazily. Reads use
+`conversation.OpenExisting`; a save opens the store when needed. Writes are
+serialized by the store connection. The core does not cache
+`internal/session.Session` or `search.Engine` across requests in the first
+version: each request opens what it needs and closes it. This avoids closing a
+shared engine while concurrent asks use it. A save failure after a good answer
+returns the answer with `session_saved: false` and a warning.
 
-### D8. Read endpoints and reused documents
+API session documents match `idxr sessions list/show --json` and add
+`exchange` to each exchange record, equal to the persistent sequence used by
+bookmarks. Session deletion removes exchanges and bookmarks only. The HTTP API
+has no confirmation prompt; the client is responsible for asking its user, and
+the MCP `session_delete` tool is marked destructive. `GET /v1/sessions/{id}/markdown`
+returns `text/markdown` and writes no file.
 
-`GET /v1/health`, `GET /v1/workspaces`, `GET /v1/models`,
-`GET /v1/filters`, `POST /v1/search`, `POST /v1/citation`,
-`GET /v1/sessions`, `GET /v1/sessions/{id}`,
-`GET /v1/sessions/{id}/markdown`, `GET /v1/bookmarks`, `GET /v1/doctor`, and
-`POST /v1/estimate` are read operations. `GET /v1/models` reports the
-configured chat and embedding backend, model names, context window, and
-whether a key is present without returning a key value and without contacting
-a model service. Search calls no model and stores nothing. Citation returns
-the passage and locator, or 404 when the index no longer holds it. Doctor and
-estimate reuse `internal/doctor` and the existing estimate path unchanged.
+Bookmarks use the persistent exchange sequence, not the display number.
+`POST /v1/bookmarks` toggles a bookmark: 201 with the bookmark when added, 200
+with `removed: true` when removed. `DELETE` returns 204 or 404. `citation` 0
+means the answer bookmark. The bookmark document fields are listed in D2.
 
-The open question about a settings endpoint is resolved as out of scope for
-this version: clients read models, filters, and doctor instead of the full
-effective configuration. It also reports no egress recipient; a refused request
-only reports that confirmation is missing and names the setup command.
+### D10. Models, doctor, and estimate
 
-### D9. Limits, errors, and concurrency
+`GET /v1/models` reports configured chat and embedding backends, model names,
+key presence, and the chat context window resolved without contact: the
+configured setting, the known remote table value, or 0 with source `unknown`.
+It never returns a key value and contacts no model service.
+
+`GET /v1/doctor` runs the existing doctor behavior directly. It works without
+a configuration and returns 200 with the doctor document, including failed and
+skipped checks. A workspace query naming an unknown workspace returns 404
+`not_found`. It never returns 403 for an unconfirmed remote configuration.
+
+`POST /v1/estimate` uses a public read-only estimate helper over an existing
+index. The core passes the configured embedding model and backend identity
+built the same way indexing builds it, without calling `Embed`, plus the remote
+flag and price. The helper mirrors indexing's model-change rule: if the recorded
+model or backend differs from the configured one, it counts every chunk for
+re-embedding; otherwise it counts only chunks without vectors. It looks up the
+recorded rate by the passed model and backend identity. It returns the existing
+embedding document fields; `cost_usd` and `price_per_million` are zero unless
+the embedding backend is remote and a price is set. A keyword-only workspace
+returns zero passages and tokens with remote false. A missing index returns 404
+`no_index`. It does not start an index run or write state.
+
+### D11. Limits, errors, and versioning
 
 The core enforces a 64 KiB request body, a 1 to 2000 character cleaned
 question, at most four concurrent asks, one index run per workspace, and a
 ten-minute ask deadline. An ask beyond four active asks waits up to one second
 for a slot, then returns 429 `busy` with `Retry-After: 1`. Read requests are
-not subject to the ask concurrency bound. Timeouts return 504 `timeout`;
-unavailable model or embedding services return 503 `model_unavailable`; a
-store or index failure that is not the caller's returns 500 `internal`.
+not subject to the ask concurrency bound. Timeouts return 504 `timeout`; an
+unavailable chat model that prevents an answer returns 503 `model_unavailable`.
+Embedding failures follow existing degraded behavior: search falls back to
+keyword with a notice and indexing records the embedding error; they are not
+503 errors. A store or index failure that is not the caller's returns 500
+`internal`.
 
 The error codes are `bad_request` (400), `unauthorized` (401),
 `forbidden_egress` (403), `not_found` and `no_index` (404), `conflict` (409),
 `busy` (429), `model_unavailable` (503), `timeout` (504), and `internal` (500).
 A missing workspace, session, bookmark, or passage is `not_found`; a workspace
-without an index is `no_index`.
+without an index is `no_index`; an invalid filter or ambiguous locator is
+`bad_request`; an index with a pending write-ahead log is `conflict`.
 
-### D10. MCP tool set and protocol behavior
+The HTTP major version is in the path (`/v1`) and in the health document
+(`"api": "1"`). Existing command document versions stay inside results. A new
+response key or optional input is additive. A removed or renamed key, or a
+changed output shape, needs a new HTTP path version or a new MCP tool name; a
+breaking MCP change also moves the server version. The token does not expire;
+rotation is manual. A Unix socket transport is noted as a possible later
+addition, not part of this change.
+
+### D12. MCP tool set and protocol behavior
 
 The MCP server uses line-delimited JSON-RPC over standard input and standard
 output. Standard output carries protocol messages only, and all diagnostics go
@@ -252,54 +418,69 @@ prompts are added in this version.
 The tool set stays explicit and matches the design document: `workspaces`,
 `search`, `ask`, `citation`, `index_status`, `index_start`, `index_cancel`,
 `sessions`, `session_get`, `session_delete`, `bookmarks`, `bookmark_toggle`,
-`doctor`, `models`, `filters`, and `estimate`. Looping tools with actions was
-considered and is not chosen because explicit names make the annotations and
-schemas clearer. Each tool declares an input and output JSON Schema. The answer
-and search result also appear in `structuredContent`; the text content holds
-the answer with numbered sources as a person would read it.
+`doctor`, `models`, `filters`, and `estimate`. Each tool declares an input and
+output JSON Schema. The answer and search result also appear in
+`structuredContent`; the text content holds the answer with numbered sources as
+a person would read it.
+
+Workspace-scoped tools accept optional `workspace`: `search`, `ask`,
+`citation`, `index_status`, `index_start`, `index_cancel`, `sessions`,
+`bookmarks`, `doctor`, and `estimate`. `workspaces`, `models`, `filters`,
+`session_get`, `session_delete`, and `bookmark_toggle` take no workspace input.
 
 Tool annotations follow the design: read-only tools set `readOnlyHint: true`;
 `ask` is not read-only; `session_delete` sets `destructiveHint: true` and
 `idempotentHint: false`; `index_start` sets `idempotentHint: false`;
 `openWorldHint` is false for local-only read tools, true for `ask`, true for
-`index_start` when its embedding backend is remote, and true for `search` only
-when its query embedding is remote. MCP has no token stream for a tool result,
-so `ask` returns the final answer. `index_start` returns at once and sends
-`notifications/progress` when the client supplies a progress token.
+`index_start` when its embedding backend is remote, true for `search` only
+when its query embedding is remote, and true for `doctor` because doctor may
+contact a configured remote endpoint for its model list.
 
-A failure a person must act on, such as an unconfirmed remote configuration, is
-a tool error with `isError: true` and the setup sentence, not a JSON-RPC
-protocol error. Unknown methods, invalid parameters, and unknown tool names are
-JSON-RPC protocol errors. The server sends the three instruction rules from the
-design: one corpus is one workspace, pass a session to continue a conversation,
-and open a citation through the citation tool or editor instead of guessing a
-line.
+MCP has no token stream for a tool result, so `ask` returns the final answer.
+`index_start` returns at once and sends `notifications/progress` when the client
+supplies a progress token. Progress maps `index.Progress` to MCP fields:
+`progress` is `done`, `total` is `total`, and `message` is compact JSON with
+`phase`, `path`, and `plan` when present. At normal completion the final
+notification reports phase `done` and `cancelled: false`; when a run is
+cancelled it reports phase `done` and `cancelled: true` with the last counts,
+then stops. `index_cancel` returns a tool error when no run is active. A
+failure a person must act on, such as an unconfirmed remote configuration, is a
+tool error with `isError: true` and the setup sentence, not a JSON-RPC protocol
+error. Invalid arguments inside a known tool return a tool result with
+`isError: true`; malformed JSON-RPC requests, invalid JSON-RPC parameters,
+unknown methods, and unknown tool names are JSON-RPC protocol errors. The server
+sends the three instruction rules from the design: one corpus is one workspace,
+pass a session to continue a conversation, and open a citation through the
+citation tool or editor instead of guessing a line.
 
-### D11. Versioning and documentation
-
-The HTTP major version is in the path (`/v1`) and in the health document
-(`"api": "1"`). Existing command document versions stay inside results. A new
-response key or optional input is additive. A removed or renamed key, or a
-changed output shape, needs a new HTTP path version or a new MCP tool name; a
-breaking MCP change also moves the server version. The token does not expire;
-rotation is manual. A Unix socket transport is noted as a possible later
-addition, not part of this change.
+### D13. Documentation and compatibility
 
 README, command help, and filter or model help are updated with the new
-commands, flags, token path and permissions, loopback restriction, stream
-events, limits, and examples. The existing CLI and terminal behavior are
-unchanged.
+commands, flags, token path and permissions, loopback restriction, scoped egress
+rule, response documents, stream events, limits, errors, and examples. The
+existing CLI and terminal behavior are unchanged. The new commands are defined
+by the two new capabilities; the `headless-commands` entry-point list is left
+unchanged because it describes the one-shot commands.
 
 ## Testing
 
 Handler tests use `httptest`, a fake model from `internal/llm/llmtest`, a
 temporary configuration, and a temporary state directory. Tests cover token
-missing, wrong, correct, mode, malformed existing file, and rotation; bind and
-Host refusal; egress 403 with nothing sent; stream events, cancellation, and
-partial-session save; index start, progress, cancel, 409 conflict, and another
-process's lock; session list, show, markdown, continue, delete, bookmark
-toggle, and save failure; MCP spawn over pipes with initialize, tools/list,
-tools/call, progress, and standard output purity; race tests for the registry,
-cache, and store; and fuzz tests for JSON decoders and the question field.
-Final checks include formatting, vet, cross-builds, the existing test suites,
-race tests, and OpenSpec validation.
+missing, wrong, correct, mode, malformed or empty existing file, token path
+inside a workspace folder, and rotation; bind and Host refusal including other
+loopback addresses; scoped egress refusal with nothing sent; local reads without
+egress; doctor without configuration and with failed checks; ask outcome and
+status mapping including partial and normalized outcomes; stream events,
+budget drops, cancellation, and partial-session save; index start, status
+without SQLite, progress rate, cancel response, 409 conflict, sidecar
+last-indexed time across failure and rebuild, and another process's lock
+without reporting this process's own locks; citation lookup, ambiguous/missing
+locators, and pending-log conflict; search not creating an index and degrading
+to keyword on embedding failure; estimate changed-model
+counts and recorded rates; session list, show, markdown, continue, delete,
+bookmark toggle, and save failure; MCP spawn over pipes with initialize,
+tools/list, tools/call, progress completion and cancellation, shutdown
+cancellation, and standard output purity; race tests for the registry and
+store; and fuzz tests for JSON decoders and the question field. Final checks
+include formatting, vet, cross-builds, the existing test suites, race tests,
+and OpenSpec validation.

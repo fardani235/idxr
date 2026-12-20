@@ -2,13 +2,13 @@
 
 ## ADDED Requirements
 
-### Requirement: MCP entry point and standard input and output transport
+### Requirement: MCP entry point and transport
 
-The tool SHALL provide `idxr mcp` with an optional `--workspace` flag. It
-SHALL speak the Model Context Protocol (MCP) over standard input and standard
-output using one JSON-RPC message per line. Standard output SHALL carry
-protocol messages only and every log or diagnostic line SHALL go to standard
-error. The parent process SHALL start and stop it.
+The tool SHALL provide `idxr mcp` with an optional `--workspace` flag. It SHALL
+speak the Model Context Protocol (MCP) over standard input and standard output
+using one JSON-RPC message per line. Standard output SHALL carry protocol
+messages only and every log or diagnostic line SHALL go to standard error. The
+parent process SHALL start and stop it.
 
 #### Scenario: Protocol messages and logs stay separate
 
@@ -19,27 +19,29 @@ error. The parent process SHALL start and stop it.
 
 #### Scenario: Default workspace
 
-- **WHEN** `idxr mcp --workspace notes` starts and a tool call omits workspace
+- **WHEN** `idxr mcp --workspace notes` starts and a workspace-scoped tool call
+  omits workspace
 - **THEN** the call uses `notes`, while a tool call may name another configured
   workspace
 
-### Requirement: MCP startup and exit
+### Requirement: MCP startup and shutdown
 
 `idxr mcp` SHALL refuse to start when the state directory is inside a
-configured workspace folder. It SHALL stop handling messages, cancel active
-work, and close open state on shutdown, then exit with status 130 on an
-interrupt or 143 on a termination signal.
+configured workspace folder. On shutdown it SHALL stop handling messages,
+cancel active work including index runs, close open state, and exit with status
+130 on an interrupt or 143 on a termination signal.
 
 #### Scenario: State directory inside a workspace folder
 
 - **WHEN** the resolved state directory is inside a configured workspace folder
 - **THEN** startup fails naming the state directory rule
 
-#### Scenario: Interrupt
+#### Scenario: Interrupt during an active index run
 
-- **WHEN** the process receives an interrupt or termination signal
-- **THEN** it stops handling messages, cancels active work, closes open state,
-  and exits with the signal status
+- **WHEN** the process receives an interrupt or termination signal while an
+  index run is active
+- **THEN** it cancels the run, stops handling messages, closes open state, and
+  exits with the signal status
 
 ### Requirement: Initialization and capabilities
 
@@ -47,8 +49,7 @@ The server SHALL implement the MCP initialize lifecycle and announce
 `serverInfo` with the name `idxr`, the build version, and the protocol version
 it implements. It SHALL advertise the `tools` capability only and SHALL NOT
 advertise `resources` or `prompts` in this version. It SHALL implement
-`tools/list` and `tools/call` and SHALL return a protocol error for an unknown
-method or invalid parameters.
+`tools/list` and `tools/call`.
 
 #### Scenario: Initialize
 
@@ -70,21 +71,30 @@ method or invalid parameters.
 
 MCP tools SHALL be thin wrappers over the same shared core as the HTTP
 endpoints and SHALL reuse the existing session, ask, search, index,
-conversation, doctor, and configuration behavior. A tool call SHALL take an
-optional workspace name, use the active workspace by default, refuse a folder
-field, and use the same safety rules, limits, error mapping, and no-write or
-egress behavior as the HTTP API.
+conversation, doctor, and configuration behavior. Workspace-scoped tools SHALL
+accept optional `workspace` and use the active workspace by default. A folder
+input SHALL be refused. Local reads SHALL not apply the egress rule; ask,
+search, and index start SHALL use it.
 
 #### Scenario: Same result through both transports
 
 - **WHEN** the same ask, search, or session read runs through an HTTP endpoint
   and its MCP tool
-- **THEN** both use the same core behavior, workspace selection, and limits
+- **THEN** both use the same core behavior, workspace selection, limits, and
+  result documents
+
+#### Scenario: Workspace-scoped and non-workspace tools
+
+- **WHEN** a client lists tool inputs
+- **THEN** `search`, `ask`, `citation`, `index_status`, `index_start`,
+  `index_cancel`, `sessions`, `bookmarks`, `doctor`, and `estimate` accept
+  optional `workspace`; `workspaces`, `models`, `filters`, `session_get`,
+  `session_delete`, and `bookmark_toggle` do not
 
 #### Scenario: Unconfirmed egress through MCP
 
-- **WHEN** a tool call opens a workspace whose remote configuration was not
-  confirmed in the setup screen
+- **WHEN** an `ask`, `search`, or `index_start` tool call opens a workspace
+  whose remote configuration was not confirmed
 - **THEN** the call returns a tool error with the setup sentence, sends
   nothing, and records no confirmation
 
@@ -97,28 +107,36 @@ egress behavior as the HTTP API.
 
 The server SHALL expose `workspaces` (no input) returning the workspace list
 and active workspace; `search` with `question` and optional `workspace`
-returning passages and citations without a model; and `citation` with optional
-`workspace`, required `path`, and optional `first_line`, `last_line`, or
-`page` returning the passage text and locator. These tools SHALL be read-only.
+returning the search document, without calling the chat model; and `citation`
+with optional `workspace`, required `path`, and optional `kind`, `heading`,
+`first_line`, `last_line`, `page`, `char_start`, and `char_end` returning the
+passage and locator. These tools SHALL be read-only.
 
-#### Scenario: Search calls no model
+#### Scenario: Search result through MCP
 
 - **WHEN** the `search` tool runs with a question
-- **THEN** it returns passages and citations without a model call and without
-  storing a conversation
+- **THEN** it returns the search document with `mode`, `notice`, `filters`,
+  hits with all locator fields, and dropped passages, without a chat model call
 
-#### Scenario: Citation lookup
+#### Scenario: Citation lookup through MCP
 
-- **WHEN** the `citation` tool names a stored path and line range or page
-- **THEN** it returns the passage text and its locator, or a tool error when
-  the index no longer holds it
+- **WHEN** the `citation` tool supplies a path and locator fields
+- **THEN** it returns the passage text and locator, or a tool error when no
+  passage matches or the locator is missing or ambiguous
+
+#### Scenario: Workspaces tool
+
+- **WHEN** the `workspaces` tool runs
+- **THEN** it returns the active workspace and configured workspace list
 
 ### Requirement: Ask tool
 
 The `ask` tool SHALL accept `question`, optional `workspace`, and optional
-`session`, and SHALL return the answer, citations, cost, outcome, session id,
-and saved status. With a session it SHALL continue that stored conversation;
-without one it SHALL write nothing.
+`session`, and SHALL return the final answer, citations, cost, outcome, session
+id, and saved status in structured content and readable text. With a session it
+SHALL continue that conversation; without one it SHALL write nothing. It SHALL
+return a tool error for egress refusal, missing index, invalid filter, session
+from another workspace, timeout, or model failure before text.
 
 #### Scenario: Ask with and without a session
 
@@ -127,47 +145,78 @@ without one it SHALL write nothing.
   second continues the stored conversation, appends the exchange, and reports
   the session id and saved status
 
+#### Scenario: Completed ask outcomes
+
+- **WHEN** the `ask` tool ends as answered, no passages, no model, no room,
+  model empty, or too long
+- **THEN** it returns a tool result with the outcome and structured content
+
+#### Scenario: Partial answer after a stream error
+
+- **WHEN** the ask stream ends with an error after producing text
+- **THEN** it returns a tool result with outcome `model_failed` and the partial
+  answer
+
+#### Scenario: Ask failure
+
+- **WHEN** the `ask` tool hits a missing index, invalid filter, timeout, or
+  model failure before text
+- **THEN** it returns a tool result with `isError: true` and a message naming
+  the cause
+
 ### Requirement: Index tools
 
 The server SHALL expose `index_status` (read) with optional `workspace`
-returning the last summary and active run; `index_start` with optional
-`workspace` returning the run id and start time, or a conflict when one is
-active; and `index_cancel` with optional `workspace` returning whether a run
-was cancelled. Index polling and cancellation SHALL use the same registry and
-cross-process lock behavior as the HTTP API.
+returning the index status document; `index_start` with optional `workspace`
+returning the run workspace and start time, or a conflict when one is active;
+and `index_cancel` with optional `workspace` returning workspace and
+`cancelled: true`. `index_cancel` with no active run SHALL return a tool error.
 
 #### Scenario: Start returns at once
 
 - **WHEN** the `index_start` tool runs for a workspace with no active run
-- **THEN** it returns the run id and start time without waiting for the run to
-  finish
+- **THEN** it returns the workspace and start time without waiting for the run
+  to finish
 
 #### Scenario: Start conflict
 
 - **WHEN** `index_start` runs while this server already has an active run for
   the workspace
-- **THEN** it returns a conflict error and the active run continues
+- **THEN** it returns a tool error with conflict wording and the active run
+  continues
 
 #### Scenario: Status and cancel
 
 - **WHEN** `index_status` polls an active run and `index_cancel` is called
-- **THEN** status reports the active phase and counts, cancel reports whether a
-  run was cancelled, and status then reports no active run after it stops
+- **THEN** status reports the active phase, counts, last-indexed time, and
+  other-process state, cancel reports workspace and cancelled true, and status
+  then reports no active run
+
+#### Scenario: Cancel with no active run
+
+- **WHEN** `index_cancel` runs with no active run for the workspace
+- **THEN** it returns a tool error
 
 ### Requirement: Session tools
 
 The server SHALL expose `sessions` with optional `workspace` and optional
 `all` returning stored sessions; `session_get` with required `id` returning the
-session and exchanges; and `session_delete` with required `id` removing
-exchanges and bookmarks only. Session deletion SHALL ask no confirmation
-prompt and SHALL rely on the client to ask its user.
+session and exchanges with the persistent `exchange` sequence field; and
+`session_delete` with required `id` removing exchanges and bookmarks only.
+Session deletion SHALL ask no confirmation prompt and SHALL rely on the client
+to ask its user.
 
 #### Scenario: List and get sessions
 
 - **WHEN** `sessions` runs for a workspace or with all true, then `session_get`
   names an id
-- **THEN** both return the same session fields as the stored sessions and
-  exchanges
+- **THEN** both return the stored session fields with the additive `exchange`
+  sequence field
+
+#### Scenario: Missing session
+
+- **WHEN** `session_get` or `session_delete` names an unknown id
+- **THEN** it returns a tool error
 
 #### Scenario: Delete a session
 
@@ -177,49 +226,75 @@ prompt and SHALL rely on the client to ask its user.
 
 ### Requirement: Bookmark tools
 
-The server SHALL expose `bookmarks` with optional `workspace` returning
-bookmarks and `bookmark_toggle` with required `session` and `exchange` and
-optional `citation` reporting whether the bookmark was added or removed.
+The server SHALL expose `bookmarks` with optional `workspace` returning the
+bookmark documents and `bookmark_toggle` with required `session` and `exchange`
+and optional `citation` (default 0) returning whether the bookmark was added
+or removed and the bookmark when added. `exchange` SHALL be the persistent
+exchange sequence.
 
 #### Scenario: Toggle a bookmark
 
 - **WHEN** `bookmark_toggle` runs twice for the same session, exchange, and
   citation
-- **THEN** the first reports added and the second reports removed
+- **THEN** the first reports added with the bookmark and the second reports
+  removed
 
-### Requirement: Doctor, model, filter, and estimate tools
+#### Scenario: List bookmarks
+
+- **WHEN** the `bookmarks` tool runs for a workspace
+- **THEN** it returns the bookmark documents with persistent exchange
+  sequences and optional sources
+
+### Requirement: Doctor and model tools
 
 The server SHALL expose `doctor` (read) with optional `workspace` returning the
-checks; `models` (read, no input) returning configured models and limits
-without a key value or model service call; `filters` (read, no input)
-returning the query syntax; and `estimate` (read) with optional `workspace`
-returning the embedding estimate. These tools SHALL not start an index run or
-write state.
+doctor report, and `models` (read, no input) returning configured models,
+limits, and key presence without a key value or model service call. Doctor
+SHALL work without configuration and SHALL return a report for an unconfirmed
+remote configuration. These tools SHALL not write state.
 
 #### Scenario: Doctor through MCP
 
-- **WHEN** the `doctor` tool runs for a workspace
+- **WHEN** the `doctor` tool runs for a workspace with failed or skipped checks
 - **THEN** it returns the existing checks with name, status, detail, and hint
 
 #### Scenario: Models without secrets
 
 - **WHEN** the `models` tool runs with configured backends and keys
-- **THEN** it returns names, limits, and key presence without a key value and
-  without contacting a model service
+- **THEN** it returns names, backends, context information, and key presence
+  without a key value and without contacting a model service
+
+### Requirement: Filter and estimate tools
+
+The server SHALL expose `filters` (read, no input) returning all seven filter
+names and accepted kind values, and `estimate` (read) with optional `workspace`
+returning the embedding estimate. These tools SHALL not start an index run or
+write state.
+
+#### Scenario: Filters through MCP
+
+- **WHEN** the `filters` tool runs
+- **THEN** it returns all seven filter names and all accepted kind values
 
 #### Scenario: Estimate through MCP
 
 - **WHEN** the `estimate` tool runs for a workspace
-- **THEN** it returns tokens, time, and cost when a price is set, with no index
-  run and no state write
+- **THEN** it returns passages, tokens, time, remote state, and nonzero cost and
+  price only for a remote priced backend, with no index run and no state write
+
+#### Scenario: Estimate after a model change
+
+- **WHEN** the configured embedding model or backend differs from the recorded
+  one
+- **THEN** the estimate counts every chunk for re-embedding
 
 ### Requirement: Tool schemas and content
 
 Every tool SHALL declare an `inputSchema` and an `outputSchema` in JSON Schema.
 The `ask` and `search` results SHALL also appear in `structuredContent` so a
 client can read citations as data. The text content SHALL hold the answer with
-its numbered sources as a person would read it. A tool call with missing,
-unknown, or out-of-range input SHALL fail as invalid input before any work.
+its numbered sources as a person would read it. Invalid arguments inside a
+known tool SHALL return a tool result with `isError: true`.
 
 #### Scenario: Schemas are listed
 
@@ -236,23 +311,21 @@ unknown, or out-of-range input SHALL fail as invalid input before any work.
 #### Scenario: Invalid tool input
 
 - **WHEN** a tool call omits a required field or gives an unknown or
-  out-of-range field
-- **THEN** the call fails as invalid input and performs no operation
+  out-of-range field inside a known tool's arguments
+- **THEN** the result has `isError: true` with a message naming the field and
+  performs no operation
 
-### Requirement: Tool annotations
+### Requirement: Read-only and destructive annotations
 
-The server SHALL set `readOnlyHint: true` only for tools that only read.
-`ask` SHALL set `readOnlyHint: false` because it may call a model or write a
-session. `session_delete` SHALL set `destructiveHint: true` and
-`idempotentHint: false`. `index_start` SHALL set `idempotentHint: false`.
-`openWorldHint` SHALL be false for local-only read tools, true for `ask`, true
-for `index_start` when the embedding backend is remote, and true for `search`
-only when the query embedding is remote.
+The server SHALL set `readOnlyHint: true` only for tools that only read. `ask`
+SHALL set `readOnlyHint: false`. `session_delete` SHALL set `destructiveHint:
+true` and `idempotentHint: false`. `index_start` SHALL set `idempotentHint:
+false`.
 
 #### Scenario: Read-only annotation
 
 - **WHEN** a client reads the annotations for a read-only tool such as
-  `workspaces`, `search`, or `doctor`
+  `workspaces`, `search`, or `citation`
 - **THEN** `readOnlyHint` is true and the tool performs no write
 
 #### Scenario: Ask is not read-only
@@ -268,8 +341,20 @@ only when the query embedding is remote.
 #### Scenario: Index start is not idempotent
 
 - **WHEN** a client reads the annotations for `index_start`
-- **THEN** `idempotentHint` is false and `openWorldHint` reflects a remote
-  embedding backend
+- **THEN** `idempotentHint` is false
+
+### Requirement: Open-world annotations
+
+`openWorldHint` SHALL be false for local-only read tools, true for `ask`, true
+for `index_start` when its embedding backend is remote, true for `search` only
+when its query embedding is remote, and true for `doctor` because doctor may
+contact a configured remote endpoint for its model list.
+
+#### Scenario: Index start open-world
+
+- **WHEN** a client reads the `index_start` annotation with a local and then a
+  remote embedding backend
+- **THEN** `openWorldHint` is false locally and true for the remote backend
 
 #### Scenario: Search open-world only with remote embeddings
 
@@ -278,14 +363,18 @@ only when the query embedding is remote.
 - **THEN** `openWorldHint` is false for local embeddings and true for remote
   embeddings
 
-### Requirement: MCP progress and answer behavior
+#### Scenario: Doctor is open-world
+
+- **WHEN** a client reads the `doctor` annotation
+- **THEN** `openWorldHint` is true
+
+### Requirement: MCP answer and index progress
 
 MCP SHALL have no token stream for a tool result; the `ask` tool SHALL return
 the final answer. `index_start` SHALL return at once. When the client supplies
-a progress token, the server SHALL send `notifications/progress` with the same
-phase and count fields as the HTTP index stream until the run ends.
-`index_cancel` SHALL stop the run and `index_status` SHALL report the last
-summary.
+a progress token, the server SHALL send `notifications/progress` until the run
+ends. `index_cancel` SHALL stop the run and `index_status` SHALL report the
+last status.
 
 #### Scenario: Ask returns the final answer
 
@@ -293,30 +382,46 @@ summary.
 - **THEN** it returns once with the final answer and does not emit token
   notifications
 
-#### Scenario: Index progress notifications
-
-- **WHEN** `index_start` is called with a progress token
-- **THEN** the server sends progress notifications for the run and stops them
-  when the run ends or is cancelled
-
 #### Scenario: Cancel stops progress
 
 - **WHEN** `index_cancel` cancels the active run
 - **THEN** progress notifications for that run stop and `index_status` reports
-  the last summary
+  the last status
+
+### Requirement: MCP progress fields
+
+Progress notifications SHALL set `progress` to `done`, `total` to `total`, and
+`message` to compact JSON holding `phase`, `path`, and `plan` when present. On
+normal completion the final notification SHALL report phase `done` and
+`cancelled: false`; on cancellation it SHALL report phase `done` and
+`cancelled: true` with the last counts, then stop.
+
+#### Scenario: Index progress notifications
+
+- **WHEN** `index_start` is called with a progress token
+- **THEN** the server sends progress notifications with the mapped fields and a
+  final phase `done` with cancelled false, then stops them
+
+#### Scenario: Cancelled index sends a final notification
+
+- **WHEN** the active index run is cancelled
+- **THEN** the server sends a final notification with phase `done` and
+  cancelled true and the last counts, then stops
 
 ### Requirement: Tool and protocol errors
 
 A tool error SHALL return `isError: true` and a text line that names the cause.
 A refusal a person must act on, including an unconfirmed remote configuration,
 SHALL be a tool error carrying the setup sentence, not a JSON-RPC protocol
-error. Unknown methods, invalid JSON-RPC parameters, and unknown tool names
-SHALL be JSON-RPC protocol errors. Tool errors SHALL carry no secret or
-unrequested passage text.
+error. Invalid arguments inside a known tool SHALL be a tool error. Malformed
+JSON-RPC requests, unknown methods, invalid JSON-RPC parameters, and unknown
+tool names SHALL be JSON-RPC protocol errors. Tool errors SHALL carry no secret
+or unrequested passage text.
 
 #### Scenario: Egress refusal is a tool error
 
-- **WHEN** an `ask` or index tool call hits an unconfirmed remote configuration
+- **WHEN** an `ask`, `search`, or `index_start` tool call hits an unconfirmed
+  remote configuration
 - **THEN** the result has `isError: true` with the setup sentence and is not a
   JSON-RPC protocol error
 
@@ -325,9 +430,15 @@ unrequested passage text.
 - **WHEN** a client calls a tool name that is not listed
 - **THEN** the server returns a JSON-RPC protocol error
 
-#### Scenario: Invalid parameters
+#### Scenario: Invalid tool arguments
 
-- **WHEN** a JSON-RPC `tools/call` request has invalid parameters
+- **WHEN** a known tool receives an unknown field or a missing required field
+- **THEN** the result has `isError: true` with a message naming the field
+
+#### Scenario: Invalid JSON-RPC parameters
+
+- **WHEN** a JSON-RPC `tools/call` request is malformed or lacks a valid tool
+  name or arguments object
 - **THEN** the server returns a JSON-RPC protocol error
 
 ### Requirement: MCP instructions
