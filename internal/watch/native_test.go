@@ -62,7 +62,7 @@ func TestNativeWatcher(t *testing.T) {
 
 	write(t, filepath.Join(root, ".scratch.md"), "x")
 	write(t, filepath.Join(root, ".hidden", "x.md"), "x")
-	write(t, filepath.Join(root, "notes.txt"), "x")
+	write(t, filepath.Join(root, "notes.csv"), "x")
 	if !quiet(w) {
 		t.Fatal("a hidden or unsupported file was reported")
 	}

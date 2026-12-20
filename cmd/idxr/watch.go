@@ -24,7 +24,8 @@ over a workspace, and is not saved. --workspace together with a folder is a
 usage error. The configuration is read once, when watch starts.
 
 watch runs one incremental index when it starts, then watches the folder and
-its subfolders for changes to .md, .markdown, and .pdf files. A run starts
+its subfolders for changes to .md, .markdown, .pdf, .txt, .html, .docx, and
+.epub files. A run starts
 when no change has come for half a second; changes made during a run cause
 one more run after it, never a second run at the same time. Hidden entries,
 those whose name starts with a dot, are not watched, and symbolic links are

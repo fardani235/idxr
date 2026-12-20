@@ -39,6 +39,7 @@ import (
 	"idxr/internal/egress"
 	"idxr/internal/index"
 	"idxr/internal/llm"
+	"idxr/internal/locator"
 	"idxr/internal/search"
 )
 
@@ -698,7 +699,9 @@ func conclude(text string, n int, err error) Outcome {
 // With a redactor, the text and the heading of each offered source are
 // redacted here, after the section was chosen and before the prompt is
 // fitted. replaced[i] is the number of values replaced in source i. The path
-// and the locator are what a citation names and are not changed.
+// and the locator are what a citation names and are not changed, except
+// that a locator which names the heading names the redacted one.
+// A heading the locator names is not given a second time.
 //
 // The only error is an ended ctx.
 func (s *Service) sources(ctx context.Context, hits []search.Hit) (out []llm.Source, replaced []int, err error) {
@@ -707,13 +710,17 @@ func (s *Service) sources(ctx context.Context, hits []search.Hit) (out []llm.Sou
 	offered := map[int64]bool{} // the sections already in the prompt
 	for i, h := range hits {
 		src := llm.Source{Number: i + 1, Path: h.Path, Locator: h.Locator(), Heading: h.HeadingPath, Text: h.Text}
+		// The heading the locator was written with, for a kind whose
+		// locator names it.
+		named := h.HeadingPath
 		if s.opts.Expander != nil && !(h.HasSection() && offered[h.SectionID]) {
-			text, locator, heading, complete, err := s.opts.Expander.Section(ctx, h)
+			text, loc, heading, complete, err := s.opts.Expander.Section(ctx, h)
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, nil, cerr
 			}
-			if err == nil && complete && text != "" && locator != "" {
-				src.Text, src.Locator, src.Heading = text, locator, heading
+			if err == nil && complete && text != "" && loc != "" {
+				src.Text, src.Locator, src.Heading = text, loc, heading
+				named = heading
 				if h.HasSection() {
 					offered[h.SectionID] = true
 				}
@@ -721,11 +728,24 @@ func (s *Service) sources(ctx context.Context, hits []search.Hit) (out []llm.Sou
 		}
 		if s.opts.Redactor != nil {
 			var marks []int
-			src.Heading, marks = s.opts.Redactor.RedactMarked(src.Heading)
+			if locator.NamesHeading(h.Kind) {
+				// The locator of an HTML source names its heading, and the
+				// locator is sent. The heading is redacted as the locator
+				// writes it, so a value redacted in the heading is not sent
+				// in the locator.
+				src.Locator = locator.RedactHeading(h.Kind, src.Locator, named, func(label string) string {
+					label, marks = s.opts.Redactor.RedactMarked(label)
+					return label
+				})
+			} else {
+				src.Heading, marks = s.opts.Redactor.RedactMarked(src.Heading)
+			}
 			replaced[i] = len(marks)
 			src.Text, marks = s.opts.Redactor.RedactPassage(src.Text)
 			replaced[i] += len(marks)
 		}
+		// A heading the locator already names is not given a second time.
+		src.Heading = locator.Beside(h.Kind, src.Heading)
 		out[i] = src
 	}
 	return out, replaced, nil

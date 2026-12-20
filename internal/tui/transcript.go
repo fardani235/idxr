@@ -7,6 +7,7 @@ import (
 
 	"idxr/internal/conversation"
 	"idxr/internal/llm"
+	locate "idxr/internal/locator"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 )
@@ -123,8 +124,23 @@ func (ex *exchange) source() string {
 
 // locator is the chunk's place in its file as the screen shows it: the
 // index's locator, with an en dash in a line range.
-func locator(h search.Hit) string {
-	return strings.Replace(h.Locator(), "-", "–", 1)
+func locator(h search.Hit) string { return h.DisplayLocator() }
+
+// shortLocator is locator within room columns. Only a locator that names a
+// heading, as an HTML file's does, can be longer: its heading is shortened
+// in the middle, and the character range after it is kept whole. Every
+// other locator is returned as it is.
+func shortLocator(h search.Hit, room int) string {
+	loc := locator(h)
+	if width(loc) <= room || !locate.NamesHeading(h.Kind) {
+		return loc
+	}
+	label := locate.Place{Kind: h.Kind, Heading: h.HeadingPath}.String()
+	rest, ok := strings.CutPrefix(loc, label)
+	if !ok {
+		return elideMiddle(loc, max(room, 1))
+	}
+	return elideMiddle(label, max(room-width(rest), minHeadingWidth)) + rest
 }
 
 // lines renders the exchange at width w. selected says this is the selected
@@ -276,7 +292,9 @@ func (ex *exchange) rail(w int, selected, focused bool, th theme) []string {
 		}
 		h := ex.hits[n-1]
 		num := fmt.Sprintf("[%d]", n)
-		loc := locator(h)
+		// A locator that names a heading takes at most half the row, so the
+		// path keeps the other half.
+		loc := shortLocator(h, max(w/2-4, minHeadingWidth))
 		// two for the margin, two for the cursor, a space after the number,
 		// two between path and locator
 		room := w - 2 - 2 - len(num) - 1 - 2 - width(loc)

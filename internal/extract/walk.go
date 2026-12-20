@@ -1,5 +1,6 @@
-// Package extract finds the source files in a folder and turns Markdown and
-// PDF files into text with enough structure to chunk and cite.
+// Package extract finds the source files in a folder and turns Markdown,
+// PDF, plain text, HTML, DOCX, and EPUB files into text with enough structure
+// to chunk and cite.
 package extract
 
 import (
@@ -17,7 +18,14 @@ type Kind string
 const (
 	KindMarkdown Kind = "markdown"
 	KindPDF      Kind = "pdf"
+	KindText     Kind = "text"
+	KindHTML     Kind = "html"
+	KindDOCX     Kind = "docx"
+	KindEPUB     Kind = "epub"
 )
+
+// Kinds are the source kinds, in the order they are named to a person.
+var Kinds = []Kind{KindMarkdown, KindPDF, KindText, KindHTML, KindDOCX, KindEPUB}
 
 // File is one source file found in the folder. Rel is the path relative to
 // the folder root, always with forward slashes.
@@ -36,6 +44,14 @@ func KindOf(name string) (Kind, bool) {
 		return KindMarkdown, true
 	case ".pdf":
 		return KindPDF, true
+	case ".txt":
+		return KindText, true
+	case ".html":
+		return KindHTML, true
+	case ".docx":
+		return KindDOCX, true
+	case ".epub":
+		return KindEPUB, true
 	}
 	return "", false
 }

@@ -325,7 +325,7 @@ func TestEndToEndKeywordOnly(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
+	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.csv" {
 		t.Fatalf("the notes folder changed: %s", got)
 	}
 }
@@ -630,7 +630,7 @@ func TestEndToEndEditorCopyExport(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
+	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.csv" {
 		t.Fatalf("the notes folder changed: %s", got)
 	}
 }
@@ -877,7 +877,7 @@ func TestEndToEndSessions(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.txt" {
+	if got := strings.Join(names, " "); got != ".hidden.md .obsidian archive.zip paper.pdf pricing.md projects scan.pdf tiny.md todo.csv" {
 		t.Fatalf("the notes folder changed: %s", got)
 	}
 }

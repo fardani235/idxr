@@ -506,8 +506,8 @@ func (s *setupModel) view(w, h int, th theme) string {
 	add(th.title.Render(title), "")
 
 	field(rowFolder, "Folder to index", &s.folder)
-	add(th.dim.Render("    Markdown and PDF files in it are indexed into a local cache. Nothing in the"))
-	add(th.dim.Render("    folder is created, changed, or deleted."))
+	add(th.dim.Render("    Markdown, PDF, text, HTML, DOCX, and EPUB files in it are indexed into a"))
+	add(th.dim.Render("    local cache. Nothing in the folder is created, changed, or deleted."))
 	add(th.dim.Render("    ctrl+o opens a folder browser."), "")
 
 	checking := !s.det.Done

@@ -12,6 +12,8 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 	"golang.org/x/net/html/charset"
+
+	"idxr/internal/htmlrules"
 )
 
 // extracted is a page as it is written.
@@ -25,15 +27,18 @@ type extracted struct {
 	Links []string
 }
 
-// dropTags are elements that never hold the text of a page.
-var dropTags = map[atom.Atom]bool{
-	atom.Script: true, atom.Style: true, atom.Noscript: true, atom.Template: true,
-	atom.Form: true, atom.Iframe: true, atom.Frame: true, atom.Frameset: true,
-	atom.Object: true, atom.Embed: true, atom.Applet: true, atom.Svg: true, atom.Math: true,
-	atom.Canvas: true, atom.Nav: true, atom.Dialog: true, atom.Input: true, atom.Button: true,
-	atom.Select: true, atom.Textarea: true, atom.Link: true, atom.Meta: true,
-	atom.Audio: true, atom.Video: true, atom.Map: true, atom.Head: true,
-}
+// The rules for what is text, what is hidden, and how large a tree may be are
+// the ones every HTML reader of idxr uses.
+var (
+	dropTags      = htmlrules.DropTags
+	tooManyTokens = htmlrules.TooManyTokens
+	measure       = htmlrules.Measure
+	walk          = htmlrules.Walk
+	attr          = htmlrules.Attr
+	hasAttr       = htmlrules.HasAttr
+	hidden        = htmlrules.Hidden
+	prune         = htmlrules.Prune
+)
 
 // containers are the elements the search for the main text descends
 // through. A table, a row, and a cell are not containers: descending into
@@ -143,97 +148,6 @@ func decode(body []byte, contentType string) []byte {
 	return bytes.ToValidUTF8(data, []byte("�"))
 }
 
-// formatting are the elements the parser opens again in every block that
-// follows them while they are open.
-var formatting = map[atom.Atom]bool{
-	atom.A: true, atom.B: true, atom.Big: true, atom.Code: true, atom.Em: true, atom.Font: true, atom.I: true,
-	atom.Nobr: true, atom.S: true, atom.Small: true, atom.Strike: true, atom.Strong: true, atom.Tt: true, atom.U: true,
-}
-
-// tooManyTokens reports a page whose tree would be past max nodes. It
-// counts the tokens, and it counts what the parser adds by itself: an
-// inline formatting element that is open is made again for each block after
-// it, so a small page of many open ones and many paragraphs parses to a
-// tree many times its size. Each token is charged the formatting elements
-// open at it, and that charge is held to three times max.
-func tooManyTokens(data []byte, max int) bool {
-	z := html.NewTokenizer(bytes.NewReader(data))
-	n, cost, open := 0, 0, 0
-	byName := map[atom.Atom]int{}
-	for {
-		tt := z.Next()
-		switch tt {
-		case html.ErrorToken:
-			return false
-		case html.EndTagToken:
-			name, _ := z.TagName()
-			if a := atom.Lookup(name); formatting[a] && byName[a] > 0 {
-				byName[a]--
-				open--
-			}
-			continue
-		}
-		n++
-		cost += 1 + open
-		if n > max || cost > 3*max {
-			return true
-		}
-		if tt == html.StartTagToken {
-			name, _ := z.TagName()
-			if a := atom.Lookup(name); formatting[a] {
-				byName[a]++
-				open++
-			}
-		}
-	}
-}
-
-// measure counts the nodes under root and the deepest nesting, without
-// recursion.
-func measure(root *html.Node) (nodes, depth int) {
-	d := 0
-	for n := root; n != nil; {
-		nodes++
-		if d > depth {
-			depth = d
-		}
-		if n.FirstChild != nil {
-			n, d = n.FirstChild, d+1
-			continue
-		}
-		for n != root && n.NextSibling == nil {
-			n, d = n.Parent, d-1
-		}
-		if n == root {
-			break
-		}
-		n = n.NextSibling
-	}
-	return nodes, depth
-}
-
-// walk visits the elements under root in document order, without recursion.
-// visit returns false to skip an element's children.
-func walk(root *html.Node, visit func(*html.Node) bool) {
-	for n := root; n != nil; {
-		down := true
-		if n.Type == html.ElementNode {
-			down = visit(n)
-		}
-		if down && n.FirstChild != nil {
-			n = n.FirstChild
-			continue
-		}
-		for n != root && n.NextSibling == nil {
-			n = n.Parent
-		}
-		if n == root {
-			break
-		}
-		n = n.NextSibling
-	}
-}
-
 // first is the first element under root, in document order, that match
 // accepts.
 func first(root *html.Node, match func(*html.Node) bool) *html.Node {
@@ -247,69 +161,12 @@ func first(root *html.Node, match func(*html.Node) bool) *html.Node {
 	return found
 }
 
-func attr(n *html.Node, name string) string {
-	for _, a := range n.Attr {
-		if a.Namespace == "" && a.Key == name {
-			return a.Val
-		}
-	}
-	return ""
-}
-
-func hasAttr(n *html.Node, name string) bool {
-	for _, a := range n.Attr {
-		if a.Namespace == "" && a.Key == name {
-			return true
-		}
-	}
-	return false
-}
-
 func isHeading(n *html.Node) bool {
 	switch n.DataAtom {
 	case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
 		return true
 	}
 	return false
-}
-
-// hidden reports an element a browser would not show. Text a reader cannot
-// see is not part of the page, and it is where a page would put text meant
-// only for a program.
-func hidden(n *html.Node) bool {
-	if hasAttr(n, "hidden") || strings.EqualFold(strings.TrimSpace(attr(n, "aria-hidden")), "true") {
-		return true
-	}
-	style := attr(n, "style")
-	if style == "" {
-		return false
-	}
-	style = strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
-		}
-		return unicode.ToLower(r)
-	}, style)
-	return strings.Contains(style, "display:none") || strings.Contains(style, "visibility:hidden")
-}
-
-// prune removes the elements that are not text a reader sees: scripts,
-// styles, navigation, forms, frames, and hidden nodes.
-func prune(root *html.Node) {
-	var drop []*html.Node
-	walk(root, func(n *html.Node) bool {
-		role := strings.ToLower(strings.TrimSpace(attr(n, "role")))
-		if dropTags[n.DataAtom] || n.Namespace != "" || role == "navigation" || role == "search" || hidden(n) {
-			drop = append(drop, n)
-			return false
-		}
-		return true
-	})
-	for _, n := range drop {
-		if n.Parent != nil {
-			n.Parent.RemoveChild(n)
-		}
-	}
 }
 
 // textOf is the text under n, as it is.

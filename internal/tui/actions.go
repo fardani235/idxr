@@ -101,8 +101,20 @@ func editorArgs(getenv func(string) string, path string, line int) []string {
 	return append(fields, fmt.Sprintf("+%d", line), path)
 }
 
+// editorArgsTop is the editor command for a file that is opened at its top:
+// the editor and the path, with no line. It is for a file whose citation
+// names no line of the file: a paragraph or a chapter number is not one.
+func editorArgsTop(getenv func(string) string, path string) []string {
+	args := editorArgs(getenv, path, 1)
+	if args == nil {
+		return nil
+	}
+	// Drop the +line before the path.
+	return append(args[:len(args)-2:len(args)-2], path)
+}
+
 // editSource opens the file of the citation in the source view at its cited
-// line. The interface is suspended while the editor runs and resumes when it
+// line, or at its top when the citation names no line of the file. The interface is suspended while the editor runs and resumes when it
 // exits. Everything that stops it is said in the view, which stays open.
 func (a *App) editSource() tea.Cmd {
 	hit := a.src.hit
@@ -112,7 +124,8 @@ func (a *App) editSource() tea.Cmd {
 		a.setFlash(flashAsking)
 		return nil
 	}
-	if hit.Kind == string(extract.KindPDF) || hit.Page > 0 {
+	kind := sourceKind(hit)
+	if kind == extract.KindPDF {
 		a.setFlash(flashPDF)
 		return nil
 	}
@@ -129,7 +142,14 @@ func (a *App) editSource() tea.Cmd {
 		a.setFlash("the file is gone: " + hit.Path)
 		return nil
 	}
-	args := editorArgs(a.env.Getenv, filepath.Join(a.rootPath, rel), hit.FirstLine)
+	var args []string
+	switch kind {
+	case extract.KindMarkdown, extract.KindText:
+		args = editorArgs(a.env.Getenv, filepath.Join(a.rootPath, rel), hit.FirstLine)
+	default:
+		// HTML, DOCX, EPUB: the locator names no line of the file.
+		args = editorArgsTop(a.env.Getenv, filepath.Join(a.rootPath, rel))
+	}
 	if args == nil {
 		a.setFlash(flashNoEditor)
 		return nil

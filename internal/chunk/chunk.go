@@ -1,5 +1,6 @@
 // Package chunk splits extracted text into citable chunks. Structure decides
-// the boundaries first (a Markdown heading, a PDF page) and size second.
+// the boundaries first (a Markdown or HTML heading, a PDF page, a DOCX
+// paragraph, an EPUB chapter) and size second.
 package chunk
 
 import (
@@ -21,6 +22,14 @@ const MaxCodeLangs = 8
 // FirstLine and LastLine are 1-based line numbers. For PDF, Page is the
 // 1-based page number and the character range is relative to that page's
 // extracted text. Offsets count Unicode characters; CharEnd is exclusive.
+//
+// The other kinds use the same fields. A text file and an HTML file are cut
+// like Markdown, from their canonical text: one section for a text file, one
+// for each heading of an HTML file. A DOCX file is too, with one section for
+// each paragraph that has text; its canonical text holds one line for each
+// paragraph, so FirstLine and LastLine are the paragraph number. An EPUB is
+// cut like a PDF: Page is the chapter number and the character range is
+// relative to the chapter's text.
 //
 // Section names the section the passage was cut from, counted from 1 within
 // the file. A Markdown section is one heading's text, and the sections that
@@ -91,6 +100,43 @@ func MarkdownLimit(src string, sections []extract.Section, s settings.Settings, 
 				}
 			}
 			chunks = append(chunks, c)
+		}
+		if overLimit(chunks, maxChunks) {
+			return nil, true
+		}
+	}
+	return chunks, false
+}
+
+// DocumentLimit chunks the canonical text of a text, HTML, or DOCX file at
+// its sections, in the same way and with the same bound as MarkdownLimit: a
+// passage never holds text of two sections, a section larger than a passage
+// is cut into overlapping ones, and a section of white space produces
+// nothing. The line numbers and character offsets are those of the
+// canonical text.
+func DocumentLimit(doc extract.Document, s settings.Settings, maxChunks int) (chunks []Chunk, more bool) {
+	return MarkdownLimit(doc.Text, doc.Sections, s, maxChunks)
+}
+
+// UnitsLimit chunks the texts of the units of a file that is numbered by
+// unit, the chapters of an EPUB, with the same bound as MarkdownLimit. Page
+// is the 1-based number of the unit and the character range is relative to
+// its text. A unit of white space produces nothing and keeps its number;
+// any other unit is cut, however short it is.
+func UnitsLimit(units []string, s settings.Settings, maxChunks int) (chunks []Chunk, more bool) {
+	for i, unit := range units {
+		if strings.TrimSpace(unit) == "" {
+			continue
+		}
+		for w := range windows(unit, s.ChunkMaxChars, s.ChunkOverlap, room(chunks, maxChunks)) {
+			chunks = append(chunks, Chunk{
+				Ordinal:   len(chunks),
+				Section:   i + 1,
+				Text:      unit[w.byteStart:w.byteEnd],
+				Page:      i + 1,
+				CharStart: w.runeStart,
+				CharEnd:   w.runeEnd,
+			})
 		}
 		if overLimit(chunks, maxChunks) {
 			return nil, true

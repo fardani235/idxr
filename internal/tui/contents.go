@@ -638,8 +638,9 @@ func (a *App) askAbout(n *contents.Node) tea.Cmd {
 }
 
 // openContentsSource opens the source view on a file or a section of the
-// tree: a section at its lines, a Markdown file at its first section, and a
-// PDF at its first page. A file the index recorded no text for has nothing
+// tree: a section at its lines, a Markdown file at its first section, a PDF
+// at its first page, an EPUB at its first chapter, and a text, HTML, or
+// DOCX file at its top. A file the index recorded no text for has nothing
 // to show, and its status is said instead.
 func (a *App) openContentsSource(n *contents.Node) tea.Cmd {
 	file := n
@@ -658,7 +659,8 @@ func (a *App) openContentsSource(n *contents.Node) tea.Cmd {
 	switch {
 	case n.Type == contents.Section:
 		hit.HeadingPath, hit.FirstLine, hit.LastLine = n.Heading, n.FirstLine, n.LastLine
-	case file.Kind == string(extract.KindPDF):
+	case file.Kind == string(extract.KindPDF), file.Kind == string(extract.KindEPUB):
+		// The first page, or the first chapter.
 		hit.Page = 1
 	case len(file.Children) > 0:
 		first := file.Children[0]
@@ -677,7 +679,8 @@ func (a *App) openContentsSource(n *contents.Node) tea.Cmd {
 }
 
 // buildContentsSource shows the file of a contents entry as it is now, with
-// the lines of the section marked, or the first page of a PDF. It is not a
+// the lines of the section marked, the first page of a PDF, the first
+// chapter of an EPUB, or the top of a text, HTML, or DOCX file. It is not a
 // citation: no hash is compared and no passage text is looked for, so there
 // is no notice that a citation is stale. The file is opened through the
 // folder root, so a path from the index cannot reach outside the folder.
@@ -728,7 +731,7 @@ func (a *App) contentsView() string {
 	case m.errText != "":
 		say(th.fail.Render, m.errText)
 	case m.tree == nil || m.tree.Files == 0:
-		say(th.dim.Render, "The index holds no file. Run idxr index, or press ctrl+r in the chat, once the folder holds Markdown or PDF files.")
+		say(th.dim.Render, "The index holds no file. Run idxr index, or press ctrl+r in the chat, once the folder holds Markdown, PDF, text, HTML, DOCX, or EPUB files.")
 	case len(m.rows) == 0:
 		clear := "esc clears the search line."
 		if !m.typing {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"idxr/internal/chunk"
 	"idxr/internal/extract"
 	"idxr/internal/index"
+	locate "idxr/internal/locator"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 )
@@ -161,7 +163,8 @@ func (v *sourceView) bodyHeight(w, h int) int {
 
 // heading is the heading path of the section the passage sits in, as the
 // title names it. A passage that names no section has its own heading path,
-// which is the same thing. A PDF page has no heading. It is not named for a
+// which is the same thing. A PDF page, a paragraph of a Word document, and
+// a chapter of an EPUB have no heading. It is not named for a
 // stale citation: the file changed, and the view shows the passage as it was
 // indexed, not the section.
 func (v *sourceView) heading() string {
@@ -248,8 +251,10 @@ const minHeadingWidth = 8
 // with no section has no place to name.
 func (v *sourceView) header(w int) string {
 	h := v.hit
-	loc := locator(h)
-	if h.Page > 0 && h.Pages > 0 {
+	// A locator that names a heading gives way like a heading does: it is
+	// shortened to half the title, and its character range is kept.
+	loc := shortLocator(h, max(w/2, minHeadingWidth))
+	if sourceKind(h) == extract.KindPDF && h.Page > 0 && h.Pages > 0 {
 		loc = fmt.Sprintf("page %d of %d", h.Page, h.Pages)
 	}
 	path := safetext.Line(h.Path)
@@ -264,7 +269,8 @@ func (v *sourceView) header(w int) string {
 	if rest != "" {
 		tail = " · " + rest
 	}
-	heading := strings.TrimSpace(safetext.Line(v.heading()))
+	// A heading the locator already names is not named a second time.
+	heading := strings.TrimSpace(safetext.Line(locate.Beside(h.Kind, v.heading())))
 	if room := w - width(path+" · "+tail); heading != "" && room >= minHeadingWidth {
 		return path + " · " + elideMiddle(heading, room) + tail
 	}
@@ -423,7 +429,8 @@ func contentHash(data []byte) string {
 const storedBanner = "From a stored conversation: the passage was not kept, so this is the file as it is now. The cited place may have moved since the answer was written."
 
 // buildStoredSource shows the file of a stored citation as it is now, with
-// the cited lines marked, or the cited page of a PDF. The file is opened
+// the cited lines or paragraphs marked, at the cited heading of an HTML
+// file, or the cited page of a PDF or chapter of an EPUB. The file is opened
 // through the folder root, like any citation's, so a path from the store
 // cannot reach outside the indexed folder.
 func buildStoredSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int) sourceData {
@@ -443,10 +450,101 @@ type placeTexts struct {
 	banner, gone, short string
 }
 
-// buildPlaceSource shows the file of hit as it is now: a Markdown file with
-// the lines from FirstLine to LastLine marked, or the text of page Page of a
-// PDF, from the cached OCR text of the file's current content when the page
-// was recognized by OCR. Nothing else is compared with the index.
+// sourceKind is the kind a hit is shown as: its own, or, for a hit of no
+// kind this build knows, as a citation stored before kinds were told apart,
+// a PDF when it names a page and Markdown otherwise.
+func sourceKind(h search.Hit) extract.Kind {
+	switch k := extract.Kind(h.Kind); k {
+	case extract.KindMarkdown, extract.KindPDF, extract.KindText, extract.KindHTML, extract.KindDOCX, extract.KindEPUB:
+		return k
+	}
+	if h.Page > 0 {
+		return extract.KindPDF
+	}
+	return extract.KindMarkdown
+}
+
+// canon is the canonical text of a file as the source view shows it: the
+// text the index cut its passages from, extracted again from the bytes.
+type canon struct {
+	text string
+	// numbered says the lines carry numbers a locator names: the lines of
+	// a Markdown or text file, and the paragraphs of a Word document. The
+	// text of an HTML file and of a chapter has lines of its own, which
+	// are not lines of the file, and shows none.
+	numbered bool
+	// unit is what a numbered line is called: "lines" or "paragraphs".
+	unit string
+	// sections are the sections of an HTML file.
+	sections []extract.Section
+}
+
+// canonical extracts the text of data the way the indexer does for the
+// kind: the file itself for Markdown and text, the canonical text of an
+// HTML file or a Word document, and chapter page of an EPUB. A PDF is not
+// read here. The error is one clean sentence part, as errText writes it.
+func canonical(kind extract.Kind, data []byte, page int) (canon, error) {
+	switch kind {
+	case extract.KindHTML:
+		doc, err := extract.HTML(data, index.MaxChunksPerFile)
+		if err != nil {
+			return canon{}, err
+		}
+		return canon{text: doc.Text, sections: doc.Sections}, nil
+	case extract.KindDOCX:
+		doc, err := extract.DOCX(data)
+		if err != nil {
+			return canon{}, err
+		}
+		return canon{text: doc.Text, numbered: true, unit: "paragraphs"}, nil
+	case extract.KindEPUB:
+		chapters, err := extract.EPUB(data)
+		if err != nil {
+			return canon{}, err
+		}
+		if page < 1 || page > len(chapters) {
+			return canon{}, fmt.Errorf("the book has no chapter %d", page)
+		}
+		return canon{text: chapters[page-1]}, nil
+	}
+	if !utf8.Valid(data) {
+		return canon{}, errNotUTF8
+	}
+	return canon{text: string(data), numbered: true, unit: "lines"}, nil
+}
+
+var errNotUTF8 = errors.New("not UTF-8 text")
+
+// lines are the lines of the text, numbered when the kind numbers them.
+func (c canon) lines() []srcLine {
+	if c.numbered {
+		return numberedLines(c.text, 1)
+	}
+	return plainLines(c.text)
+}
+
+// lineOfChar is the index of the line of text that holds character n.
+func lineOfChar(text string, n int) int {
+	line, count := 0, 0
+	for _, r := range text {
+		if count == n {
+			break
+		}
+		if r == '\n' {
+			line++
+		}
+		count++
+	}
+	return line
+}
+
+// buildPlaceSource shows the file of hit as it is now: a Markdown or text
+// file with the lines from FirstLine to LastLine marked, a Word document
+// with those paragraphs marked, an HTML file at its heading, the chapter
+// Page of an EPUB, or the text of page Page of a PDF, from the cached OCR
+// text of the file's current content when the page was recognized by OCR.
+// Nothing else is compared with the index, and no character range is
+// marked: the place holds none.
 func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int, texts placeTexts) sourceData {
 	d := sourceData{id: id}
 	gone := func(why string) sourceData {
@@ -457,16 +555,12 @@ func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtract
 	if texts.banner != "" {
 		banner = []string{texts.banner}
 	}
-	isPDF := hit.Kind == string(extract.KindPDF) || hit.Page > 0
-	limit := int64(index.MaxMarkdownBytes)
-	if isPDF {
-		limit = index.MaxPDFBytes
-	}
-	data, _, err := index.ReadFile(root, hit.Path, limit)
+	kind := sourceKind(hit)
+	data, _, err := index.ReadFile(root, hit.Path, extract.MaxBytes(kind))
 	if err != nil {
 		return gone("This file can no longer be read.")
 	}
-	if isPDF {
+	if kind == extract.KindPDF {
 		page, perr := pdfPage(ctx, pdf, ocr, data, hit.Page)
 		if perr != nil {
 			return gone("The page text could not be extracted (" + errText(perr) + ").")
@@ -474,22 +568,45 @@ func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtract
 		d.indexed = sourceDoc{lines: plainLines(page), banner: banner}
 		return d
 	}
-	if !utf8.Valid(data) {
+	c, err := canonical(kind, data, hit.Page)
+	switch {
+	case errors.Is(err, errNotUTF8):
 		return gone("This file is no longer UTF-8 text.")
+	case err != nil:
+		return gone("The text of this file could not be extracted (" + errText(err) + ").")
 	}
-	doc := sourceDoc{lines: numberedLines(string(data), 1), banner: banner}
-	marked := false
-	for i := range doc.lines {
-		n := doc.lines[i].num
-		if n >= hit.FirstLine && n <= hit.LastLine {
-			doc.lines[i].marked = true
-			if !marked {
-				doc.first, marked = i, true
+	doc := sourceDoc{lines: c.lines(), banner: banner}
+	switch {
+	case kind == extract.KindHTML:
+		// The place is the heading: the view opens there, and marks
+		// nothing, because the place names no range.
+		if hit.HeadingPath != "" {
+			found := false
+			for _, sec := range c.sections {
+				if sec.Path() == hit.HeadingPath {
+					doc.first = strings.Count(c.text[:sec.Start], "\n")
+					found = true
+					break
+				}
+			}
+			if !found && texts.short != "" {
+				doc.banner = append(doc.banner, "The cited heading is no longer in the file.")
 			}
 		}
-	}
-	if !marked && texts.short != "" {
-		doc.banner = append(doc.banner, texts.short)
+	case c.numbered:
+		marked := false
+		for i := range doc.lines {
+			n := doc.lines[i].num
+			if n >= hit.FirstLine && n <= hit.LastLine {
+				doc.lines[i].marked = true
+				if !marked {
+					doc.first, marked = i, true
+				}
+			}
+		}
+		if !marked && texts.short != "" {
+			doc.banner = append(doc.banner, strings.Replace(texts.short, "lines", c.unit, 1))
+		}
 	}
 	doc.section = doc.first
 	d.indexed = doc
@@ -498,11 +615,8 @@ func buildPlaceSource(ctx context.Context, root *os.Root, pdf extract.PDFExtract
 
 func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, ocr ocrLookup, hit search.Hit, id int) sourceData {
 	d := sourceData{id: id}
-	limit := int64(index.MaxMarkdownBytes)
-	if hit.Kind == string(extract.KindPDF) {
-		limit = index.MaxPDFBytes
-	}
-	data, _, err := index.ReadFile(root, hit.Path, limit)
+	kind := sourceKind(hit)
+	data, _, err := index.ReadFile(root, hit.Path, extract.MaxBytes(kind))
 	if err != nil {
 		d.stale = true
 		d.indexed = storedDoc(hit, "This file can no longer be read. Showing the passage as it was indexed.")
@@ -511,7 +625,7 @@ func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, o
 	hash := contentHash(data)
 	changed := hash != hit.FileHash
 
-	if hit.Kind == string(extract.KindPDF) {
+	if kind == extract.KindPDF {
 		// A page recognized by OCR is shown from its cached text, which the
 		// stored range must reproduce, as pdftotext's text must otherwise.
 		if !changed && ocr != nil {
@@ -538,22 +652,49 @@ func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, o
 			cur.banner = []string{"The current file has no readable page " + itoa(hit.Page) + " (" + errText(perr) + ")."}
 		} else {
 			cur.lines = plainLines(page)
-			markFound(&cur, page, hit.Text, false)
+			markFound(&cur, page, hit.Text, "")
 		}
 		d.current = &cur
 		return d
 	}
 
-	if !utf8.Valid(data) {
+	// Every other kind is shown from its canonical text, extracted again
+	// from the bytes just read. The kind decides how before anything else
+	// is asked of the bytes: an archive is not UTF-8 text.
+	c, err := canonical(kind, data, hit.Page)
+	if err != nil {
 		d.stale = true
-		d.indexed = storedDoc(hit, "This file is no longer UTF-8 text. Showing the passage as it was indexed.")
+		switch {
+		case errors.Is(err, errNotUTF8):
+			d.indexed = storedDoc(hit, "This file is no longer UTF-8 text. Showing the passage as it was indexed.")
+		case !changed:
+			d.stale = false
+			d.indexed = storedDoc(hit, "The text of this file could not be extracted again ("+errText(err)+"). Showing the passage as it was indexed.")
+		default:
+			d.indexed = storedDoc(hit, "This file changed since it was indexed. Showing the passage as it was indexed.")
+			d.current = &sourceDoc{banner: []string{"The text of the current file cannot be extracted (" + errText(err) + ")."}}
+		}
 		return d
 	}
-	src := string(data)
 	if !changed {
 		// The hash matches; the stored range must reproduce the stored text.
-		if got, ok := chunk.SliceChars(src, hit.CharStart, hit.CharEnd); ok && got == hit.Text {
-			d.indexed = sourceDoc{lines: numberedLines(src, 1)}
+		if got, ok := chunk.SliceChars(c.text, hit.CharStart, hit.CharEnd); ok && got == hit.Text {
+			if !c.numbered {
+				// The canonical text of an HTML file or of a chapter: the
+				// range is marked, and the view opens at the top of the
+				// section when the passage is on screen from there.
+				doc := sourceDoc{lines: c.lines()}
+				markRange(&doc, c.text, hit.CharStart, hit.CharEnd)
+				switch {
+				case kind == extract.KindEPUB:
+					doc.section = 0 // a chapter is a section
+				case hit.HasSection() && hit.SectionCharStart >= 0 && hit.SectionCharStart <= hit.CharStart:
+					doc.section = min(lineOfChar(c.text, hit.SectionCharStart), doc.first)
+				}
+				d.indexed = doc
+				return d
+			}
+			d.indexed = sourceDoc{lines: c.lines()}
 			for i := range d.indexed.lines {
 				n := d.indexed.lines[i].num
 				d.indexed.lines[i].marked = n >= hit.FirstLine && n <= hit.LastLine
@@ -570,8 +711,14 @@ func buildSource(ctx context.Context, root *os.Root, pdf extract.PDFExtractor, o
 	}
 	d.stale = true
 	d.indexed = storedDoc(hit, "This file changed since it was indexed. Showing the passage as it was indexed.")
-	cur := sourceDoc{lines: numberedLines(src, 1)}
-	markFound(&cur, src, hit.Text, true)
+	cur := sourceDoc{lines: c.lines()}
+	switch kind {
+	case extract.KindEPUB:
+		cur.banner = []string{fmt.Sprintf("Current text of chapter %d. The file changed since it was indexed, so the cited passage may have moved.", hit.Page)}
+	case extract.KindHTML:
+		cur.banner = []string{"Current text of the file. The file changed since it was indexed, so the cited passage may have moved."}
+	}
+	markFound(&cur, c.text, hit.Text, c.unit)
 	d.current = &cur
 	return d
 }
@@ -584,12 +731,14 @@ func errText(err error) string {
 }
 
 // storedDoc shows the chunk text kept in the index, numbered with the lines
-// it had when it was indexed.
+// or the paragraph it had when it was indexed. The text of a PDF page, an
+// HTML file, and a chapter has no numbers to show.
 func storedDoc(hit search.Hit, banner string) sourceDoc {
 	doc := sourceDoc{banner: []string{banner}}
-	if hit.Page > 0 {
+	switch sourceKind(hit) {
+	case extract.KindPDF, extract.KindHTML, extract.KindEPUB:
 		doc.lines = plainLines(hit.Text)
-	} else {
+	default:
 		doc.lines = numberedLines(hit.Text, hit.FirstLine)
 	}
 	for i := range doc.lines {
@@ -616,8 +765,10 @@ func pdfDoc(page string, err error, hit search.Hit) (sourceDoc, bool) {
 }
 
 // markFound marks the passage in the current text when it is still there
-// word for word, and says so; otherwise it says the passage is gone.
-func markFound(doc *sourceDoc, text, passage string, numbered bool) {
+// word for word, and says so; otherwise it says the passage is gone. unit
+// is what the numbers of the text are called, "lines" or "paragraphs", and
+// "" for a text without numbers.
+func markFound(doc *sourceDoc, text, passage string, unit string) {
 	at := strings.Index(text, passage)
 	if at < 0 || strings.TrimSpace(passage) == "" {
 		doc.banner = append(doc.banner, "Current file text. The cited passage is no longer in the file in the form it was indexed.")
@@ -625,13 +776,13 @@ func markFound(doc *sourceDoc, text, passage string, numbered bool) {
 	}
 	start := utf8.RuneCountInString(text[:at])
 	markRange(doc, text, start, start+utf8.RuneCountInString(passage))
-	if numbered && len(doc.lines) > 0 {
+	if unit != "" && len(doc.lines) > 0 {
 		last := doc.first
 		for i := doc.first; i < len(doc.lines) && doc.lines[i].marked; i++ {
 			last = i
 		}
-		doc.banner = append(doc.banner, fmt.Sprintf("Current file text. The cited passage is unchanged and is now at lines %d–%d.",
-			doc.lines[doc.first].num, doc.lines[last].num))
+		doc.banner = append(doc.banner, fmt.Sprintf("Current file text. The cited passage is unchanged and is now at %s %d–%d.",
+			unit, doc.lines[doc.first].num, doc.lines[last].num))
 	}
 }
 

@@ -523,7 +523,7 @@ func sessionText(s conversation.Session, exchanges []conversation.Exchange, orph
 			if j == 0 {
 				b.WriteString("\n")
 			}
-			b.WriteString(citationLine(citationDocument{Number: c.Number, Path: c.Path, Locator: c.Locator(), Heading: c.Heading}) + "\n")
+			b.WriteString(citationLine(citationDocument{Number: c.Number, Path: c.Path, Locator: c.Locator(), Heading: c.Heading, kind: c.Kind}) + "\n")
 		}
 	}
 	return b.String()

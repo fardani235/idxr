@@ -682,6 +682,81 @@ func TestReadCost(t *testing.T) {
 	t.Logf("a small Markdown file costs %d MiB, a small PDF %d MiB", (&Indexer{}).readCost(md)>>20, (&Indexer{}).readCost(pdf)>>20)
 }
 
+// document-formats: the charge of a text, HTML, DOCX, or EPUB file covers
+// its bytes and everything reading it can hold, whatever its size: the
+// decoded text and the tree of an HTML file, the directory and the parts of
+// an archive, and the records made from them.
+func TestReadCostOfDocumentKinds(t *testing.T) {
+	ix := &Indexer{}
+	const size = 10
+	allow := int64(size + growSlack + 1)
+	// A text file is charged as the Markdown file it could be.
+	md := ix.readCost(extract.File{Kind: extract.KindMarkdown, Size: size})
+	if got := ix.readCost(extract.File{Kind: extract.KindText, Size: size}); got != md {
+		t.Fatalf("text cost %d, markdown cost %d", got, md)
+	}
+	// HTML: the bytes, the decoded text four times (itself, the copy made
+	// before the parse, the tokenizer's token, the text of the tree), the
+	// node and attribute records, the canonical text, and the records of a
+	// file with sections.
+	decoded := 4*allow + 1024
+	wantHTML := 4*decoded + min(3*extract.MaxHTMLNodes, decoded)*htmlNodeBytes +
+		2*min(extract.MaxHTMLAttrs, decoded/2)*htmlAttrBytes + min(decoded, extract.MaxDocumentText)
+	if got := htmlCost(allow); got != wantHTML {
+		t.Fatalf("htmlCost %d, want %d", got, wantHTML)
+	}
+	if got := ix.readCost(extract.File{Kind: extract.KindHTML, Size: size}); got != 2*allow+wantHTML+MaxHeadingBytesPerFile+chunkReserve+markdownReserve {
+		t.Fatalf("html cost %d", got)
+	}
+	// The decoded text is charged up to its limit and no further.
+	if htmlCost(1<<40) != htmlCost(extract.MaxDocumentBytes) || htmlCost(extract.MaxDocumentBytes) <= htmlCost(1<<20) {
+		t.Fatalf("htmlCost is not capped at the size limit: %d, %d", htmlCost(1<<40), htmlCost(extract.MaxDocumentBytes))
+	}
+	if htmlCost(extract.MaxDocumentBytes) < 4*extract.MaxHTMLDecoded {
+		t.Fatal("an HTML file at its limit is not charged its decoded text")
+	}
+	// Archives: the bytes, the directory, the part being read, which a
+	// small archive can expand to the whole budget of, and what is made
+	// from it.
+	part := int64(extract.MaxArchiveXMLBytes)
+	if got := archiveCost(allow); got != 2*allow+min(allow/46+1, extract.MaxArchiveEntries)*zipEntryBytes {
+		t.Fatalf("archiveCost %d", got)
+	}
+	if got := archiveCost(1 << 40); got != 2*extract.MaxZipDirectoryBytes+extract.MaxArchiveEntries*zipEntryBytes {
+		t.Fatalf("archiveCost of a large archive %d", got)
+	}
+	if got := ix.readCost(extract.File{Kind: extract.KindDOCX, Size: size}); got != 2*allow+archiveCost(allow)+part+part+xmlTokenReserve+docxReserve+chunkReserve {
+		t.Fatalf("docx cost %d", got)
+	}
+	if got := ix.readCost(extract.File{Kind: extract.KindEPUB, Size: size}); got != 2*allow+archiveCost(allow)+part+htmlCost(part)+part+xmlTokenReserve+epubReserve+chunkReserve {
+		t.Fatalf("epub cost %d", got)
+	}
+	// Each kind is read up to its own limit, and charged at least that.
+	for kind, limit := range map[extract.Kind]int64{
+		extract.KindText: extract.MaxDocumentBytes, extract.KindHTML: extract.MaxDocumentBytes,
+		extract.KindDOCX: extract.MaxDOCXBytes, extract.KindEPUB: extract.MaxEPUBBytes,
+	} {
+		f := extract.File{Kind: kind, Size: 1 << 40}
+		if got := ix.readAllow(f); got != limit || readLimit(kind) != limit {
+			t.Errorf("%s: allow %d, limit %d, want %d", kind, got, readLimit(kind), limit)
+		}
+		if c := ix.readCost(f); c < 2*limit {
+			t.Errorf("%s at its limit costs %d, less than its bytes twice", kind, c)
+		}
+		small := extract.File{Kind: kind, Size: 0}
+		if c := ix.readCost(small); c <= ix.readAllow(small) {
+			t.Errorf("an empty %s file costs %d", kind, c)
+		}
+	}
+	// A plain text file shares the budget like a Markdown file.
+	if c := ix.readCost(extract.File{Kind: extract.KindText, Size: extract.MaxDocumentBytes}); 2*c > readBudget {
+		t.Fatalf("a text file at its limit costs %d, more than half the budget", c)
+	}
+	for _, kind := range []extract.Kind{extract.KindHTML, extract.KindDOCX, extract.KindEPUB} {
+		t.Logf("a small %s file costs %d MiB", kind, ix.readCost(extract.File{Kind: kind, Size: size})>>20)
+	}
+}
+
 // A file is read into one buffer of its size. One that holds more than its
 // size is read into a second buffer of the limit, and one that holds more
 // than the limit is too large.

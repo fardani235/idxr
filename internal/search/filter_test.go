@@ -111,7 +111,7 @@ func TestParseRefuses(t *testing.T) {
 		in, field string
 		says      []string
 	}{
-		{"kind:doc pricing", "kind", []string{`kind:"doc"`, "markdown, md, or pdf"}},
+		{"kind:doc pricing", "kind", []string{`kind:"doc"`, "markdown, md, pdf, text, txt, html, docx, or epub"}},
 		{"after:2026-1-1 pricing", "after", []string{`after:"2026-1-1"`, "YYYY-MM-DD"}},
 		{"before:01/02/2026 pricing", "before", []string{`before:"01/02/2026"`, "YYYY-MM-DD"}},
 		{"after:2026-02-30 pricing", "after", []string{"2026-02-30"}},

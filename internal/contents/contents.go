@@ -55,8 +55,9 @@ type Node struct {
 	Files    int
 	Sections int
 
-	// Kind, Status, and Pages are a file's: "markdown" or "pdf", the status
-	// the index recorded, and the page count of a PDF.
+	// Kind, Status, and Pages are a file's: "markdown", "pdf", "text",
+	// "html", "docx", or "epub", the status the index recorded, and the
+	// page count of a PDF.
 	Kind   string
 	Status string
 	Pages  int
@@ -176,8 +177,8 @@ func StatusText(status string) string {
 func (n *Node) Readable() bool { return n.Type == File && n.Status == index.StatusOK }
 
 // Count is what a row says after its name: a folder's files and sections, a
-// file's sections or pages or the status that explains why it has none, and
-// a section's lines.
+// file's sections or pages, "document" for a readable file of another kind,
+// or the status that explains why it has none, and a section's lines.
 func (n *Node) Count() string {
 	switch n.Type {
 	case Folder:
@@ -188,6 +189,10 @@ func (n *Node) Count() string {
 			return StatusText(n.Status)
 		case n.Kind == "pdf":
 			return plural(n.Pages, "page", "pages")
+		case n.Kind != "markdown" && n.Kind != "":
+			// A text, HTML, DOCX, or EPUB file has no sections in the
+			// outline: it is one document.
+			return "document"
 		}
 		return plural(len(n.Children), "section", "sections")
 	}

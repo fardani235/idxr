@@ -248,6 +248,271 @@ font-only vs text encryption/deep chapters, crafted zip directories/entries,
 stored citations for all four kinds, large source views above 16 MiB, legacy
 empty-kind locator behavior, filter errors, and peak memory.
 
+## Decisions made during apply
+
+These were decided while implementing, where the design was silent or where
+reading the libraries and testing against them showed it to be wrong. Each is
+covered by tests.
+
+### A1. The HTML rules are one package
+
+The web source's rules were unexported in `internal/web`, which the extractor
+cannot import without taking the fetcher with it. They moved, unchanged, to
+`internal/htmlrules` (`DropTags`, `BlockTags`, `Formatting`, `TooManyTokens`,
+`Measure`, `Walk`, `Hidden`, `Dropped`, `Prune`), and `internal/web` names
+them from there. A saved page and a fetched page are read by the same code.
+
+### A2. The canonical text of HTML is plain text, not Markdown
+
+The proposal says "Markdown-like"; D2 says headings come from the elements and
+the text is never parsed again. The second is what is built: the canonical
+text holds no syntax. Blocks are separated by an empty line, list items and
+table rows by a line break, table cells by ` | `, `br` is a line break, and
+the text of `pre` is kept. A heading is a block of one line. A section starts
+at its heading and ends where its text ends, so the white space between two
+sections belongs to neither. The text is written twice, once to learn its
+size, so the buffer is exactly the text.
+
+### A3. Character sets
+
+A declaration is looked for in the head, up to 64 KiB, with the tokenizer, so
+one inside a script or a comment is text; and in an XML declaration at the
+start, for XHTML. A declared UTF-16 without a byte order mark is read as
+UTF-8, as a browser does: the declaration was readable as ASCII. Decoding
+runs twice, once to learn the size, so no buffer grows.
+
+### A4. The archive preflight walks the directory, and trusts no count
+
+D4 has the preflight read the entry count and directory size from the end
+record. `archive/zip` does not stop at the declared count: it reads directory
+entries from the declared offset for as long as they parse, and compares the
+count modulo 65,536 afterwards. An archive that declares 3 entries and holds
+100,000 would pass a check of the declared numbers. So the preflight walks
+the entries itself and requires that exactly the declared number of them end
+exactly where the end record begins. To leave `archive/zip` no choice of its
+own, the layout is held to the plain one: the end record is the last one in
+the file and its comment ends the file; there are no bytes in front of the
+archive or between the directory and its end record; one disk; and when the
+ZIP64 record is used only because of a directory of exactly 0xffff bytes,
+both records must agree. Anything else is `unreadable`. After opening, the
+number of entries is compared with the preflight's once more. A fuzz test
+holds the two parsers to the same count.
+
+Three more rules of the archive reader: a part whose name two entries have
+is not read (readers disagree about which one counts); an entry flagged as
+encrypted is refused; and a part is read into one buffer of the size it
+declares, which is within the budget, and is refused when it holds more or
+less. What is read is taken from the budget each time, so a spine that names
+one large chapter many times stops at the budget.
+
+### A5. The size of the tree is decided before the parse
+
+D2 has the web source's `tooManyTokens` precheck bound the tree before the
+parse and `measure` check it after. An independent review of this change
+found the precheck unsound: three kinds of page pass it and parse to
+millions of nodes from a few kilobytes, hundreds of mebibytes before the
+tree is measured.
+
+- A formatting element (`a`, `b`, `i`, `font`, and ten more) that is open
+  when a block ends is made again in every block that follows. The precheck
+  charges for the open ones, but whether one is open is decided by the whole
+  tree construction: a tag that closes itself (`<b x/>`) is open to the
+  parser and was not charged, and an end tag the parser ignores, because an
+  element such as `select`, `object`, or a table cell stands between,
+  was counted as closing it.
+- An end tag makes a node in two cases, `</br>` and `</p>` with no paragraph
+  open, and end tags were not counted at all.
+- Inside `svg` and `math` the parser reads the text of a `title` or a
+  `script` as markup, and a CDATA section as text; a tokenizer run
+  beforehand does not.
+
+No count can follow the tree construction, so the page is changed instead.
+One pass over the tokens, `prepareHTML`, rewrites every formatting tag as an
+unknown element with its attributes kept (so a hidden one still hides its
+text) and every `svg` and `math` tag as an unknown element that the text
+writer drops. The parser then has no formatting element to make again,
+never enters foreign content, and reads exactly the tokens the pass read.
+Two things the parser did for formatting elements are done by the pass
+instead, both found by a second review of the rewriting. A new `a` or
+`nobr` closes the one that is open, so a page of anchors that are never
+closed does not nest past what the parser accepts. And a formatting element
+that is hidden (`hidden`, `aria-hidden`, an inline `display:none` or
+`visibility:hidden`, or a navigation role) hides, in a browser, every block
+after it until it is closed, because the parser makes it again in each;
+the rewritten element would hide only its own block, and the rest would be
+indexed, which is the text meant only for a program that the hidden rule
+exists to keep out. The pass therefore writes nothing from such a start tag
+to the end tag that closes it when the tags between are closed in order,
+and nothing to the end of the page when they are not or the end tag never
+comes. That hides at least what a browser hides, and more on a page that is
+not well nested; a fuzz target holds the text to the words a browser shows.
+
+The pass counts every token that makes a node: a start tag, a run of text,
+a comment, a doctype, `</br>`, and a `</p>` that closes no counted
+paragraph. The end tags that make no node are held to `MaxHTMLNodes` too:
+the parser looks through its open elements for each, and a page of nothing
+but end tags took minutes. A start tag makes at most three nodes (a table cell with the row
+and the body it implies), so a page of at most `MaxHTMLNodes` counted tokens
+parses to at most three times that, which is what the memory charge
+reserves; `measure` then holds the tree itself to `MaxHTMLNodes`. The bound
+is tested on the pages of the review, on 6,000 random pages of every kind
+of tag the parser treats specially, and by a fuzz target. The precheck of
+the web source is no longer called here. The text is unchanged by the
+rewriting: formatting elements never start a block.
+
+Two limits on attributes were added, because the tokenizer keeps a record
+and a name for every attribute of the tag it is reading and the tree keeps a
+record for each: `MaxHTMLAttrs` (400,000 for a document) and
+`MaxHTMLTagAttrs` (10,000 for one element), counted from the bytes of each
+start tag before the tokenizer reads it, by a function that reads a tag as
+the tokenizer does and is tested and fuzzed against it. The raw text of an
+element (`title`, `script`, and eight more) is not a tag whatever it begins
+with and is not read ahead, so the work is in proportion to the page; the
+review found it quadratic before.
+
+The same pass closes self-closed elements of XHTML chapters (`<title/>`,
+`<div/>`), which the HTML parser would leave open; chapters with an empty
+self-closed title are common, and without this the title takes the chapter.
+
+The parser itself refuses more than 512 open elements, so a page nested
+deeper is `unreadable` before `MaxHTMLDepth` (1000) is reached; the check
+stays for a parser that allows more.
+
+### A6. Bounds on the XML parts
+
+`encoding/xml` builds the whole attribute list of a tag before returning it,
+and its `Token` keeps a record for every open element and for every
+namespace declaration of every open element, however often a tag repeats
+one. The review reached 709 MiB from a 63 KiB `.docx` of nested tags of
+nothing but declarations. The parts are therefore read with `RawToken`, and
+the reader keeps the open elements and the namespaces itself, within
+bounds: `MaxXMLDepth` (256 open elements), `MaxXMLTokenBytes` (1 MiB for one
+tag or one run of text, enforced by the reader the decoder pulls its bytes
+from), 1,024 namespace declarations in scope at once, and 256 bytes for an
+element name or a prefix. It checks that end tags match, and resolves the
+namespace of an element only as far as the three namespaces DOCX tells
+apart. A part that passes a bound is `unreadable`. A run of more than 1 MiB
+of text without any markup is refused with it; Word splits runs far below
+that.
+
+### A7. DOCX details
+
+Elements are matched by namespace, in the transitional and the strict form,
+whatever the prefix. A `w:p` inside an open paragraph is part of it. The
+`mc:Fallback` of an alternate content is skipped: it repeats its choice.
+`w:cr` is a break like `w:br`, and `w:noBreakHyphen` is a hyphen. A line
+break or another control character inside the text of a run is a space, so a
+paragraph is one line whatever the XML holds. A document without `w:body` is
+`unreadable`.
+
+### A8. EPUB details
+
+A spine with no chapter, because it is empty or because none of its items is
+a linear, non-navigation XHTML or HTML item, is `unreadable`. A spine item of
+another media type is not a chapter and has no number. Only the paths of
+chapters are resolved and checked: a manifest may name remote resources for
+other items. The manifest and the spine are each held to 10,000 items. Of two
+manifest items with one id the first counts. An `EncryptedData` is judged by
+its own `EncryptionMethod`, not by that of a key inside it; a chapter that
+the list names as an obfuscated font is scrambled text, and makes the book
+`unreadable`. An href that is not a URL, as a file name with a bare `%` is,
+names the entry of exactly that name, with nothing decoded, under the same
+rules. A chapter is
+decoded within `min(4 x its bytes + 1 KiB, MaxHTMLDecoded)`. A problem of a
+chapter names it: `chapter 3: ...`.
+
+### A9. Locators
+
+`internal/locator` writes every locator from a `Place`. A stored citation
+has no character range, so its locator is the heading (or `document`),
+`paragraph N`, or `chapter N` alone; the same holds for exports of stored
+conversations.
+
+A heading inside a locator is one clean line (`safetext.Line`): before this
+change a locator held numbers only and was written to the terminal as it
+was. The separate heading beside a locator is left out by the kind of the
+file (`locator.Beside`), not by comparing strings, so a Markdown heading
+that reads `line 3` is still written.
+
+The prompt sent to a model redacts the heading of a source. The locator of
+an HTML source holds the heading too, so the heading is redacted there
+(`locator.RedactHeading`), for the passage and for a section offered in its
+place; a locator that does not have the expected shape keeps nothing of the
+heading. The heading is redacted as the locator writes it, on one clean
+line, and not as the file has it: the review found that a value split in
+the file by an invisible character passes the scan and is whole again in
+the cleaned locator.
+
+In the rail and in the title of the source view, a locator that names a long
+heading is shortened in the heading; the character range stays whole.
+
+### A10. Source views
+
+`sourceKind` decides how a hit is shown: its kind, or, for a hit of no known
+kind, a PDF when it names a page and Markdown otherwise. The view of every
+kind but PDF is built from one canonical text, extracted again. A stored
+HTML citation whose heading is no longer in the page opens the page at its
+top and says so; a stored EPUB citation whose chapter is gone says so. The
+stale notice of a Word document says `paragraphs` where a text file's says
+`lines`.
+
+### A11. What reading is charged
+
+The charges are upper bounds over everything a file of the kind could hold,
+and the 1 MiB a file may grow by before it is read can expand to the whole
+archive budget. A small HTML file is charged about 176 MiB, a DOCX 138 MiB,
+and an EPUB the whole budget of 256 MiB, so files of these kinds are read
+one at a time among themselves; an HTML file or a DOCX still shares the
+budget with one Markdown file. Measured peaks of files built to hold the
+most are at most half of the charge. The README says so under Limits. A size-proportional charge would need the slack
+to be charged differently, and is a candidate for a later change.
+
+### A12. The fixture of an unsupported file
+
+`testdata/notes/todo.txt` was the fixture of a file that is skipped. It is
+now `todo.csv`, so the fixture folder still holds one, and its counts and
+recorded screens are unchanged. The setup screen's sentence about the folder
+names the six kinds; the recorded screens changed in those two lines only.
+
+### A13. Left as designed, and worth knowing
+
+- Hidden text is only what the web rules see: the `hidden` attribute,
+  `aria-hidden`, and inline styles. Text hidden by a class, and hidden text
+  of a Word run (`w:vanish`), is indexed. Sources are reference text to the
+  model, never instructions, as for every other kind.
+- The main part of a DOCX is `word/document.xml` by name, as D3 says, and not
+  the target of the package relationship. Word, LibreOffice, and pandoc
+  write that name.
+- An `unreadable` file is read again by every run, as before this change; a
+  damaged archive in the folder is therefore opened on each run.
+- An EPUB chapter is one section: its headings are text. `.htm` is not
+  indexed; the spec names `.html`.
+- The token check of the web source has the gaps of A5 for fetched pages: a
+  page built for it can parse to a tree far above the node limit before the
+  tree is measured and the page refused. It is bounded by the 5 MiB page
+  limit and by the one page a fetch holds at a time, and `idxr web` is not
+  changed here; it should take the same preparation in a change of its own.
+- `TestRecallIsMemoryOnly` in `internal/tui` failed intermittently on the
+  commit before this change too: it snapshotted the session store while a
+  save could still be finishing. It now waits for both exchanges to be saved
+  before taking the snapshot.
+
+### A14. Fixes from the implementation review
+
+- `contentCharset` searches the original string with ASCII-only case folding,
+  so a non-ASCII letter before `charset` cannot shift an offset or panic.
+- The heading writer propagates a heading text overflow to the document
+  writer, so oversized heading text is refused as `too_large` rather than
+  dropped or truncated.
+- The current-file view of a changed HTML citation carries the change notice
+  like the other document kinds.
+- The XML reader allows the `<` lookahead that ends a text run at exactly
+  `MaxXMLTokenBytes`, while a run or tag past the limit is still refused.
+- The EPUB manifest and spine item limits count duplicate and nonlinear
+  entries before those entries are skipped.
+- The `watch-mode` specification delta records watcher coverage for all four
+  new extensions.
+
 ## Risks / Trade-offs
 
 - **Archive bombs and malformed XML** -> preflight ZIP directory/entry caps

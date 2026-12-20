@@ -533,7 +533,7 @@ func TestFolderCheck(t *testing.T) {
 	b.write(filepath.Join(empty, ".hidden"), "note.md", pricingNote)
 	b.folder = empty
 	r = b.run()
-	want(t, r, CheckFolder, Warn, empty+", no Markdown or PDF files", "")
+	want(t, r, CheckFolder, Warn, empty+", no Markdown, PDF, text, HTML, DOCX, or EPUB files", "")
 	if !r.OK() {
 		t.Fatal("an empty folder is a failure")
 	}

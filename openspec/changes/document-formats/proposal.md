@@ -56,6 +56,8 @@ without changing the existing chunker, index schema, or model path.
   kind-aware locators.
 - `corpus-contents`: new file kinds appear in the outline and open in the
   source view at the top of the document or first chapter.
+- `watch-mode`: the watcher covers every indexed document extension, including
+  `.txt`, `.html`, `.docx`, and `.epub`.
 
 ## Impact
 
@@ -67,9 +69,10 @@ without changing the existing chunker, index schema, or model path.
 - `internal/index` and `internal/search`: read limits, memory charges, status
   reasons, kind filters, outline behavior, and kind-aware locator fields in
   existing columns; no schema migration is required.
-- `internal/tui`, `internal/contents`, `internal/conversation`, `cmd/idxr`:
-  kind-aware source views, citation locators in copied/exported/stored
-  citations, contents opening, and editor behavior for non-line locators.
+- `internal/tui`, `internal/contents`, `internal/conversation`, `internal/watch`,
+  `cmd/idxr`: kind-aware source views, citation locators in
+  copied/exported/stored citations, contents opening, watcher coverage for the
+  new extensions, and editor behavior for non-line locators.
 - Tests and fixtures for plain text, HTML charset/headings, DOCX paragraphs
   and archive failures, EPUB spine/chapter order and archive failures, filter
   kinds, source views, stale behavior, candidate/contents integration, and

@@ -1,6 +1,6 @@
 // Package watch reports when a folder may have changed in a way that matters
-// to the index: a visible Markdown or PDF file, or a visible directory, was
-// created, changed, renamed, or removed. It watches the folder and its
+// to the index: a visible file of a kind that is indexed, or a visible
+// directory, was created, changed, renamed, or removed. It watches the folder and its
 // visible subdirectories with the native notification of the system, and
 // keeps that set of watches in step as directories come and go.
 //

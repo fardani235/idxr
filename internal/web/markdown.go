@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	"idxr/internal/htmlrules"
 )
 
 // The writer turns the main element into Markdown. Page text is data: it is
@@ -18,17 +20,7 @@ import (
 // http or https is written as one.
 
 // blockTags are the elements that start a new block.
-var blockTags = map[atom.Atom]bool{
-	atom.P: true, atom.Div: true, atom.Section: true, atom.Article: true, atom.Main: true,
-	atom.Header: true, atom.Footer: true, atom.Aside: true, atom.Address: true,
-	atom.H1: true, atom.H2: true, atom.H3: true, atom.H4: true, atom.H5: true, atom.H6: true,
-	atom.Ul: true, atom.Ol: true, atom.Li: true, atom.Dl: true, atom.Dt: true, atom.Dd: true,
-	atom.Blockquote: true, atom.Pre: true, atom.Table: true, atom.Hr: true,
-	atom.Figure: true, atom.Figcaption: true, atom.Details: true, atom.Summary: true,
-	atom.Body: true, atom.Html: true, atom.Center: true, atom.Fieldset: true,
-	atom.Thead: true, atom.Tbody: true, atom.Tfoot: true, atom.Tr: true, atom.Td: true, atom.Th: true,
-	atom.Caption: true, atom.Hgroup: true,
-}
+var blockTags = htmlrules.BlockTags
 
 // The nesting the writer keeps. Past it, a quote or a list is written as
 // plain blocks and a link or an emphasis as its text, so the work on a page

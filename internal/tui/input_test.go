@@ -721,9 +721,10 @@ func TestRecallIsMemoryOnly(t *testing.T) {
 	h := w.start(80, 24)
 	h.untilChat()
 	const marker, draft = "zyzzyva-recall-marker", "quokka-draft-marker"
-	h.ask("pricing " + marker)
-	h.ask("rollback of a deploy")
-	h.settle() // the two answers are saved before the files are looked at
+	first := h.ask("pricing " + marker)
+	second := h.ask("rollback of a deploy")
+	h.saved(first)
+	h.saved(second) // the two answers are saved before the files are looked at
 
 	before := snapshot(t, base)
 	h.typeText("a draft " + draft)

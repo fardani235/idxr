@@ -26,10 +26,11 @@ import (
 )
 
 // Size limits for one source file. A file above the limit is reported and
-// skipped, so one huge file cannot exhaust memory.
+// skipped, so one huge file cannot exhaust memory. extract.MaxBytes is the
+// limit of every kind.
 const (
-	MaxMarkdownBytes = 16 << 20
-	MaxPDFBytes      = 256 << 20
+	MaxMarkdownBytes = extract.MaxMarkdownBytes
+	MaxPDFBytes      = extract.MaxPDFBytes
 )
 
 // MaxChunksPerFile bounds what one file can add to the index. Dense text at
@@ -616,6 +617,23 @@ func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf ch
 	sumBytes := sha256.Sum256(data)
 	res.rec.Hash = hex.EncodeToString(sumBytes[:])
 
+	// docProblem records why a document extractor refused the file.
+	docProblem := func(err error) (fileResult, error) {
+		var de *extract.DocError
+		switch {
+		case errors.Is(err, extract.ErrTooManySections):
+			return tooManyChunks()
+		case errors.As(err, &de) && de.TooLarge:
+			return fail(StatusTooLarge, de.Reason)
+		case errors.As(err, &de):
+			return fail(StatusUnreadable, de.Reason)
+		}
+		return fail(StatusUnreadable, reasonText(err))
+	}
+	tooFewLetters := func(n int) (fileResult, error) {
+		return fail(StatusNoText, fmt.Sprintf("too little text: %d letters, the minimum is %d", n, ix.Settings.MinFileLetters))
+	}
+
 	switch f.Kind {
 	case extract.KindMarkdown:
 		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
@@ -624,7 +642,7 @@ func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf ch
 		src := string(data)
 		data = nil // the text is the one copy kept from here on
 		if n := chunk.Letters(src); n < ix.Settings.MinFileLetters {
-			return fail(StatusNoText, fmt.Sprintf("too little text: %d letters, the minimum is %d", n, ix.Settings.MinFileLetters))
+			return tooFewLetters(n)
 		}
 		sections, more, moreBlocks := extract.ParseMarkdownLimits(src, MaxChunksPerFile, MaxCodeBlocksPerFile)
 		if more {
@@ -637,6 +655,58 @@ func (ix *Indexer) read(ctx context.Context, f extract.File, allow int64, pdf ch
 			return fail(StatusTooLarge, fmt.Sprintf("its headings repeat into its passages more than the limit of %d MiB", MaxHeadingBytesPerFile>>20))
 		}
 		if res.chunks, more = chunk.MarkdownLimit(src, sections, ix.Settings, MaxChunksPerFile); more {
+			return tooManyChunks()
+		}
+
+	case extract.KindText, extract.KindHTML, extract.KindDOCX:
+		// The three are read into a canonical text and its sections, and cut
+		// from there like Markdown. Nothing is written anywhere.
+		var (
+			doc extract.Document
+			err error
+		)
+		// The bytes are handed over: the extractor holds them no longer
+		// than it reads them, and the text is the one copy kept after.
+		raw := data
+		data = nil
+		switch f.Kind {
+		case extract.KindText:
+			doc, err = extract.Text(raw)
+		case extract.KindHTML:
+			doc, err = extract.HTML(raw, MaxChunksPerFile)
+		default:
+			doc, err = extract.DOCX(raw)
+		}
+		if err != nil {
+			return docProblem(err)
+		}
+		if n := chunk.Letters(doc.Text); n < ix.Settings.MinFileLetters {
+			return tooFewLetters(n)
+		}
+		if headingBytes(doc.Sections) > MaxHeadingBytesPerFile {
+			return fail(StatusTooLarge, fmt.Sprintf("its headings repeat into its passages more than the limit of %d MiB", MaxHeadingBytesPerFile>>20))
+		}
+		var more bool
+		if res.chunks, more = chunk.DocumentLimit(doc, ix.Settings, MaxChunksPerFile); more {
+			return tooManyChunks()
+		}
+
+	case extract.KindEPUB:
+		raw := data
+		data = nil // only the chapter text is kept from here on
+		chapters, err := extract.EPUB(raw)
+		if err != nil {
+			return docProblem(err)
+		}
+		letters := 0
+		for _, c := range chapters {
+			letters += chunk.Letters(c)
+		}
+		if letters < ix.Settings.MinFileLetters {
+			return tooFewLetters(letters)
+		}
+		var more bool
+		if res.chunks, more = chunk.UnitsLimit(chapters, ix.Settings, MaxChunksPerFile); more {
 			return tooManyChunks()
 		}
 

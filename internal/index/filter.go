@@ -28,7 +28,8 @@ type Filter struct {
 	// is that path, byte for byte: the comparison is case-sensitive and is
 	// not a prefix.
 	Files []string
-	// Kinds are file kinds as the index stores them: "markdown" or "pdf".
+	// Kinds are file kinds as the index stores them: "markdown", "pdf",
+	// "text", "html", "docx", or "epub".
 	Kinds []string
 	// Headings are parts of a heading path, matched as substrings with ASCII
 	// case folding.

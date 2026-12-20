@@ -155,7 +155,7 @@ func prepared(t *testing.T, root string, b *fake) *Watcher {
 }
 
 func TestInitialWatchesFollowTheWalk(t *testing.T) {
-	root := folder(t, "a.md", "sub/b.pdf", "sub/deep/c.markdown", ".git/HEAD", ".hidden/x.md", "sub/.cache/", "other.txt")
+	root := folder(t, "a.md", "sub/b.pdf", "sub/deep/c.markdown", ".git/HEAD", ".hidden/x.md", "sub/.cache/", "other.csv")
 	outside := folder(t, "outside/x.md")
 	symlink(t, filepath.Join(outside, "outside"), filepath.Join(root, "linked"))
 	b := newFake(false)
@@ -208,7 +208,11 @@ func TestFileEventsSchedule(t *testing.T) {
 		{"remove a note", event{path: filepath.Join(root, "gone.md"), op: opRemove}, true},
 		{"rename away", event{path: filepath.Join(root, "old.markdown"), op: opRemove}, true},
 		{"a vanished note", event{path: filepath.Join(root, "vanished.md"), op: opChange}, true},
-		{"an unsupported file", event{path: mk(t, root, "notes.txt"), op: opChange}, false},
+		{"a text file", event{path: mk(t, root, "plain.txt"), op: opChange}, true},
+		{"an html page", event{path: mk(t, root, "page.HTML"), op: opChange}, true},
+		{"a word document", event{path: mk(t, root, "sub/letter.docx"), op: opChange}, true},
+		{"a book removed", event{path: filepath.Join(root, "book.epub"), op: opRemove}, true},
+		{"an unsupported file", event{path: mk(t, root, "notes.csv"), op: opChange}, false},
 		{"an unsupported removal", event{path: filepath.Join(root, "x.tmp"), op: opRemove}, false},
 		{"a hidden file", event{path: mk(t, root, ".a.md.swp"), op: opChange}, false},
 		{"a hidden note", event{path: mk(t, root, ".draft.md"), op: opChange}, false},
@@ -552,7 +556,7 @@ func TestRelistForDirectoryOnlyEvents(t *testing.T) {
 	signalled(w)
 
 	mk(t, root, ".a.md.swp")
-	mk(t, root, "notes.txt")
+	mk(t, root, "notes.csv")
 	w.handle(event{path: root, op: opRescan, dir: true})
 	if signalled(w) {
 		t.Fatal("a hidden or unsupported entry scheduled a run")

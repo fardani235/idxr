@@ -78,7 +78,7 @@ func shown(v string) string { return safetext.Truncate(safetext.Line(v), 60) }
 //
 // Repeated folder, file, kind, heading, or section values are alternatives;
 // the latest after and the earliest before are the bounds. kind:md is
-// kind:markdown, and the trailing slashes of a folder are dropped. A file is
+// kind:markdown and kind:txt is kind:text, and the trailing slashes of a folder are dropped. A file is
 // an exact path and is used as written. A section is a whole heading path,
 // compared byte for byte, and the empty quoted value selects the text before
 // a file's first heading. A date is the first instant of that local calendar
@@ -275,13 +275,10 @@ func add(f *index.Filter, after, before *string, field, value string) error {
 	case FieldFile:
 		return appendValue(&f.Files, value)
 	case FieldKind:
-		switch strings.ToLower(value) {
-		case "markdown", "md":
-			return appendValue(&f.Kinds, "markdown")
-		case "pdf":
-			return appendValue(&f.Kinds, "pdf")
+		if kind, ok := kindOf(value); ok {
+			return appendValue(&f.Kinds, kind)
 		}
-		return fail("the kind must be markdown, md, or pdf")
+		return fail("the kind must be " + KindsText)
 	case FieldHeading:
 		return appendValue(&f.Headings, value)
 	case FieldSection:
@@ -373,6 +370,23 @@ func FilterDate(t time.Time) string {
 		return ""
 	}
 	return t.In(time.Local).Format(dateLayout)
+}
+
+// KindsText names the values a kind filter takes, as a message says them.
+const KindsText = "markdown, md, pdf, text, txt, html, docx, or epub"
+
+// kindOf is the file kind a kind filter value names, as the index stores
+// it: md is markdown and txt is text. Case is ignored.
+func kindOf(value string) (string, bool) {
+	switch v := strings.ToLower(value); v {
+	case "markdown", "md":
+		return "markdown", true
+	case "text", "txt":
+		return "text", true
+	case "pdf", "html", "docx", "epub":
+		return v, true
+	}
+	return "", false
 }
 
 // FilterText writes a filter in the syntax of a question, one field after

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 
+	"idxr/internal/locator"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 )
@@ -31,9 +32,12 @@ type Source struct {
 	Number int
 	// Path is the file, relative to the indexed folder.
 	Path string
-	// Locator is the place in the file: "lines 14-38" or "page 3".
+	// Locator is the place in the file: "lines 14-38", "page 3", or, for a
+	// kind whose locator names the heading, "Guide / Install, characters
+	// 1-200".
 	Locator string
-	// Heading is the heading path, and empty when there is none.
+	// Heading is the heading path, and empty when there is none or when the
+	// locator already names it.
 	Heading string
 	// Text is the passage.
 	Text string
@@ -49,7 +53,7 @@ type Answer struct {
 
 // FromHit describes hit as source number n.
 func FromHit(n int, h search.Hit) Source {
-	return Source{Number: n, Path: h.Path, Locator: h.Locator(), Heading: h.HeadingPath, Text: h.Text}
+	return Source{Number: n, Path: h.Path, Locator: h.Locator(), Heading: locator.Beside(h.Kind, h.HeadingPath), Text: h.Text}
 }
 
 // Citation is one citation: a reference line with the path, the locator, and

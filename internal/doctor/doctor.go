@@ -527,7 +527,7 @@ func (d *run) folder() Check {
 	}
 	d.root, d.rootWhy = root, ""
 	if len(files) == 0 {
-		return warn(CheckFolder, label+root+", no Markdown or PDF files", "")
+		return warn(CheckFolder, label+root+", no Markdown, PDF, text, HTML, DOCX, or EPUB files", "")
 	}
 	return ok(CheckFolder, label+root+", "+plural(len(files), "supported file", "supported files"))
 }

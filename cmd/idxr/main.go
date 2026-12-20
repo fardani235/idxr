@@ -41,8 +41,8 @@ func run() int {
 	}
 	flags := flag.NewFlagSet("idxr", flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprint(flags.Output(), `idxr indexes a folder of Markdown and PDF files and answers questions about
-it in a terminal chat, with citations.
+		fmt.Fprint(flags.Output(), `idxr indexes a folder of Markdown, PDF, plain text, HTML, DOCX, and EPUB
+files and answers questions about it in a terminal chat, with citations.
 
 Usage:
   idxr [flags] [folder]      open the terminal chat

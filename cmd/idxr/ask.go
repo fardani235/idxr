@@ -20,6 +20,7 @@ import (
 	"idxr/internal/export"
 	"idxr/internal/index"
 	"idxr/internal/llm"
+	"idxr/internal/locator"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 	idxsession "idxr/internal/session"
@@ -77,7 +78,8 @@ send; see idxr config --help.
 
 A question can be narrowed with filters, written anywhere in it:
 folder:projects/alpha (a path prefix), file:"notes/plan.md" (one file, by its
-exact path below the folder, case for case), kind:md or kind:pdf,
+exact path below the folder, case for case), kind: with one of markdown, md,
+pdf, text, txt, html, docx, or epub (md is markdown and txt is text),
 heading:pricing (part of the heading path), section:"Pricing / Decision" (one
 section, by its whole heading path, case for case; section:"" is the text
 before the file's first heading), and after:2026-01-01 or before:2026-02-01
@@ -208,20 +210,27 @@ type citationDocument struct {
 	Page      int    `json:"page"`
 	Heading   string `json:"heading"`
 	Text      string `json:"text"`
+	// kind is the kind of the file. It is not part of the document; the
+	// text form needs it, because the locator of an HTML file names the
+	// heading, which is then not written a second time.
+	kind string
 }
 
 // citation describes source number n of a search result.
 func citation(n int, h search.Hit) citationDocument {
 	return citationDocument{Number: n, Path: h.Path, Locator: h.Locator(), FirstLine: h.FirstLine, LastLine: h.LastLine,
-		Page: h.Page, Heading: h.HeadingPath, Text: h.Text}
+		Page: h.Page, Heading: h.HeadingPath, Text: h.Text, kind: h.Kind}
 }
 
 // citationLine is one source in the text form:
 // [1] notes/pricing.md lines 14-38 Pricing > Floor
+// The locator of an HTML file names the heading, which is then not written
+// a second time:
+// [2] guide.html Guide / Install, characters 1-200
 func citationLine(c citationDocument) string {
-	line := fmt.Sprintf("[%d] %s %s", c.Number, safetext.Line(c.Path), c.Locator)
-	if c.Heading != "" {
-		line += " " + safetext.Line(c.Heading)
+	line := fmt.Sprintf("[%d] %s %s", c.Number, safetext.Line(c.Path), safetext.Line(c.Locator))
+	if heading := locator.Beside(c.kind, c.Heading); heading != "" {
+		line += " " + safetext.Line(heading)
 	}
 	return line
 }

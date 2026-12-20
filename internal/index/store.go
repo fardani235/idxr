@@ -16,6 +16,7 @@ import (
 
 	_ "modernc.org/sqlite" // pure-Go driver, so the binary builds without cgo
 
+	"idxr/internal/locator"
 	"idxr/internal/tokenizer"
 	"idxr/internal/vec"
 )
@@ -662,7 +663,8 @@ type Hit struct {
 	FileHash    string
 	Pages       int
 	// SectionID names the section the passage was cut from: one heading's
-	// text of a Markdown file, or one page of a PDF. It is 0 for a passage
+	// text of a Markdown or HTML file, one page of a PDF, one paragraph of a
+	// Word document, one chapter of an EPUB, or the whole of a text file. It is 0 for a passage
 	// that names no section, and the other Section fields are then zero too.
 	// The section's lines, page, and character range are the union of its
 	// passages'.
@@ -678,33 +680,39 @@ type Hit struct {
 // HasSection reports whether the passage names a section.
 func (h Hit) HasSection() bool { return h.SectionID > 0 }
 
+// Place is where the passage sits in its file, in the fields a locator is
+// written from.
+func (h Hit) Place() locator.Place {
+	return locator.Place{Kind: h.Kind, Heading: h.HeadingPath, FirstLine: h.FirstLine, LastLine: h.LastLine,
+		Page: h.Page, CharStart: h.CharStart, CharEnd: h.CharEnd}
+}
+
+// SectionPlace is where the passage's section sits in its file. It is only
+// meaningful for a passage that names a section.
+func (h Hit) SectionPlace() locator.Place {
+	return locator.Place{Kind: h.Kind, Heading: h.SectionHeading, FirstLine: h.SectionFirstLine, LastLine: h.SectionLastLine,
+		Page: h.SectionPage, CharStart: h.SectionCharStart, CharEnd: h.SectionCharEnd}
+}
+
 // SectionLocator names where the passage's section sits in its file, in the
 // form of Locator. It is "" for a passage that names no section.
 func (h Hit) SectionLocator() string {
-	switch {
-	case !h.HasSection():
+	if !h.HasSection() {
 		return ""
-	case h.SectionPage > 0:
-		return fmt.Sprintf("page %d", h.SectionPage)
-	case h.SectionFirstLine == h.SectionLastLine:
-		return fmt.Sprintf("line %d", h.SectionFirstLine)
 	}
-	return fmt.Sprintf("lines %d-%d", h.SectionFirstLine, h.SectionLastLine)
+	return h.SectionPlace().String()
 }
 
-// Locator names where the chunk sits in its file: "line 14" or "lines 14-38"
-// for Markdown, "page 12" for PDF. No line numbers are invented for a PDF.
-// The range is written with a plain hyphen; a caller that wants another dash
-// on screen replaces it for display.
-func (h Hit) Locator() string {
-	if h.Page > 0 {
-		return fmt.Sprintf("page %d", h.Page)
-	}
-	if h.FirstLine == h.LastLine {
-		return fmt.Sprintf("line %d", h.FirstLine)
-	}
-	return fmt.Sprintf("lines %d-%d", h.FirstLine, h.LastLine)
-}
+// Locator names where the chunk sits in its file, by the kind of the file:
+// "line 14" or "lines 14-38" for Markdown and text, "page 12" for PDF,
+// "Guide / Install, characters 1-200" for HTML, "paragraph 7, characters
+// 120-180" for a Word document, and "chapter 3, characters 1-900" for an
+// EPUB. No line numbers are invented for a PDF. A range is written with a
+// plain hyphen; DisplayLocator is the form for a screen.
+func (h Hit) Locator() string { return h.Place().String() }
+
+// DisplayLocator is Locator with an en dash in a range of lines.
+func (h Hit) DisplayLocator() string { return h.Place().Display() }
 
 // hitColumns are the columns of a Hit, and hitJoins the tables they come
 // from, for a query that names the passage table c. The section is joined

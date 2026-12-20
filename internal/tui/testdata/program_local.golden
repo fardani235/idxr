@@ -3,8 +3,8 @@ idxr · first-run setup
 
 ▸ Folder to index
     ~/notes
-    Markdown and PDF files in it are indexed into a local cache. Nothing in the
-    folder is created, changed, or deleted.
+    Markdown, PDF, text, HTML, DOCX, and EPUB files in it are indexed into a
+    local cache. Nothing in the folder is created, changed, or deleted.
     ctrl+o opens a folder browser.
 
   Chat backend

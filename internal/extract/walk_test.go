@@ -66,7 +66,8 @@ func TestWalkSelectionRules(t *testing.T) {
 	for _, rel := range []string{
 		"a.md", "b.pdf", "c.zip", ".hidden.md", "UPPER.MD", "Paper.PDF", "notes.markdown",
 		"sub/deep/x.md", ".git/config.md", ".git/objects/y.md", "sub/.cache/z.md",
-		"noext", "x.md.bak", "x.txt", "dir.md/inner.txt",
+		"noext", "x.md.bak", "x.txt", "dir.md/inner.txt", "page.html", "Letter.DOCX", "book.epub",
+		"old.doc", "page.htm", "sheet.xlsx", "x.text", "html", ".notes.txt",
 	} {
 		write(dir, rel)
 	}
@@ -90,9 +91,22 @@ func TestWalkSelectionRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Paper.PDF", "UPPER.MD", "a.md", "b.pdf", "notes.markdown", "sub/deep/x.md"}
+	want := []string{"Letter.DOCX", "Paper.PDF", "UPPER.MD", "a.md", "b.pdf", "book.epub", "dir.md/inner.txt",
+		"notes.markdown", "page.html", "sub/deep/x.md", "x.txt"}
 	if got := rels(files); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+	kinds := map[string]Kind{}
+	for _, f := range files {
+		kinds[f.Rel] = f.Kind
+	}
+	for rel, kind := range map[string]Kind{
+		"a.md": KindMarkdown, "notes.markdown": KindMarkdown, "b.pdf": KindPDF, "x.txt": KindText,
+		"page.html": KindHTML, "Letter.DOCX": KindDOCX, "book.epub": KindEPUB,
+	} {
+		if kinds[rel] != kind {
+			t.Errorf("%s is kind %q, want %q", rel, kinds[rel], kind)
+		}
 	}
 }
 

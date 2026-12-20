@@ -17,8 +17,13 @@ see [Workspaces](#workspaces).
 
 ## What it does
 
-- Indexes one folder of `.md`, `.markdown`, and `.pdf` files into a local SQLite
-  file, and updates it incrementally when files change.
+- Indexes one folder of `.md`, `.markdown`, `.pdf`, `.txt`, `.html`, `.docx`,
+  and `.epub` files into a local SQLite file, and updates it incrementally
+  when files change.
+- Cites each kind of file by the place its format has: lines of a Markdown
+  or text file, a page of a PDF, a heading of an HTML page, a paragraph of a
+  Word document, and a chapter of an EPUB; see
+  [Document formats](#document-formats).
 - Reads scanned PDF pages, and pages that are only an image, by optical
   character recognition (OCR) when `tesseract` and `pdftoppm` are installed,
   so they are searched and cited like any page; see
@@ -411,14 +416,21 @@ whatever the `outcome` is; see [Secret redaction](#secret-redaction). The
 
 `filters` holds the [filters](#narrowing-a-question) the question applied,
 as applied: `folder`, `kind`, and `heading` are lists, with `kind:md` written
-as `markdown`, and `after` and `before` are `YYYY-MM-DD` dates. A list is
+as `markdown` and `kind:txt` as `text`, and `after` and `before` are
+`YYYY-MM-DD` dates. A list is
 `[]` and a date `""` when the question set none, and every one is empty for a
 question without filters or one that was refused. `question` is the question
 as typed, filters included.
 
 A citation is the passage, also when the model was shown the whole section
 around it: `locator`, `first_line`, `last_line`, `page`, `heading`, and
-`text` are the passage's own.
+`text` are the passage's own. The `locator` is written for the kind of the
+file, as in [Document formats](#document-formats), and the numbers are the
+ones it is written from: `first_line` and `last_line` are lines of a
+Markdown or text file, lines of the canonical text of an HTML page, and the
+paragraph number of a Word document; `page` is the page of a PDF and the
+chapter of an EPUB, and 0 otherwise. The `heading` of an HTML passage is in
+its `locator` too.
 
 A script that needs the citations should read them from the document. In the
 text form the answer is the model's own words, which can contain blank lines
@@ -517,8 +529,8 @@ exit with status 1, and nothing is indexed or sent. The configuration is
 read once; restart watch to use a changed one.
 
 - **When it runs.** One incremental index when it starts, then one after
-  each burst of changes to `.md`, `.markdown`, and `.pdf` files, once no
-  change has come for half a second. Changes made during a run cause one
+  each burst of changes to `.md`, `.markdown`, `.pdf`, `.txt`, `.html`,
+  `.docx`, and `.epub` files, once no change has come for half a second. Changes made during a run cause one
   more run after it; two runs never happen at the same time. A run reads
   only the files that changed and drops those that are gone, as
   `idxr index` does.
@@ -2274,7 +2286,7 @@ folder, write filters in the question, in the chat or with `ask`:
 | --- | --- | --- |
 | `folder:` | a path prefix, such as `folder:projects/alpha` | whose file is that path or below it |
 | `file:` | an exact path, such as `file:"projects/alpha/plan.md"` | of that one file |
-| `kind:` | `markdown`, `md`, or `pdf` | of files of that kind |
+| `kind:` | `markdown`, `md`, `pdf`, `text`, `txt`, `html`, `docx`, or `epub` | of files of that kind; `md` is `markdown` and `txt` is `text` |
 | `heading:` | a part of a heading, such as `heading:pricing` | whose heading path contains it |
 | `section:` | a whole heading path, such as `section:"Pricing / Decision"` | whose heading path is exactly that; `section:""` is the text before the first heading |
 | `after:` | a date, `YYYY-MM-DD` | of files changed on or after that date |
@@ -2377,7 +2389,7 @@ answers. The result is exact in both cases.
 A workspace that has grown is hard to question when you cannot see what is
 in it. The index already records every file and every heading, so idxr shows
 it as a table of contents: folders, the files in them, and the sections of
-each Markdown file. It reads the index and nothing else: no file of the
+each Markdown file. A file of another kind is one row. It reads the index and nothing else: no file of the
 folder is opened to draw it, no model is used, and nothing is written.
 
 ### The contents screen
@@ -2406,7 +2418,9 @@ open. The title names the workspace and counts its files and sections.
   folder row counts the files and the sections below it, at any depth. A
   Markdown file row counts its sections, which are listed in file order by
   their heading path, as in `Pricing / Decision`, with their lines. A PDF is
-  one row with its page count: its pages are not listed. A file that
+  one row with its page count: its pages are not listed. A text, HTML, DOCX,
+  or EPUB file is one row that says `document`: its headings, paragraphs,
+  and chapters are not listed. A file that
   produced no text is still listed, with the reason in place of a count: `no
   text`, `unreadable`, or `too large`. Text before the first heading of a
   file is the section `(no heading)`.
@@ -2422,7 +2436,8 @@ open. The title names the workspace and counts its files and sections.
   typing. Clearing the line brings back the folding and the selection from
   before the search. A line that matches nothing says so.
 - **Opening.** `enter` on a section opens the source view at that section,
-  on a Markdown file at its first section, and on a PDF at page 1. The view
+  on a Markdown file at its first section, on a PDF at page 1, on an EPUB at
+  chapter 1, and on a text, HTML, or DOCX file at its top. The view
   shows the file as it is now, with the section's lines marked. It is not a
   citation: there is no citation number, no copy of a citation, and no
   notice that the file changed since it was indexed. `e` opens the file in
@@ -2518,9 +2533,10 @@ With `--json` the tree is one document on one line, and always whole:
 The example is shortened to one section and two top entries. Every node has
 `type` (`folder`, `file`, or `section`) and `name`. A folder has `path`,
 `files` and `sections`, which count everything below it, and `children`. A
-file has `path`, `kind` (`markdown` or `pdf`), `status` (`ok`, `no_text`,
-`unreadable`, or `too_large`), `pages` (0 for Markdown), and `children`, its
-sections. A section has `file`, `heading` (the heading path, and `""` for
+file has `path`, `kind` (`markdown`, `pdf`, `text`, `html`, `docx`, or
+`epub`), `status` (`ok`, `no_text`, `unreadable`, or `too_large`), `pages`
+(the pages of a PDF, and 0 for every other kind), and `children`, its
+sections, which only a Markdown file has. A section has `file`, `heading` (the heading path, and `""` for
 text before the first heading, whose `name` is `(no heading)`),
 `first_line`, `last_line`, and `page` (0: the sections are a Markdown
 file's). A `path` and a `file` are the values the `file:` filter takes, and a
@@ -2712,6 +2728,134 @@ There is no confirmation prompt: the run states the estimate and goes on.
 Interrupt it if the figure is not what you want; what was already embedded
 is kept. See [Limits](#limits) for how far the figures can be off.
 
+## Document formats
+
+Beside Markdown and PDF, idxr indexes plain text, saved HTML pages, Word
+documents, and EPUB books. Each is read by its extension, turned into a
+canonical text, cut into passages by its own structure, and cited by the
+place its format has:
+
+| File | Kind | Cut at | A citation names |
+| --- | --- | --- | --- |
+| `.md`, `.markdown` | `markdown` | each heading | `lines 14-38` |
+| `.pdf` | `pdf` | each page | `page 12` |
+| `.txt` | `text` | the whole file | `lines 14-38` |
+| `.html` | `html` | each heading | `Guide / Install, characters 128-272` |
+| `.docx` | `docx` | each paragraph | `paragraph 4, characters 105-146` |
+| `.epub` | `epub` | each chapter | `chapter 3, characters 1-65` |
+
+A passage never holds text of two headings, paragraphs, or chapters. One
+that is longer than the passage size is cut into overlapping parts, each
+with its own character range, exactly as a long Markdown section is. The
+characters are counted from 1 in the canonical text: the whole text of an
+HTML page or a Word document, and the text of the chapter of an EPUB. A
+page whose passage sits before its first heading, or that has no heading, is
+cited as `document, characters 1-60`.
+
+- **Plain text** must be UTF-8. It keeps its lines, and nothing in it is
+  read as Markdown: a line that starts with `#` is a line.
+- **HTML** is decoded by its byte order mark, or by the character set it
+  declares in a `meta` element of its head or in an XML declaration. A
+  declared character set that is not known makes the file `unreadable`,
+  with the name in the reason. With no declaration, a file that is valid
+  UTF-8 is UTF-8, wherever in the file the first other character is, and
+  any other file is read as windows-1252. Scripts, styles, the head,
+  navigation, forms and their controls, frames, embedded objects, `svg` and
+  `math`, templates, dialogs, and elements with `hidden`, `aria-hidden`, or
+  an inline `display:none` or `visibility:hidden` hold no text of the page
+  and are left out, by the rules `idxr web` uses. A hidden `b`, `i`, `a`, or
+  other formatting element that the page never closes, or closes out of
+  order, hides the rest of the page, which is at least what a browser
+  hides. What is left is the text
+  a reader sees: paragraphs and other blocks separated by an empty line,
+  list items and table rows on lines of their own, table cells separated by
+  ` | `, and preformatted text as it is. The headings `h1` to `h6` give
+  each passage its heading path, as in `Guide / Install`. They come from
+  the elements and never from the text: a paragraph that begins with `#`,
+  `---`, a code fence, or a list marker is body text of its heading. A page
+  that is not well formed is read the way a browser reads it. Nothing is
+  run and nothing is fetched: a script, a link, an image, and a frame are
+  not followed.
+- **DOCX** is read from `word/document.xml` in the archive. Every paragraph
+  of the body is one paragraph, those of table cells and content controls
+  among them, in the order of the document, and its number is what a
+  citation names. A paragraph without text keeps its number and makes no
+  passage. Only the text of runs is read; a tab or a line break inside a
+  paragraph is one space. Drawings, text boxes, text a tracked change
+  deleted or moved away, and field instructions are left out; headers,
+  footers, footnotes, endnotes, and comments are other parts of the archive
+  and are never opened. An archive without that part, that is not a ZIP
+  archive, or whose XML cannot be read is `unreadable`, and the reason says
+  which.
+- **EPUB** is read from the first package its `META-INF/container.xml`
+  names. The chapters are the items of the package's spine that are XHTML
+  or HTML, are not marked `linear="no"`, and are not the navigation
+  document, in spine order; they are numbered from 1, and a chapter without
+  text, such as a cover, keeps its number. Each chapter is decoded and read
+  by the rules of HTML above. A chapter's path is resolved inside the
+  archive, with its `%` escapes decoded first: one that names a place
+  outside the archive, or an entry the archive does not hold, makes the
+  book `unreadable`, and so do a missing container or package, an item the
+  manifest does not hold, and a spine with no chapter. A book whose
+  `META-INF/encryption.xml` lists anything but obfuscated fonts is
+  encrypted and `unreadable`, and so is one that lists a chapter as an
+  obfuscated font; one that only obfuscates its fonts is read.
+- **Nothing is unpacked or written.** An archive is read in memory, part by
+  part, and no file is created in the folder or anywhere else.
+
+A file that cannot be used is listed in the indexing summary with its
+status and one line of reason, and the run goes on: `unreadable` for a file
+that is not what its extension says or is damaged, `too large` for one past
+a limit, and `no text` for one with fewer letters than the minimum. An
+`unreadable` file is read again by the next run.
+
+The limits are fixed:
+
+| Limit | Value |
+| --- | --- |
+| a text or HTML file | 16 MiB |
+| an HTML file after decoding | 64 MiB and 1 KiB |
+| a DOCX file | 64 MiB |
+| an EPUB file | 128 MiB |
+| the canonical text of one file | 32 MiB |
+| the entries of a DOCX or EPUB archive | 10,000 |
+| the directory of the archive | 8 MiB |
+| the XML and HTML parts read from one archive, uncompressed, together | 32 MiB |
+| the nodes of one HTML page or EPUB chapter, and their nesting | 200,000, and 1,000 deep |
+| the attributes of one HTML page or EPUB chapter, and of one element | 400,000, and 10,000 |
+| the paragraphs of a DOCX | 100,000 |
+| the chapters of an EPUB | 2,000 |
+| one tag or run of text in an XML part, and the nesting of the part | 1 MiB, and 256 deep |
+| the namespaces declared by the open elements of an XML part, and one name in it | 1,024, and 256 bytes |
+
+The archive limits are checked from the bytes of the file before the
+archive is opened, and the HTML limits before a page is parsed, so a file
+built to expand is refused before the memory exists. The nodes of a page are
+counted from its tags and its text: a tag, a run of text, and a comment are
+one each, and a page of more than 200,000 is `too large` whatever tree it
+would parse to. A page within that count whose tree is still larger, as one
+of many small tables is, is refused when the tree is measured, at no more
+than three nodes for each one counted. A page nested deeper than the HTML
+parser accepts, 512 elements, is `unreadable`.
+
+**In the chat**, the citation rail shows the locator beside the path. A
+locator that names a long heading is shortened in the heading, so the
+number, the path, and the character range stay on screen. The source view
+shows the canonical text, extracted again from the file: the lines of a
+text file with their numbers, the text of an HTML page, the paragraphs of a
+Word document with their paragraph numbers, or the one chapter of an EPUB.
+The cited passage is marked, and the title names the locator; the heading
+of an HTML page is in it once. A file that changed since it was indexed is
+shown as any stale citation is: the passage as it was indexed, with the
+current text on `c`.
+
+**A stored conversation** keeps the kind and the place of a source, and
+neither its character range nor its text. Its locator is therefore the
+heading, `paragraph 4`, or `chapter 3` alone. Opened from the history, the
+file is read again and shown at that heading, paragraph, or chapter, with a
+notice that the place may have moved; a heading that is no longer in the
+page opens the page at its top and says so.
+
 ## Scanned PDFs and OCR
 
 A page of a PDF that holds fewer than `min_page_chars` non-space characters
@@ -2879,7 +3023,7 @@ line below it. The last line counts the statuses.
 | configuration | missing, or not valid | |
 | workspaces | | |
 | workspace | | (status `skip`) one line for each workspace not examined whose folder is missing |
-| folder | missing, not a folder, unreadable, or it contains idxr's own cache, configuration, or state directory; the workspace named does not exist; or there is no workspace and no folder | no Markdown or PDF file |
+| folder | missing, not a folder, unreadable, or it contains idxr's own cache, configuration, or state directory; the workspace named does not exist; or there is no workspace and no folder | no Markdown, PDF, text, HTML, DOCX, or EPUB file |
 | pdftotext | | not installed, or it reports no version |
 | ocr | | `tesseract` or `pdftoppm` is not installed (the detail names which, and says scanned PDF pages are not OCRed), or one reports no version |
 | index | damaged: it cannot be read, or it fails SQLite's integrity check; or written by a newer build of idxr, which this build refuses and leaves as it is; or it records a keyword tokenizer this build does not know, which the next `idxr index` repairs | never built; written by an older version, with whether the next run upgrades it in place or rebuilds it, why, and what a rebuild embeds again; or not read because its write-ahead log is pending (another run has it open, or a run was interrupted) |
@@ -3427,7 +3571,10 @@ key. In the input they are ordinary letters.
 
 **`e` opens the cited file in your editor**, from the source view. The
 editor is `$EDITOR`, or `$VISUAL` when that is empty, and it is started as
-`editor +LINE FILE` with the first cited line. The chat steps aside while the
+`editor +LINE FILE` with the first cited line of a Markdown or text file. An
+HTML, DOCX, or EPUB file is started as `editor FILE`, at its top: its
+citation names a heading, a paragraph, or a chapter, which is not a line of
+the file. The chat steps aside while the
 editor has the terminal and comes back when it exits; the file is then read
 again, so a file you changed is shown as changed. Three things to know:
 
@@ -3497,6 +3644,13 @@ the same second gets `-2` before `.md`. A passage in a citation is cut at
 file name, or an answer are removed or shown as a symbol before the text is
 copied or written. In an export, a tag, a comment, or an image outside code
 is written as text; see [Security notes](#security-notes).
+
+The reference line names the place in the words of the file's kind:
+`` `guide.html`, Guide / Install, characters 128-272 `` for an HTML page,
+whose heading is part of the place and is not written a second time,
+`` `letter.docx`, paragraph 4, characters 105-146 ``, and
+`` `story.epub`, chapter 3, characters 1-65 ``; see
+[Document formats](#document-formats).
 
 A citation of a resumed conversation is its reference line alone, copied or
 exported: a stored conversation keeps where a source is and not its text, so
@@ -4065,7 +4219,9 @@ are added, and nothing is read or embedded again.
 - **The table of contents is what the index holds.** A section is a heading
   path that produced a passage; the index stores `A / B` as one text, not
   heading levels, so sections are a flat list under their file and not a
-  tree. A PDF is one row, with no row per page and no `page:` filter. An
+  tree. A PDF is one row, with no row per page and no `page:` filter, and
+  a text, HTML, DOCX, or EPUB file is one row, with no row per heading,
+  paragraph, or chapter. An
   empty folder is not shown: the index holds files. Sections of an index
   upgraded from an old version are the ones rebuilt from its passages.
 - **The contents screen is a picture of one moment.** It is read when it is
@@ -4087,10 +4243,12 @@ are added, and nothing is read or embedded again.
   list is not saved. A conversation is: see [Sessions](#sessions). A line ending
   pasted with `ctrl+v` from a Windows clipboard becomes two line breaks; a
   paste through the terminal does not have this.
-- **The editor is started in one form.** `e` runs `$EDITOR +LINE FILE`. An
-  editor that reads the line another way opens the file at its top, a value
-  with quotes is split at its spaces and not unquoted, and a PDF page is not
-  opened at all.
+- **The editor is started in one form.** `e` runs `$EDITOR +LINE FILE` for
+  a Markdown or text file and `$EDITOR FILE` for an HTML, DOCX, or EPUB file.
+  An editor that reads the line another way opens the file at its top, a
+  value with quotes is split at its spaces and not unquoted, and a PDF page
+  is not opened at all. A line editor shows a DOCX or an EPUB as the archive
+  it is.
 - **Copying needs a clipboard command.** Without `wl-copy`, `xclip`, `xsel`,
   `pbcopy`, or `clip.exe` the citation goes to a file, not to the clipboard,
   and OSC 52 is not used; over SSH that is the usual case. `clip.exe` can
@@ -4124,14 +4282,32 @@ are added, and nothing is read or embedded again.
   and reason and is never cited. A page above the threshold can still hold a
   wrong word, so check a figure against the page. Apart from the language,
   none of this is a setting. See [Scanned PDFs and OCR](#scanned-pdfs-and-ocr).
-- **Unsupported files** are skipped silently: only `.md`, `.markdown`, and
-  `.pdf` are indexed. Hidden files and directories (names starting with a dot)
-  are skipped, and symbolic links are not followed.
-- **Size.** A Markdown file above 16 MiB or a PDF above 256 MiB is reported and
+- **Unsupported files** are skipped silently: only `.md`, `.markdown`,
+  `.pdf`, `.txt`, `.html`, `.docx`, and `.epub` are indexed, by their
+  extension and not by their content. `.htm`, `.doc`, `.rtf`, `.odt`,
+  spreadsheets, and slides are not. Hidden files and directories (names
+  starting with a dot) are skipped, and symbolic links are not followed.
+- **Size.** A Markdown, text, or HTML file above 16 MiB, a DOCX above
+  64 MiB, an EPUB above 128 MiB, or a PDF above 256 MiB is reported and
   skipped, and so is a file that would split into more than 50,000 passages,
-  a Markdown file with more than 50,000 fenced code blocks or whose heading
-  paths add up to more than 16 MiB, and a PDF of more than 100,000 pages.
-  Markdown must be UTF-8.
+  a Markdown file with more than 50,000 fenced code blocks, a Markdown or
+  HTML file whose heading paths add up to more than 16 MiB, and a PDF of
+  more than 100,000 pages. Markdown and text must be UTF-8. The limits
+  inside an HTML page, a DOCX, and an EPUB are listed in
+  [Document formats](#document-formats).
+- **HTML, DOCX, and EPUB are read for their text only.** The layout of a
+  page, its links, its images, and anything a script would add are not
+  read. Text a page hides with a class or a style sheet is read as text:
+  only the `hidden` attribute, `aria-hidden`, and an inline `display:none`
+  or `visibility:hidden` are seen. A Word document's headers, footers,
+  footnotes, comments, text boxes, and deleted text are left out, and its
+  main part must be `word/document.xml`. An EPUB's chapters lose their
+  headings as sections: a chapter is one section. Legacy `.doc`, images of
+  text inside a document, and books protected by DRM are not read.
+- **An HTML page, a DOCX, or an EPUB is read alone or nearly so.** Reading
+  one is charged what its format could expand to, which is most of the
+  256 MiB the readers share, and all of it for an EPUB, so a folder of many
+  of them is indexed with less in parallel than a folder of Markdown.
 - **A file that grows by more than 1 MiB** while the folder is indexed is
   reported as changed and read on the next run.
 - **Very deeply nested answers are shown as plain text.** An answer with more
@@ -4286,8 +4462,8 @@ are added, and nothing is read or embedded again.
 
 ## Security notes
 
-- Text from notes, PDFs, file names, and models is never trusted to be plain
-  text. Everything drawn on screen is reduced to text and colour; terminal
+- Text from notes, PDFs, documents, file names, and models is never trusted
+  to be plain text. Everything drawn on screen is reduced to text and colour; terminal
   control sequences are removed, including ones a Markdown renderer would
   decode from character references.
 - The same holds for what `idxr index` and `idxr ask` print: control sequences

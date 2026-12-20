@@ -2,10 +2,13 @@ package index
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"runtime"
 	"sync"
 	"unsafe"
+
+	"golang.org/x/net/html"
 
 	"idxr/internal/chunk"
 	"idxr/internal/extract"
@@ -210,12 +213,7 @@ func (ix *Indexer) files(ctx context.Context, found []extract.File, known map[st
 }
 
 // readLimit is the per-file size limit of a kind.
-func readLimit(k extract.Kind) int64 {
-	if k == extract.KindPDF {
-		return MaxPDFBytes
-	}
-	return MaxMarkdownBytes
-}
+func readLimit(k extract.Kind) int64 { return extract.MaxBytes(k) }
 
 // readAllow is the most bytes a reader may read of f: the size the walk saw
 // and a small slack, never above the limit of its kind.
@@ -255,7 +253,56 @@ const (
 	pdfReserve = (extract.MaxPDFPages+1)*stringBytes + (extract.MaxPDFPages+1)*3*8 +
 		2*(extract.MaxPDFPages+1)*3*8 + (extract.MaxPDFPages+1)*3*ocrRowBytes
 	ocrRowBytes = int64(unsafe.Sizeof(ocrRow{}))
+
+	// htmlNodeBytes is one node of a parsed HTML tree as the allocator
+	// keeps it, and htmlAttrBytes one attribute of an element.
+	htmlNodeBytes = (int64(unsafe.Sizeof(html.Node{})) + 15) / 16 * 16
+	htmlAttrBytes = int64(unsafe.Sizeof(html.Attribute{}))
+	// docxReserve is what a Word document holds next to its text and its
+	// chunks: a section for each paragraph, in a list that grows by copying.
+	docxReserve = (extract.MaxDOCXParagraphs + 1) * 3 * sectionBytes
+	// xmlTokenReserve is the most one tag of an XML part holds while it is
+	// read: a record for each attribute, in a list that grows by copying. An
+	// attribute takes five bytes at the least, and a tag is held to
+	// extract.MaxXMLTokenBytes.
+	xmlTokenReserve = extract.MaxXMLTokenBytes / 5 * 3 * int64(unsafe.Sizeof(xml.Attr{}))
+	// epubReserve is what an EPUB holds next to its text and its chunks:
+	// the manifest and the spine of its package, a record and four strings
+	// for each item at the most, and the list of its chapters. The text of
+	// the names is part of the package, which the archive charge covers.
+	epubReserve = 2*extract.MaxArchiveEntries*3*(8*stringBytes) + (extract.MaxEPUBChapters+1)*3*stringBytes
+	// zipEntryBytes is at least what archive/zip keeps for one entry apart
+	// from its name, its extra field, and its comment.
+	zipEntryBytes = 512
 )
+
+// htmlCost is at most what reading size bytes of HTML holds while they are
+// decoded, parsed, and written as text, apart from the bytes themselves:
+//
+//   - the decoded text, at most four times the bytes; once more as the copy
+//     it is rewritten into before the parse, which adds little; and once
+//     more in the tokenizer, which holds the token it is reading;
+//   - the tree: the text and the attribute values of its nodes are a copy of
+//     the decoded text, and its node and attribute records are bounded
+//     before the parse: the page is rewritten so that it parses to at most
+//     three nodes for each of at most extract.MaxHTMLNodes tokens, and its
+//     attributes are held to extract.MaxHTMLAttrs; and by the size of the
+//     text, since a node takes a byte of it at the least and an attribute
+//     two;
+//   - the canonical text, never longer than the decoded text.
+func htmlCost(size int64) int64 {
+	decoded := min(4*size+1024, extract.MaxHTMLDecoded)
+	nodes := min(3*extract.MaxHTMLNodes, decoded)
+	attrs := min(extract.MaxHTMLAttrs, decoded/2)
+	return 4*decoded + nodes*htmlNodeBytes + 2*attrs*htmlAttrBytes + min(decoded, extract.MaxDocumentText)
+}
+
+// archiveCost is at most what opening an archive of size bytes holds apart
+// from the bytes: the directory archive/zip builds, a record and a copy of
+// the names of each entry, bounded by the preflight of the directory.
+func archiveCost(size int64) int64 {
+	return 2*min(size, extract.MaxZipDirectoryBytes) + min(size/46+1, extract.MaxArchiveEntries)*zipEntryBytes
+}
 
 // readCost is what reading f is charged against the budget: an upper bound on
 // what the file holds, at any moment from the start of its read until its
@@ -264,6 +311,7 @@ const (
 //   - A Markdown file holds its bytes and its text (the chunk text is part of
 //     the text), its heading paths (bounded by MaxHeadingBytesPerFile), and
 //     its records.
+//
 //   - A PDF holds its bytes, the extracted text, which can be as large as the
 //     extractor's output limit whatever the file size, and its records. The
 //     text exists only after the bytes are read; a file that grew takes a
@@ -273,15 +321,47 @@ const (
 //     charged. An OCR pipeline in progress is bounded by the PDF slots, like
 //     an extraction.
 //
+//   - A text file is charged as a Markdown file.
+//
+//   - An HTML file holds its bytes, the decoded text, the parsed tree, and
+//     the canonical text with its sections; see htmlCost.
+//
+//   - A DOCX or an EPUB holds its bytes, the directory of the archive, the
+//     uncompressed part being read, which the archive budget bounds, and the
+//     text and the records read from it; an EPUB also holds the tree of the
+//     one chapter being read. See archiveCost.
+//
 // Nothing a read holds grows with the size of the file beyond these: the
 // chunker keeps no table of characters or lines, the parser's records are
 // bounded by the heading and code block limits, and a file is read into one
 // buffer of its size.
 func (ix *Indexer) readCost(f extract.File) int64 {
 	allow := ix.readAllow(f) + 1 // ReadFile reads one byte past the size
-	if f.Kind == extract.KindPDF {
+	switch f.Kind {
+	case extract.KindPDF:
 		return allow + max(allow, ix.pdfOutputLimit()) + chunkReserve + pdfReserve
+	case extract.KindHTML:
+		// The bytes twice, as for Markdown: a file that grew is read into a
+		// second buffer. The sections and their heading paths are bounded
+		// like those of a Markdown file.
+		return 2*allow + htmlCost(allow) + MaxHeadingBytesPerFile + chunkReserve + markdownReserve
+	case extract.KindDOCX:
+		// The uncompressed parts cannot hold more than a deflate stream of
+		// the archive's size expands to, a little over a thousand times, and
+		// never more than the limit.
+		part := min(allow*1032, extract.MaxArchiveXMLBytes)
+		// The main part, and the text read from it, which is never longer.
+		return 2*allow + archiveCost(allow) + part + min(part, extract.MaxDocumentText) +
+			xmlTokenReserve + docxReserve + chunkReserve
+	case extract.KindEPUB:
+		part := min(allow*1032, extract.MaxArchiveXMLBytes)
+		// One part at a time, a chapter with its tree, and the text of all
+		// chapters, which is never longer than the parts together.
+		return 2*allow + archiveCost(allow) + part + htmlCost(part) + min(part, extract.MaxDocumentText) +
+			xmlTokenReserve + epubReserve + chunkReserve
 	}
+	// Markdown and plain text: a text file has one section and no headings,
+	// and is charged as the Markdown file it could be.
 	return 2*allow + MaxHeadingBytesPerFile + chunkReserve + markdownReserve
 }
 

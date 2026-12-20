@@ -907,7 +907,7 @@ func bookmarkRow(b conversation.Bookmark) string {
 	if b.Citation > 0 {
 		c := b.Source
 		return fmt.Sprintf("source  [%d] %s %s · %s", b.Citation, safetext.Line(c.Path),
-			strings.Replace(c.Locator(), "-", "–", 1), question)
+			c.DisplayLocator(), question)
 	}
 	answer := b.Body.Sentence()
 	if b.Body == conversation.Prose {

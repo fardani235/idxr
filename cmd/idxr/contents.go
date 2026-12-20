@@ -164,7 +164,7 @@ func runContents(e *cmdEnv, args []string) int {
 	if tree.Files == 0 {
 		// The tree of an index with no file is no row at all. Say why
 		// standard output is empty, where a person reads it.
-		e.say("The index of " + root + " holds no file. Run idxr index after putting Markdown or PDF files in the folder.")
+		e.say("The index of " + root + " holds no file. Run idxr index after putting Markdown, PDF, text, HTML, DOCX, or EPUB files in the folder.")
 		return exitOK
 	}
 	if err := tree.WriteText(e.stdout, depth); err != nil {

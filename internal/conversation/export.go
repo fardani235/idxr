@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"idxr/internal/export"
+	"idxr/internal/locator"
 )
 
 // Markdown is a conversation as one Markdown file: a title with the
@@ -36,7 +37,7 @@ func Markdown(s Session, exs []Exchange, loc *time.Location) string {
 		}
 		answer := export.Answer{Question: e.Question, Answer: e.Answer}
 		for _, c := range e.Citations {
-			answer.Sources = append(answer.Sources, export.Source{Number: c.Number, Path: c.Path, Locator: c.Locator(), Heading: c.Heading})
+			answer.Sources = append(answer.Sources, export.Source{Number: c.Number, Path: c.Path, Locator: c.Locator(), Heading: locator.Beside(c.Kind, c.Heading)})
 		}
 		b.WriteString(export.Markdown(answer))
 		b.WriteString("\n")

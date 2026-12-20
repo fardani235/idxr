@@ -36,6 +36,8 @@ import (
 	"unicode/utf8"
 
 	sqlite "modernc.org/sqlite" // pure-Go driver, so the binary builds without cgo
+
+	"idxr/internal/locator"
 )
 
 // FileName is the store's file under the state directory.
@@ -581,17 +583,21 @@ type Citation struct {
 	Heading   string
 }
 
-// Locator is the place in the file, as the index writes it: "lines 14-38",
-// "line 3", or "page 3".
-func (c Citation) Locator() string {
-	if c.Page > 0 {
-		return fmt.Sprintf("page %d", c.Page)
-	}
-	if c.FirstLine == c.LastLine {
-		return fmt.Sprintf("line %d", c.FirstLine)
-	}
-	return fmt.Sprintf("lines %d-%d", c.FirstLine, c.LastLine)
+// Place is the place of the source in the fields a locator is written
+// from. A stored citation keeps no character range, so the locator of an
+// HTML, DOCX, or EPUB source names its heading, paragraph, or chapter alone.
+func (c Citation) Place() locator.Place {
+	return locator.Place{Kind: c.Kind, Heading: c.Heading, FirstLine: c.FirstLine, LastLine: c.LastLine, Page: c.Page}
 }
+
+// Locator is the place in the file, as the index writes it for the kind of
+// the file: "lines 14-38", "line 3", "page 3", "Guide / Install",
+// "paragraph 7", or "chapter 3". A citation stored before kinds were told
+// apart is a page when it has one and lines otherwise.
+func (c Citation) Locator() string { return c.Place().String() }
+
+// DisplayLocator is Locator with an en dash in a range of lines.
+func (c Citation) DisplayLocator() string { return c.Place().Display() }
 
 // Exchange is one question with what it ended as.
 type Exchange struct {
