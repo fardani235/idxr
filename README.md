@@ -7,8 +7,11 @@ index and answers are available to scripts through two commands that need no
 terminal, and a third reports what the machine is missing.
 
 The corpus stays on the machine unless you choose a remote backend. There is no
-server, no daemon, and no upload, and idxr runs no database service of its
-own: its index is a file. The one database it can talk to is a PostgreSQL
+hosted service, no daemon, and no upload, and idxr runs no database service of its
+own: its index is a file. The one server it has is the one you start: a
+local API on a loopback address, or a Model Context Protocol server on
+standard input and output, for an editor or an agent on this machine; see
+[The local API and the MCP server](#the-local-api-and-the-mcp-server). The one database it can talk to is a PostgreSQL
 server of yours, and only to read its schema; see [PostgreSQL](#postgresql).
 
 Several folders can be kept as named workspaces, such as personal notes, a
@@ -589,6 +592,291 @@ in use; the cancelled run is reported, with `"cancelled":true` and an `error`
 in its `run` event, before `stopped`, and watch exits with 130 or 143. A
 second signal ends it at once. watch is not a service: run it in a terminal,
 or under the tool you use to keep processes running.
+
+## The local API and the MCP server
+
+Two commands keep running and answer requests, so an editor, a script, or an
+agent on this machine can ask questions and read citations without a terminal.
+`idxr serve` is an HTTP server on a loopback address. `idxr mcp` is a Model
+Context Protocol (MCP) server on standard input and standard output. Both are
+thin layers over one core, the code the commands and the chat already use, so
+a request is refused, answered, and bounded the same way whichever of the two
+received it.
+
+```sh
+./idxr serve
+```
+
+```text
+idxr: Listening on http://127.0.0.1:43210. The token is in /home/you/.local/state/idxr/api.token.
+```
+
+That line goes to standard error, and nothing ever goes to standard output.
+`serve` stays in the foreground until `ctrl+c` or `SIGTERM`, then cancels the
+index runs it started, closes what it has open, and exits with 130 or 143. It
+is not a service: run it in a terminal, or under the tool you use to keep
+processes running.
+
+| Flag | Meaning |
+| --- | --- |
+| `--listen ADDR` | the address to listen on, `127.0.0.1:0` by default; port 0 lets the system choose a free port |
+| `--workspace NAME` | the workspace a request that names none uses, instead of the active one; `IDXR_WORKSPACE` does the same |
+| `--token-file PATH` | the token file, instead of `api.token` under the state directory |
+
+### What the server accepts
+
+- **A loopback address only.** `--listen` takes `127.0.0.1`, `[::1]`, or a host
+  name whose every address is one of those two. `0.0.0.0`, `[::]`, a public
+  address, and another loopback address such as `127.0.0.2` are refused, and
+  so is a name that resolves to anything else; nothing is bound.
+- **The Host header of this server.** A request is answered only when its
+  `Host` is `127.0.0.1`, `localhost`, or `[::1]` with the port the server
+  printed. A page in a browser that points a name of its own at 127.0.0.1
+  sends that name, and is refused before anything else is looked at. The
+  server sends no cross-origin header and answers no preflight request, so a
+  page cannot read a response.
+- **The token.** Every request except `GET /v1/health` carries
+  `Authorization: Bearer TOKEN`. The token is in the token file. The first
+  start creates it: 32 random bytes written as base64url, with no newline,
+  mode `0600`, in a directory made mode `0700`. A file that exists is used as
+  it is and never rewritten; it must be a regular file, not a link, that only
+  you can read and write, holding one token with no white space. The server
+  prints the path and never the value. To rotate the token, stop the server,
+  delete the file, and start it again. The token file may not be inside the
+  folder of a workspace.
+- **A workspace, never a folder.** A request uses the active workspace, or
+  the one `--workspace` names, and may name another: `"workspace"` in the body
+  of a `POST`, `?workspace=NAME` on a `GET`. A `folder` in a body or a query is
+  refused, and `IDXR_FOLDER` is not read: a folder for one request is not a
+  workspace.
+
+The token protects the socket, and nothing more. A configuration that sends
+data off this machine must have been confirmed in the setup screen for the
+folder, exactly as for the commands; see
+[A configuration that sends data out](#a-configuration-that-sends-data-out).
+`ask`, `search`, and starting an index run are then refused with `403
+forbidden_egress` and the sentence that says to run `idxr --setup` in a
+terminal, before a missing index is reported and before anything is sent. No
+request records that confirmation. The requests that only read local state,
+and the doctor report, are not refused.
+
+Both servers refuse to start when the state directory is inside the folder
+of a workspace.
+
+### The HTTP API
+
+The API is under `/v1`, in JSON. A breaking change would move it to `/v2`; a
+new key in a document is not one.
+
+```sh
+curl -s http://127.0.0.1:43210/v1/health
+```
+
+```json
+{"status":"ok","api":"1","version":"dev"}
+```
+
+```sh
+curl -s http://127.0.0.1:43210/v1/ask \
+  -H "Authorization: Bearer $(cat ~/.local/state/idxr/api.token)" \
+  -d '{"question":"what is the pricing floor?"}'
+```
+
+```json
+{"version":1,"command":"ask","question":"what is the pricing floor?","outcome":"answered","mode":"keyword","answer":"The floor is twenty dollars [1].","model":"qwen2.5-coder:3b","citations":[{"number":1,"path":"pricing.md","locator":"lines 1-4","first_line":1,"last_line":4,"page":0,"heading":"Pricing","text":"# Pricing\n\nEvery account pays a floor of twenty dollars a month.\n","kind":"markdown","char_start":0,"char_end":62}],"prompt_tokens":521,"context_tokens":8192,"answer_tokens":2048,"sources_used":1,"sources_dropped":0,"reranked":false,"rerank_notice":"","filters":{"folder":[],"file":[],"kind":[],"heading":[],"section":[],"after":"","before":""},"session":"","session_saved":false,"warnings":[],"error":""}
+```
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `GET /v1/health` | no token | `status`, `api`, and the build `version` |
+| `GET /v1/workspaces` | | `active`, `default` (the workspace a request that names none uses), and `workspaces`, each with `name` and `folder` |
+| `GET /v1/models` | | `chat` and `embedding`, each null or `backend`, `model`, and `key_present`; `chat` also has `context_tokens` and `context_source` (`setting`, `known_model`, or `unknown`). No key value, and no model service is asked |
+| `GET /v1/filters` | | `filters`, the seven filter names, and `kinds`, the values of a `kind:` filter |
+| `POST /v1/search` | `question`, `workspace` | `mode`, `notice`, `filters`, `hits`, and `dropped`. No chat model is called and nothing is stored |
+| `POST /v1/citation` | `path`, and one or more of `kind`, `heading`, `first_line`, `last_line`, `page`, `char_start`, `char_end`; `workspace` | the one stored passage that matches: those fields, `locator`, and `text` |
+| `POST /v1/ask` | `question`, `workspace`, `session`, `stream` | the document of `idxr ask --json`, plus `session_saved`; its citations also carry `kind`, `char_start`, and `char_end` |
+| `POST /v1/estimate` | `workspace` | the embedding estimate of the next index run: `passages`, `tokens`, `seconds`, `cost_usd`, `price_per_million`, `remote` |
+| `GET /v1/doctor` | `?workspace=` | the document of `idxr doctor --json`, with status 200 whatever the checks say |
+| `POST /v1/index` | `workspace` | `202` with `workspace` and `started`; `409` while a run is active for the workspace |
+| `GET /v1/index/status` | `?workspace=` | `workspace`, `last_indexed_at`, `active`, `phase`, `done`, `total`, `path`, `plan`, `other_process` |
+| `GET /v1/index/events` | `?workspace=` | server-sent events of the active run: `progress`, then `done` |
+| `POST /v1/index/cancel` | `workspace` | `202` with `workspace` and `"cancelled":true`; `404` when this server runs none |
+| `GET /v1/sessions` | `?workspace=`, or `?all=true` | `sessions`, as `idxr sessions list --json` |
+| `GET /v1/sessions/ID` | | `session` and `exchanges`, as `idxr sessions show --json`; each exchange also has `exchange`, its sequence number |
+| `GET /v1/sessions/ID/markdown` | | the conversation as `text/markdown`. No file is written |
+| `DELETE /v1/sessions/ID` | | `204`. The exchanges and bookmarks are removed, and nothing else |
+| `GET /v1/bookmarks` | `?workspace=` | `bookmarks`, each with `session`, `exchange`, `citation`, `at`, `question`, `answer`, `body`, and `source` for a cited source |
+| `POST /v1/bookmarks` | `session`, `exchange`, `citation` | `201` with the bookmark when it was added, `200` with `"removed":true` when it was removed |
+| `DELETE /v1/bookmarks/SESSION/EXCHANGE/CITATION` | | `204`, or `404` |
+
+A hit, a dropped passage, and a citation carry every field that places a
+passage: `path`, `kind`, `heading`, `first_line`, `last_line`, `page`,
+`char_start`, `char_end`, and `locator`, the same place in words. Send those
+fields back to `POST /v1/citation` to read the passage again; a locator is
+never parsed or guessed. Exactly one stored passage must match: none is
+`404`, and more than one is `400`, asking for more fields. A time in a
+document the API adds is RFC 3339 in UTC; the embedded command documents keep
+their own.
+
+**Ask.** `POST /v1/ask` never indexes. It answers from the index as it is,
+even when the folder has changed since, and a workspace with no index is `404
+no_index`: a request must not start a long embedding run by surprise.
+`GET /v1/index/status` says when the last run completed, and `POST /v1/index`
+starts one. Without `session` nothing is stored. With the id of a stored
+session of the workspace, the conversation is continued as `idxr ask
+--session` continues it, and the exchange is added whatever it ended as;
+`"session":"new"` starts a conversation, and the response carries its id;
+an error after the exchange was stored carries it too, as `session` in its
+`details`.
+When the exchange cannot be saved, the answer is still returned, with
+`"session_saved":false` and a warning. The outcomes `answered`,
+`no_passages`, `no_model`, `no_room`, `model_empty`, and `too_long` are status
+200 with the document; so is `model_failed` when the model failed after it
+wrote text, which is then in `answer`. A model that fails before any text is
+`503`.
+
+With `"stream":true` the response is `text/event-stream`:
+
+```text
+event: retrieved
+data: {"mode":"keyword","notice":"","filters":{...},"hits":[{"number":1,"path":"pricing.md",...}],"dropped":[],"budget_dropped":[]}
+
+event: token
+data: {"text":"The floor is "}
+
+event: done
+data: {"version":1,"command":"ask","outcome":"answered","answer":"The floor is twenty dollars [1].",...,"session":"","session_saved":false,"partial":false,"note":""}
+```
+
+`retrieved` is the search document: `hits` are the numbered passages in the
+prompt, `dropped` the passages the section and file caps set aside, and
+`budget_dropped` the ones the token budget left out. An outcome without an
+answer sends `retrieved` and then `done`. A failure before the first token is
+one `error` event with the error document, and the stream ends; an error
+before the stream starts is an ordinary error response. After tokens, an
+error or the size limit keeps the text that was sent: `done` says
+`"outcome":"answered"`, `"partial":true`, and why in `note`. Closing the
+connection stops the answer; the partial answer is stored only when the
+request named a session.
+
+**Index.** One run is active for a workspace at a time. The run belongs to the
+server, not to the request that started it: it goes on until it finishes, is
+cancelled, or the server stops. The status opens no index. `last_indexed_at`
+is when the last run completed, `""` before any, and it is kept through a run
+that fails or is cancelled. `other_process` is `"write"` while another `idxr`
+process is writing the index and `"open"` while one is opening it; such a run
+is not this server's, and cannot be cancelled here. A `progress` event has
+`phase` (`files`, `ocr`, `embed`, `ivf`, or `maintain`), `done`, `total`,
+`path`, and `plan`, the embedding estimate or null; one is sent at once when
+the phase changes, and otherwise at most every 200 milliseconds. `done` is the
+document of `idxr index --json` plus `workspace`. Closing the stream ends the
+stream, not the run.
+
+An error is a status and one document:
+
+```json
+{"error":{"code":"no_index","message":"The workspace default has no index. Run idxr index, or POST /v1/index.","details":{"workspace":"default"}}}
+```
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `bad_request` | 400 | the body is not one JSON object of known fields, a field is missing or out of range, a filter is invalid, a locator matches more than one passage, or the session belongs to another workspace |
+| `unauthorized` | 401 | the token is missing or wrong |
+| `forbidden_egress` | 403 | the configuration sends data off the machine and was not confirmed for the folder |
+| `not_found` | 404 | no such workspace, session, bookmark, passage, or active run |
+| `no_index` | 404 | the workspace has no index |
+| `conflict` | 409 | an index run is active, or the index has a write-ahead log pending |
+| `busy` | 429 | four questions are being answered; `Retry-After` says when to try again |
+| `internal` | 500 | a store or index failure that is not the caller's, or the server is stopping |
+| `model_unavailable` | 503 | the chat model failed before it wrote any text |
+| `timeout` | 504 | the question passed its time limit |
+
+A body is at most 64 KiB. A question is 1 to 2000 characters after it is
+cleaned, as for `idxr ask`. Four questions are answered at once; a fifth waits
+one second for a place and is then `429`. A question takes at most ten
+minutes. An embedding backend that fails is not an error: a search falls back
+to keyword search with a `notice`.
+
+After its first line, `serve` writes one line per request to standard error:
+
+```text
+idxr: POST /v1/ask 200 1.412s workspace=default in=44 out=1187
+```
+
+The method, the path, the status, the duration, the workspace, and the bytes
+read and written. It holds no question, answer, or passage, no header, and no
+token.
+
+### The MCP server
+
+```sh
+./idxr mcp
+```
+
+An agent or an editor starts it and speaks JSON-RPC to it, one message per
+line. Standard output carries protocol messages only; one line per tool call
+goes to standard error. It runs until standard input ends, and exits with 0,
+or until it is interrupted, and exits with 130 or 143; either way it cancels
+the index runs it started. It takes `--workspace NAME`, as `serve` does.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"filters","arguments":{}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"instructions":"One corpus is one workspace: ...","protocolVersion":"2025-06-18","serverInfo":{"name":"idxr","version":"dev"}}}
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"filters\":[...],\"kinds\":[...]}"}],"structuredContent":{"filters":["folder","file","kind","heading","section","after","before"],"kinds":["markdown","md","pdf","text","txt","html","docx","epub"]},"isError":false}}
+```
+
+The server offers tools and nothing else: no resources and no prompts. Each
+of its sixteen tools is one operation of the core, has an input and an output
+schema, and returns its document as `structuredContent`; `ask` and `search`
+also return the answer or the passages as text, with the numbered sources, as
+a person reads them.
+
+| Tool | Input | Reads only | Reaches outside |
+| --- | --- | --- | --- |
+| `workspaces` | | yes | no |
+| `search` | `question`, `workspace` | yes | when the embedding model is remote |
+| `ask` | `question`, `workspace`, `session` | no | yes |
+| `citation` | `path`, locator fields, `workspace` | yes | no |
+| `index_status` | `workspace` | yes | no |
+| `index_start` | `workspace` | no | when the embedding model is remote |
+| `index_cancel` | `workspace` | no | no |
+| `sessions` | `workspace`, `all` | yes | no |
+| `session_get` | `id` | yes | no |
+| `session_delete` | `id` | no, destructive | no |
+| `bookmarks` | `workspace` | yes | no |
+| `bookmark_toggle` | `session`, `exchange`, `citation` | no | no |
+| `doctor` | `workspace` | yes | yes: it may ask a confirmed remote endpoint for its model list |
+| `models` | | yes | no |
+| `filters` | | yes | no |
+| `estimate` | `workspace` | yes | no |
+
+The columns are the tool annotations: `readOnlyHint`, `destructiveHint`
+(`session_delete` only, which asks nothing: a client asks its user), and
+`openWorldHint`. `idempotentHint` is true for the tools that only read.
+
+`ask` returns the whole answer: a tool result has no token stream, and a
+client that wants one uses the HTTP stream. `index_start` returns at once.
+When the call carries a progress token, `notifications/progress` follow until
+the run ends: `progress` is the steps done, `total` the steps of the phase,
+and `message` is JSON with `phase`, `path`, and `plan`; the last one has
+`"phase":"done"` and `"cancelled"`, true or false.
+
+A refusal or a failure of a tool is a tool result with `"isError":true` and a
+sentence that names the cause: arguments a tool does not take, a workspace
+with no index, a session that is not there, a configuration that was not
+confirmed, with the sentence that says to run `idxr --setup`. A message that
+is not a request, a method the server does not have, and a tool that is not
+listed are JSON-RPC errors. The server gives a client three rules when it
+starts: one corpus is one workspace; pass `session` to continue a
+conversation, and without it nothing is stored; and a citation is a path and
+a locator, opened through `citation` or in the editor, not by guessing a line.
+
+Neither server writes the configuration, syncs mail, runs the evaluation, or
+maintains the cache, and neither writes anything inside an indexed folder.
 
 ## Mail
 
@@ -3838,6 +4126,8 @@ reads and writes no session.
 | Mail | the mail folder, `idxr/mail/<address>` under the user data directory by default, mode `0700`, files `0600` |
 | Copied citations and exported answers | `citations/` and `exports/` in `idxr/` under the user state directory: `$XDG_STATE_HOME` when it is set and absolute, else `~/.local/state` on Linux, `~/Library/Application Support` on macOS, and the user configuration directory on Windows; mode `0700`, files `0600` |
 | Conversations and bookmarks | `sessions.db` in `idxr/` under the user state directory, mode `0600`; see [Sessions](#sessions) |
+| The token of the local API | `api.token` in `idxr/` under the user state directory, or the file `serve --token-file` names, mode `0600`; see [The local API and the MCP server](#the-local-api-and-the-mcp-server) |
+| The time of the last completed index run | `last-indexed` beside the index, in its directory in the cache, mode `0600` |
 | The record of requests that left the machine | `egress.log` and `egress.log.1` in `idxr/` under the user state directory, mode `0600`, with `egress.lock` beside them where the system has an advisory file lock; see [The egress log](#the-egress-log) |
 | An exported conversation | `session-YYYYMMDD-HHMMSS.md` in `exports/` under the state directory, or the file you name with `sessions export --out`, mode `0600` |
 | An answer saved with `ask --out` | the file you name, outside the indexed folder, mode `0600` |
@@ -4462,6 +4752,15 @@ are added, and nothing is read or embedded again.
 
 ## Security notes
 
+- `idxr serve` listens on `127.0.0.1` or `[::1]` only, answers only requests
+  whose `Host` header names it, sends no cross-origin header, and requires a
+  token that is compared in constant time. The token is local access to your
+  notes and your stored conversations: anything that can read the token file
+  can ask what they hold. It is not consent to send them anywhere: a
+  configuration that sends data off the machine is confirmed in the setup
+  screen, and no request can record that. Requests are not encrypted, which
+  is why the server binds no address another machine can reach. `idxr mcp`
+  has no socket at all: whatever starts it has what it offers.
 - Text from notes, PDFs, documents, file names, and models is never trusted
   to be plain text. Everything drawn on screen is reduced to text and colour; terminal
   control sequences are removed, including ones a Markdown renderer would

@@ -224,10 +224,11 @@ type Store struct {
 }
 
 // Open opens the index at path, creating it with the current schema when the
-// file does not exist. Opening an existing index of the current version
-// writes nothing. An index of another version returns a *SchemaError and is
-// left untouched: Open never upgrades, so a run that may not write the index
-// cannot migrate it. OpenUpgrade is the open for a run that may.
+// file does not exist or is empty. Opening an existing index of the current
+// version writes nothing. A non-empty database with no idxr tables, and an
+// index of another version, return a *SchemaError and are left untouched:
+// Open never fills or upgrades a database it did not create. OpenUpgrade is
+// the open for a run that may.
 //
 // The directory is created with mode 0700 and the file with mode 0600: the
 // index holds a copy of the text of every note.
@@ -259,7 +260,7 @@ func lockOpen(path string) (unlock func(), err error) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create index directory: %w", err)
 		}
-		unlock, err = lockFile(context.Background(), filepath.Join(dir, openLockName))
+		unlock, err = lockFileTracked(context.Background(), filepath.Join(dir, openLockName))
 		if err == nil {
 			return unlock, nil
 		}
@@ -272,7 +273,8 @@ func lockOpen(path string) (unlock func(), err error) {
 // lockWrite takes the lock a run holds while it writes the index. It waits for
 // another run until ctx ends.
 func lockWrite(ctx context.Context, path string) (unlock func(), err error) {
-	unlock, err = lockFile(ctx, filepath.Join(filepath.Dir(path), writeLockName))
+	name := filepath.Join(filepath.Dir(path), writeLockName)
+	unlock, err = lockFileTracked(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("lock the index: %w", err)
 	}
@@ -297,13 +299,14 @@ func open(path string) (*Store, error) {
 const unreadableVersion = "unreadable"
 
 // openAny opens the index at path whatever schema version it records, and
-// returns that version. It creates the file, and the schema in a database
-// without tables. Nothing else is written.
+// returns that version. It creates the file when it is missing, and the
+// schema only in a new or empty file. Nothing else is written.
 //
-// A file SQLite cannot read as a database, and a database without a meta
-// table, return a *SchemaError. Any other failure to read, such as a busy
-// database or an input error, is returned as it is: it says nothing about
-// the schema, so no caller may take it as a reason to replace the index.
+// A file SQLite cannot read as a database, a database without a meta
+// table, and a non-empty database without tables return a *SchemaError. Any
+// other failure to read, such as a busy database or an input error, is
+// returned as it is: it says nothing about the schema, so no caller may take
+// it as a reason to replace the index.
 func openAny(path string) (*Store, string, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -311,6 +314,7 @@ func openAny(path string) (*Store, string, error) {
 	}
 	info, err := os.Lstat(path)
 	exists := err == nil
+	created := false
 	switch {
 	case exists && !info.Mode().IsRegular():
 		return nil, "", fmt.Errorf("index path %s is not a regular file", path)
@@ -322,6 +326,7 @@ func openAny(path string) (*Store, string, error) {
 			return nil, "", fmt.Errorf("create index file: %w", err)
 		}
 		f.Close()
+		created = true
 	}
 
 	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String() +
@@ -348,6 +353,10 @@ func openAny(path string) (*Store, string, error) {
 		return fail(err)
 	}
 	if tables == 0 {
+		if !created && info.Size() > 0 {
+			db.Close()
+			return nil, "", &SchemaError{Path: path}
+		}
 		s.useWAL()
 		if err := s.create(); err != nil {
 			db.Close()

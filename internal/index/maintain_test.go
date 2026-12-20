@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"idxr/internal/llm/llmtest"
 )
@@ -214,6 +215,38 @@ func TestRunMaintainsAfterALargeChange(t *testing.T) {
 	quickCheck(t, ix.Store)
 	if got := paths(t, ix.Store, `"lighthouse"`); len(got) == 0 {
 		t.Fatal("the index does not answer after compaction")
+	}
+}
+
+// A cancel that arrives during maintenance marks the run cancelled and keeps
+// the previous completed-run time.
+func TestCancelledMaintainKeepsLastIndexed(t *testing.T) {
+	ix, dir := manyNotes(t, MaintainFiles, longNote)
+	first := mustRun(t, ix)
+	if !first.Maintained {
+		t.Fatalf("the fixture run was not maintained: %+v", first)
+	}
+	file := ix.Store.Path()
+	at, ok := LastIndexed(file)
+	if !ok {
+		t.Fatal("the first run recorded no last-indexed time")
+	}
+	time.Sleep(5 * time.Millisecond)
+	for i := 0; i < MaintainFiles; i++ {
+		write(t, dir, fmt.Sprintf("n%04d.md", i), longNote(i)+"\nChanged before the cancelled run.\n")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ix.OnProgress = func(p Progress) {
+		if p.Phase == "maintain" {
+			cancel()
+		}
+	}
+	sum, err := ix.Run(ctx)
+	if !sum.Cancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled maintenance run: cancelled %v, err %v, sum %+v", sum.Cancelled, err, sum)
+	}
+	if got, ok := LastIndexed(file); !ok || !got.Equal(at) {
+		t.Fatalf("a cancelled run moved last-indexed from %v to %v", at, got)
 	}
 }
 

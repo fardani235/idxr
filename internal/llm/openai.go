@@ -218,7 +218,7 @@ type RemoteEmbedder struct {
 }
 
 func (e *RemoteEmbedder) Model() string   { return e.model }
-func (e *RemoteEmbedder) Backend() string { return "remote " + e.r.Host() }
+func (e *RemoteEmbedder) Backend() string { return remoteBackend(e.r.Host()) }
 func (e *RemoteEmbedder) Address() string { return e.r.Address() }
 
 func (e *RemoteEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
@@ -254,4 +254,20 @@ func (e *RemoteEmbedder) Embed(ctx context.Context, texts []string) ([][]float32
 		out[at] = d.Embedding
 	}
 	return out, nil
+}
+
+// remoteBackend is the backend identity of an embedder at the endpoint host:
+// what the index records beside the model, so two endpoints that offer a
+// model of one name are told apart.
+func remoteBackend(host string) string { return "remote " + host }
+
+// RemoteEmbedBackend is the backend identity an embedder of the endpoint at
+// baseURL reports, built without a client and without a key, so it contacts
+// nothing. It is what RemoteEmbedder.Backend returns for the same address.
+func RemoteEmbedBackend(baseURL string) (string, error) {
+	u, err := CheckRemoteURL(baseURL)
+	if err != nil {
+		return "", fmt.Errorf("API endpoint: %w", err)
+	}
+	return remoteBackend(u.Host), nil
 }

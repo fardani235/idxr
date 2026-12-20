@@ -169,7 +169,7 @@ func atWordStart(s string, i int) bool {
 // fieldAt returns the filter field s begins with and the length of its name
 // and colon, or 0 when s does not begin with one.
 func fieldAt(s string) (field string, n int) {
-	for _, name := range []string{FieldFolder, FieldFile, FieldKind, FieldHeading, FieldSection, FieldAfter, FieldBefore} {
+	for _, name := range filterFields {
 		if len(s) > len(name) && s[len(name)] == ':' && strings.EqualFold(s[:len(name)], name) {
 			return name, len(name) + 1
 		}
@@ -375,16 +375,43 @@ func FilterDate(t time.Time) string {
 // KindsText names the values a kind filter takes, as a message says them.
 const KindsText = "markdown, md, pdf, text, txt, html, docx, or epub"
 
+// filterKinds are the values a kind filter takes, in the order a message
+// names them, each with the kind the index stores for it: md is markdown and
+// txt is text. The parser and the list a client is shown both read this
+// table, so they cannot drift.
+var filterKinds = []struct{ value, kind string }{
+	{"markdown", "markdown"}, {"md", "markdown"}, {"pdf", "pdf"}, {"text", "text"}, {"txt", "text"},
+	{"html", "html"}, {"docx", "docx"}, {"epub", "epub"},
+}
+
+// filterFields are the filter fields, in the order they are documented.
+var filterFields = []string{FieldFolder, FieldFile, FieldKind, FieldHeading, FieldSection, FieldAfter, FieldBefore}
+
+// FilterFields are the names of the filters a question may carry.
+func FilterFields() []string { return append([]string(nil), filterFields...) }
+
+// FilterKinds are the values a kind filter accepts, as the parser reads
+// them.
+func FilterKinds() []string {
+	out := make([]string, len(filterKinds))
+	for i, k := range filterKinds {
+		out[i] = k.value
+	}
+	return out
+}
+
+// KindOf is the file kind a kind filter value names, as the index stores it,
+// and whether the value is one a kind filter accepts.
+func KindOf(value string) (string, bool) { return kindOf(value) }
+
 // kindOf is the file kind a kind filter value names, as the index stores
 // it: md is markdown and txt is text. Case is ignored.
 func kindOf(value string) (string, bool) {
-	switch v := strings.ToLower(value); v {
-	case "markdown", "md":
-		return "markdown", true
-	case "text", "txt":
-		return "text", true
-	case "pdf", "html", "docx", "epub":
-		return v, true
+	v := strings.ToLower(value)
+	for _, k := range filterKinds {
+		if k.value == v {
+			return k.kind, true
+		}
 	}
 	return "", false
 }

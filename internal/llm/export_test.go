@@ -115,10 +115,9 @@ const (
 	MaxShowBytes  = maxShowBytes
 )
 
-// AnswerReserve, KnownContext, and ContextLength expose the budget parts.
+// AnswerReserve and ContextLength expose the budget parts.
 var (
 	AnswerReserve = answerReserve
-	KnownContext  = knownContext
 	ContextLength = contextLength
 	SourceBlock   = sourceBlock
 )

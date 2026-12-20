@@ -484,3 +484,179 @@ cancellation, and standard output purity; race tests for the registry and
 store; and fuzz tests for JSON decoders and the question field. Final checks
 include formatting, vet, cross-builds, the existing test suites, race tests,
 and OpenSpec validation.
+
+## Decisions recorded during apply
+
+These are the choices the specification left open, made while the change was
+built. Each is covered by a test.
+
+### A1. Starting a conversation: `"session": "new"`
+
+The specification lets an ask continue a stored session and requires that an
+ask with a session opens the store when none exists, but names no way to
+create a session. Without one, a client could only continue conversations the
+terminal chat started, and the save-opens-the-store scenario could not occur.
+`session` therefore takes the reserved value `"new"`: the exchange is saved as
+the first of a new session, and the response carries its id. An id that is not
+in the store is `not_found`; a value that is not an id and not `"new"` is
+`not_found`; an empty value is `bad_request`. The MCP `ask` tool takes the
+same value.
+
+### A2. Statuses for what the error table does not name
+
+- A request whose `Host` is not this server's is refused with 400
+  `bad_request`, before the token is looked at, so the answer does not say
+  whether a token was right.
+- An `OPTIONS` request is 405 with code `bad_request`, an `Allow` header, and
+  no cross-origin header. A path that exists with another method is the same.
+- A path that is not part of the API, and a path that is not written in its
+  clean form, is 404 `not_found`. Nothing is redirected.
+- A caller that went away is sent nothing. The access log records it with
+  status 499.
+
+### A3. Request rules beyond the body
+
+- An empty body is an object without keys, so `POST /v1/index` needs none.
+- A query parameter a path does not take is refused as `bad_request`, and so
+  is one given twice. `all` is `true` or `false`.
+- A body on a `GET` or a `DELETE` is refused.
+- `folder` is refused by name, in whatever letter case, before any other
+  field is looked at, so the refusal says why.
+- A request body is given 30 seconds to arrive, and one write of a response
+  30 seconds to be taken. A streamed answer whose caller stops reading is
+  stopped, as one whose caller went away is.
+
+### A4. Workspace selection
+
+- The workspace list carries `default`, the workspace a request that names
+  none uses, beside `active`, the configuration's.
+- `IDXR_WORKSPACE` is read once, at start, as the default of `--workspace`.
+  `IDXR_FOLDER` is never read by either server. The other `IDXR_` settings
+  are laid over the configuration as for the commands.
+- A workspace whose folder does not exist is `not_found`. A workspace whose
+  folder holds one of idxr's own directories is `conflict`.
+- `serve --workspace` and `mcp --workspace` with a name the configuration
+  does not hold refuse to start, status 1. With no configuration yet they
+  start: the workspace list is then empty. A configuration file that exists
+  but cannot be read refuses to start, status 1, so the state-directory and
+  token-path checks are never skipped.
+- A `--listen` value that is refused is a usage error, status 2, before
+  anything is created.
+
+### A5. The last-indexed record and the lock probe
+
+- The record is the file `last-indexed` in the index's directory. Every run
+  that completes writes it, whichever front end started it, so the status of
+  a server is right after an `idxr index` in another terminal. It is written
+  to a temporary file and renamed. A write that fails changes nothing about
+  the run and is not reported.
+- An advisory lock belongs to an open file, not to a process, so the system
+  cannot say whether a held lock is this process's. `internal/index` keeps a
+  registry of the lock files this process holds, and the probe asks it before
+  and after it tests a lock.
+- An index written by a newer build is `conflict`; one of an older schema is
+  `no_index`, as `session.Open` reports it; one whose index file exists and
+  was never filled is `no_index`.
+
+### A6. Ask details
+
+- A question waits for one of the four places after its question, its
+  filters, and its session id were checked, and before anything is opened.
+- Not streamed, a deadline that passes is 504 `timeout` even when text had
+  arrived; the partial exchange is stored when a session was named. Streamed,
+  after tokens it is `done` with `partial: true`, as any other late failure.
+- An exchange is stored whatever the question ended as, including a model
+  failure and a cancelled answer, as `ask --session` does.
+- A search has a deadline of two minutes, and is 504 `timeout` past it.
+
+### A7. Documents
+
+- The response documents are types of `internal/api`. The commands keep their
+  own types; a test compares the key sets, and another compares the document
+  of `idxr ask --json` and of `idxr index --json` with the API's, value for
+  value. The sentences both write are functions of `internal/api`, which the
+  commands call.
+- `POST /v1/bookmarks` returns the bookmark document itself with 201, and
+  `{"removed": true}` with 200. The MCP `bookmark_toggle` tool returns
+  `added`, `removed`, and `bookmark`.
+- `GET /v1/sessions/{id}/markdown` writes times as `idxr sessions export`
+  does, so the two forms of one conversation are the same text.
+- The estimate counts the passages the index holds. A file the next run
+  would read for the first time is not known yet.
+
+### A8. MCP protocol
+
+- The server implements protocol version `2025-06-18`, and agrees to
+  `2025-03-26` and `2024-11-05` when a client asks for one of them.
+- It answers `ping`, and acts on `notifications/cancelled`: the call is
+  stopped and not answered.
+- Tool calls run beside the reader, at most sixteen at once, so a status or
+  a cancel is not kept waiting by a long answer. A call whose id is that of a
+  call still running is refused as an invalid request.
+- A message longer than 1 MiB is refused and the session goes on. A batch is
+  an invalid request.
+- `openWorldHint` of `search` and `index_start` is read from the
+  configuration when the tools are listed.
+
+### A9. The token
+
+The token file holds a non-empty UTF-8 token of at most 4096 bytes without
+white space or control characters. A file a person wrote by hand with a short
+token is therefore accepted: the file is theirs and private. The token the
+server makes is always 32 random bytes.
+
+### A10. Found in review, and changed
+
+An independent review of the built change found no way past the token, the
+Host check, the egress rule, or the folder rule, and six defects, each fixed
+and covered by a test:
+
+- A request refused without its body being read held its connection until
+  the rest of the body came, which could be never, with no token needed. A
+  body now has 30 seconds from the moment the request arrives, and two
+  seconds more once the request was answered without reading it.
+- A request the server ended because it was stopping was treated as a caller
+  that went away, and was sent nothing. It is now 500 `internal`, saying that
+  the server is stopping; only a caller that really went away gets no answer.
+- A start that was still opening the index was visible as a run. It now only
+  holds the workspace's place until its session is open: a status, a
+  subscriber, and a cancel do not see it.
+- A question with `"session": "new"` that ended in an error left a session
+  the caller was never told about. An error after a save now carries
+  `session` and `session_saved` in its details.
+- An MCP client that wrote its requests and closed the pipe got no answer to
+  the calls still running. The end of the input now lets them finish; an
+  interrupt stops them.
+- With an index file that was created and never filled, ask and search
+  reported `no_index` before the egress refusal. The refusal now comes first
+  there too.
+
+### A11. Found in the second review, and changed
+
+- The egress pre-check treats an index as filled only when its folder is
+  recorded, so a SQLite-created but unfilled index also refuses first.
+- The service marks itself stopping before request contexts are ended, so an
+  in-flight request during shutdown receives 500 `internal` instead of an
+  empty 200; a real caller disconnect still receives no response.
+- A cancellation during maintenance marks the run cancelled and leaves the
+  previous last-indexed time unchanged.
+- An index written by a newer build returns 409 `conflict` for ask and search,
+  as it already did for citation, estimate, and index start.
+- An MCP notification is never answered, even when its JSON-RPC version or
+  method is invalid.
+- Tracked lock acquisition registers under the same lock that `ProbeLocks`
+  holds, so a transient lock of this process cannot be reported as another
+  process's.
+- A configuration that exists but cannot be read now refuses startup, and
+  `StateDirProblem` returns the configuration error instead of treating it as
+  no workspace, so the state-directory and token-path safety checks cannot be
+  skipped.
+
+### A12. Found in the third review, and changed
+
+- Ask and search open an existing index read-only when `MustExist` is set.
+  A non-empty SQLite database with no idxr tables is refused as `no_index`
+  instead of having the idxr schema written into it. When a write-ahead log is
+  pending, the writing open is still used so a reader sees the index as it is.
+  `index.Open` also no longer creates the schema in a non-empty database with
+  no tables.

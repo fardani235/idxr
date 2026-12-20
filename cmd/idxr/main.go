@@ -10,7 +10,9 @@
 // command keeps a local description of the schema of a PostgreSQL database
 // in a workspace, the contents command prints the table of contents of an
 // index, the watch command keeps an index up to date while its folder is
-// edited, and the cache command lists the indexes and removes one.
+// edited, the cache command lists the indexes and removes one, the serve
+// command answers a local HTTP API on a loopback address, and the mcp command
+// speaks the Model Context Protocol on standard input and output.
 package main
 
 import (
@@ -60,6 +62,8 @@ Usage:
   idxr contents [flags]        print the folders, files, and sections of the index
   idxr watch [flags] [folder]  keep the index up to date while the folder is edited
   idxr cache list|size|remove  see the index cache and remove one index
+  idxr serve [flags]           run the local API on a loopback address
+  idxr mcp [flags]             run a Model Context Protocol server on standard input and output
 
 With no configuration, idxr opens a setup screen and indexes nothing until
 you confirm. A folder given here is offered in that screen. With one, a
@@ -71,11 +75,14 @@ one is resumed, exported, or deleted. ctrl+o opens the contents screen: the
 folders, files, and sections of the index, to browse, open, and ask about.
 
 index, ask, doctor, config, mail, workspace, sessions, web, google, db,
-contents, watch, and cache run without a terminal, except google setup, which
-needs one, and are commands only as the first argument; a folder with one of
-those names is given as ./index, ./ask, ./doctor, ./config, ./mail,
-./workspace, ./sessions, ./web, ./google, ./db, ./contents, ./watch, or
-./cache. index, ask, web, google sync, google status, db sync, db status,
+contents, watch, cache, serve, and mcp run without a terminal, except google
+setup, which needs one, and are commands only as the first argument; a folder
+with one of those names is given as ./index, ./ask, ./doctor, ./config,
+./mail, ./workspace, ./sessions, ./web, ./google, ./db, ./contents, ./watch,
+./cache, ./serve, or ./mcp. serve and mcp keep running: serve answers a local
+HTTP API on a loopback address, with a token, and mcp speaks the Model
+Context Protocol on standard input and output; both take --workspace and no
+folder. index, ask, web, google sync, google status, db sync, db status,
 contents, and watch need a saved
 configuration: the one the setup screen saves, or one written with idxr
 config set or idxr workspace add. doctor and config run without one, cache
@@ -95,8 +102,8 @@ see idxr ask --help. The commands also read settings from IDXR_ variables;
 the terminal chat does not. See idxr index --help, idxr ask --help, idxr
 doctor --help, idxr config --help, idxr mail --help, idxr workspace --help,
 idxr sessions --help, idxr web --help, idxr
-google --help, idxr db --help, idxr contents --help, idxr watch --help, and
-idxr cache --help.
+google --help, idxr db --help, idxr contents --help, idxr watch --help,
+idxr cache --help, idxr serve --help, and idxr mcp --help.
 
 Flags:
 `)

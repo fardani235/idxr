@@ -3,14 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
+	"idxr/internal/api"
 	"idxr/internal/index"
 	"idxr/internal/safetext"
 	idxsession "idxr/internal/session"
-	"idxr/internal/tokenizer"
 )
 
 const indexHelp = `idxr index brings the index of a folder up to date and prints a summary.
@@ -82,31 +81,12 @@ type indexDocument struct {
 // embeddingDocument is the embedding estimate in the index document. Every
 // figure is an estimate. Seconds is 0 when the time is unknown. CostUSD and
 // PricePerMillion are 0 when no cost is shown: the backend is local, or no
-// price is set.
-type embeddingDocument struct {
-	Passages        int     `json:"passages"`
-	Tokens          int     `json:"tokens"`
-	Seconds         float64 `json:"seconds"`
-	CostUSD         float64 `json:"cost_usd"`
-	PricePerMillion float64 `json:"price_per_million"`
-	Remote          bool    `json:"remote"`
-}
+// price is set. The local API carries the same document, so the type is its.
+type embeddingDocument = api.EmbeddingDocument
 
 // embeddingEstimate is a plan as the document carries it, or nil without a
-// plan. The cost is rounded to six decimal places. A cost that applies and
-// is smaller than that is written as the smallest value the six places hold,
-// not as 0, which means that no cost is shown.
-func embeddingEstimate(p *index.EmbedPlan) *embeddingDocument {
-	if p == nil {
-		return nil
-	}
-	d := &embeddingDocument{Passages: p.Passages, Tokens: p.Tokens, Seconds: p.Seconds, Remote: p.Remote}
-	if p.Priced() {
-		d.PricePerMillion = p.PricePerMillion
-		d.CostUSD = max(math.Round(p.CostUSD*1e6)/1e6, 0.000001)
-	}
-	return d
-}
+// plan; see api.EmbeddingEstimate.
+func embeddingEstimate(p *index.EmbedPlan) *embeddingDocument { return api.EmbeddingEstimate(p) }
 
 // sizesTimeout bounds measuring the index for the document of a run that did
 // not maintain it.
@@ -167,43 +147,20 @@ func indexSummary(folder string, sum index.Summary) string {
 // passages were embedded again, and with what. embeddedWith names the model
 // and the backend, and the address when the passages left the machine. It is
 // a warning, so --quiet does not hide it and a document carries it. It is ""
-// for a run that rebuilt nothing.
+// for a run that rebuilt nothing. The local API writes the same sentence.
 func rebuildWarning(sum index.Summary, embeddedWith string) string {
-	if sum.Rebuilt == "" {
-		return ""
-	}
-	w := "The index was rebuilt because " + sum.Rebuilt + "."
-	if sum.Embedded > 0 {
-		verb := "were"
-		if sum.Embedded == 1 {
-			verb = "was"
-		}
-		w += fmt.Sprintf(" %s %s embedded with %s.", plural(sum.Embedded, "passage", "passages"), verb, embeddedWith)
-	}
-	return w
+	return api.RebuildWarning(sum, embeddedWith)
 }
 
 // keywordWarning says that the run rebuilt the keyword index for a changed
 // tokenizer. Like rebuildWarning it is a result and not progress: --quiet
 // does not hide it and a document carries it. It is "" for a run that did
-// not. The tokenizer named is one of the three names, never text from a
-// setting or an index.
-func keywordWarning(sum index.Summary) string {
-	t, err := tokenizer.Parse(sum.Tokenizer)
-	if !sum.KeywordRebuilt || err != nil {
-		return ""
-	}
-	return "The keyword index was rebuilt for the " + t.String() + " tokenizer."
-}
+// not.
+func keywordWarning(sum index.Summary) string { return api.KeywordWarning(sum) }
 
 // buildMillis is a build time in whole milliseconds. A build that ran is
 // never reported as zero, which means that none ran.
-func buildMillis(d time.Duration) int64 {
-	if d <= 0 {
-		return 0
-	}
-	return max(d.Milliseconds(), 1)
-}
+func buildMillis(d time.Duration) int64 { return api.BuildMillis(d) }
 
 // vectorIndexLine says which vector index answers after a run that embedded
 // or reorganised something, and "" otherwise: an exact scan of a small

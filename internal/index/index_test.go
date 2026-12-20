@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -339,6 +340,33 @@ func TestOpenExistingWritesNothingAndDetectsVersion(t *testing.T) {
 	os.WriteFile(junk, []byte("this is not a database, it is someone's file"), 0o600)
 	if _, err := Open(junk); !errors.As(err, &se) {
 		t.Fatalf("junk file: %v", err)
+	}
+}
+
+// A database without tables is initialized only when the file is new or
+// empty. A non-empty one is not an index, and Open leaves it alone.
+func TestOpenDoesNotFillANonEmptyDatabaseWithoutTables(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "index.sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE other(x)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE other`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := fileSum(t, file)
+	var schema *SchemaError
+	if _, err := Open(file); !errors.As(err, &schema) || schema.Found != "" {
+		t.Fatalf("got %v", err)
+	}
+	if fileSum(t, file) != sum {
+		t.Fatal("Open filled a database that held no idxr tables")
 	}
 }
 

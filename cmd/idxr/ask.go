@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"idxr/internal/api"
 	"idxr/internal/ask"
 	"idxr/internal/config"
 	"idxr/internal/conversation"
@@ -21,6 +21,7 @@ import (
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/locator"
+	"idxr/internal/question"
 	"idxr/internal/safetext"
 	"idxr/internal/search"
 	idxsession "idxr/internal/session"
@@ -124,7 +125,7 @@ Flags:
 // same holds here, counted after the surrounding space is trimmed. Standard
 // input is read up to a bound so a mistaken pipe cannot fill memory.
 const (
-	maxQuestionChars = 2000
+	maxQuestionChars = question.MaxChars
 	maxStdinBytes    = 64 << 10
 )
 
@@ -261,16 +262,11 @@ func grouped(n int) string {
 }
 
 // noRoomText says that the model's context window holds no passage.
-func noRoomText(c llm.Cost) string {
-	return fmt.Sprintf("The chat model's context window is too small for the prompt, so no answer was written: "+
-		"the window is %s tokens, %s are reserved for the answer, and the rules and the question take about %s, "+
-		"which leaves no room for a passage. Set a larger window with idxr config set --context-tokens, or choose another model.",
-		grouped(c.Context), grouped(c.Answer), grouped(c.Prompt))
-}
+func noRoomText(c llm.Cost) string { return api.NoRoomText(c) }
 
-const noModelText = "No chat model is configured, so no answer was written. Run idxr --setup in a terminal to choose one."
+const noModelText = api.NoModelText
 
-var errQuestionTooLong = fmt.Errorf("The question is longer than %d characters", maxQuestionChars)
+var errQuestionTooLong = question.ErrTooLong
 
 // readQuestion reads the question from standard input. It gives up when the
 // run is interrupted, so a pipe that never closes does not hold the command.
@@ -300,20 +296,9 @@ func (e *cmdEnv) readQuestion() (string, error) {
 
 // cleanQuestion checks a question and removes what is not text: control
 // characters and invisible direction marks. The result is what is searched
-// for, sent to the model, and echoed.
-func cleanQuestion(raw string) (string, error) {
-	if !utf8.ValidString(raw) {
-		return "", errors.New("The question is not valid UTF-8 text")
-	}
-	q := strings.TrimSpace(safetext.Display(raw))
-	switch {
-	case q == "":
-		return "", errors.New("The question is empty")
-	case utf8.RuneCountInString(q) > maxQuestionChars:
-		return "", errQuestionTooLong
-	}
-	return q, nil
-}
+// for, sent to the model, and echoed. The rule is shared with the local API
+// and the MCP server; see internal/question.
+func cleanQuestion(raw string) (string, error) { return question.Clean(raw) }
 
 // outGiven reports whether --out was given, whatever its value: an empty
 // value is a mistake to report, not a run without the flag.
@@ -828,28 +813,7 @@ func continueSession(e *cmdEnv, id string, sess *idxsession.Session) (*continued
 func (t *continued) save(e *cmdEnv, question string, out ask.Outcome, hits []search.Hit, sess *idxsession.Session) error {
 	settled := conversation.Settle(out, len(hits))
 	f := conversation.Finished{Question: question, Body: settled.Body, Answer: settled.Text, Partial: settled.Partial,
-		Cost: out.Cost, Hits: hits, Cited: settled.Cited, At: time.Now()}
-	switch out.Kind {
-	case ask.NoRoom:
-		f.Note = noRoomText(out.Cost)
-	case ask.SearchFailed:
-		f.Note = "The search failed: " + safetext.Truncate(sentence(errText(out.Err)), 300) + "."
-	case ask.NoModel:
-		f.Note = "No chat model is configured."
-	case ask.ModelFailed:
-		f.Note = "The chat model failed: " + safetext.Truncate(sentence(errText(out.Err)), 300) + "."
-	case ask.ModelEmpty:
-		f.Note = "The chat model returned no text."
-	case ask.Answered:
-		switch {
-		case out.Stopped:
-			f.Note = "Stopped. The text is partial."
-		case out.TooLong:
-			f.Note = "The answer was cut off because it passed the size limit."
-		case out.Err != nil:
-			f.Note = "The answer stopped early: " + safetext.Truncate(sentence(out.Err.Error()), 300) + "."
-		}
-	}
+		Cost: out.Cost, Hits: hits, Cited: settled.Cited, At: time.Now(), Note: api.ExchangeNote(out)}
 	if sess.Chat != nil && (settled.Body == conversation.Prose) {
 		f.Model, f.Origin = sess.Chat.Model(), sess.Chat.Origin()
 	}
@@ -859,9 +823,4 @@ func (t *continued) save(e *cmdEnv, question string, out ask.Outcome, hits []sea
 	return err
 }
 
-func errText(err error) string {
-	if err == nil {
-		return "unknown error"
-	}
-	return err.Error()
-}
+func errText(err error) string { return api.ErrText(err) }

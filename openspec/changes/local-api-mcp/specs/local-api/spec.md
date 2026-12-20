@@ -8,8 +8,7 @@ The tool SHALL provide `idxr serve` with `--listen`, `--workspace`, and
 `--token-file` flags. It SHALL listen on a loopback address, print the bound
 address and token path to standard error, and print nothing to standard output.
 It SHALL not daemonize, SHALL keep running until interrupted, and SHALL exit
-with status 130 or 143 on an interrupt or termination signal. It SHALL refuse
-to start when the state directory is inside a configured workspace folder.
+with status 130 or 143 on an interrupt or termination signal.
 
 #### Scenario: Start and print the address
 
@@ -24,16 +23,28 @@ to start when the state directory is inside a configured workspace folder.
 - **THEN** requests without a workspace use `notes`, while a request may name
   another configured workspace
 
-#### Scenario: The state directory is inside a workspace folder
-
-- **WHEN** the resolved state directory is inside a configured workspace folder
-- **THEN** startup fails and names the state directory rule
-
 #### Scenario: Interrupt
 
 - **WHEN** the server receives an interrupt or termination signal
 - **THEN** it stops accepting requests, cancels active runs, closes open state,
   and exits with the signal status
+
+### Requirement: Local API startup refusal
+
+The server SHALL refuse to start when the state directory is inside a
+configured workspace folder, or when a configuration file exists but cannot be
+read.
+
+#### Scenario: The state directory is inside a workspace folder
+
+- **WHEN** the resolved state directory is inside a configured workspace folder
+- **THEN** startup fails and names the state directory rule
+
+#### Scenario: An invalid configuration refuses startup
+
+- **WHEN** a configuration file exists but cannot be read
+- **THEN** startup fails naming the configuration problem, and no token file
+  is created
 
 ### Requirement: Loopback listener only
 
@@ -72,8 +83,9 @@ The server SHALL read its token from `<state dir>/api.token` or
 `--token-file`. If missing, it SHALL create 32 random bytes as base64url
 without a newline, mode 0600 in a directory created mode 0700. If present, it
 SHALL require a regular file with no group or other permission bits holding a
-non-empty token with no whitespace or control character, and SHALL NOT replace
-its value. It SHALL print the path and never the value.
+non-empty UTF-8 token of at most 4096 bytes with no whitespace or control
+character, and SHALL NOT replace its value. It SHALL print the path and never
+the value.
 
 #### Scenario: First start creates the token
 
@@ -84,7 +96,8 @@ its value. It SHALL print the path and never the value.
 #### Scenario: An unwanted token file
 
 - **WHEN** the existing token file is not a regular file, has group or other
-  permission bits, is empty, or holds whitespace or a control character
+  permission bits, is empty, exceeds 4096 bytes, is not UTF-8, or holds
+  whitespace or a control character
 - **THEN** startup fails naming the path and never prints the stored value
 
 ### Requirement: Token path and rotation
@@ -228,6 +241,11 @@ operation, and SHALL write nothing inside an indexed folder.
 
 - **WHEN** `POST /v1/ask` has no session field
 - **THEN** it writes nothing to the session store
+
+#### Scenario: A file that is not an index is left alone
+
+- **WHEN** ask or search finds a non-empty database with no idxr tables
+- **THEN** it returns 404 `no_index` and leaves the file unchanged
 
 #### Scenario: State directory or token inside a folder
 

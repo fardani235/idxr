@@ -299,12 +299,28 @@ func Open(opts Options) (*Session, error) {
 		case info.Size() == 0:
 			err = ErrNoIndex
 		default:
-			// An index of another version is not usable as it is, and this
-			// run may neither upgrade nor replace it.
-			s.Store, err = index.Open(file)
-			var schema *index.SchemaError
-			if errors.As(err, &schema) {
+			// Read the existing index without writing it: a read-only open
+			// refuses a file with no idxr schema instead of filling it in.
+			s.Store, err = index.OpenReadOnly(file)
+			if errors.Is(err, index.ErrPendingWAL) {
+				// A run has written and its log is pending. Reading the log
+				// needs the writing open, as before; it still never upgrades
+				// or creates an index.
+				s.Store, err = index.Open(file)
+			}
+			var (
+				schema *index.SchemaError
+				newer  *index.NewerSchemaError
+				broken *index.DamagedError
+			)
+			switch {
+			case errors.As(err, &schema), errors.As(err, &newer), errors.As(err, &broken):
+				// An index of another version, or a file that is not an index,
+				// is not usable as it is, and this run may neither upgrade nor
+				// replace it.
 				err = fmt.Errorf("%w: the one on disk was written by another version", ErrNoIndex)
+			case errors.Is(err, os.ErrNotExist):
+				err = ErrNoIndex
 			}
 		}
 	} else if cfg.EgressIdentity() != "" && !opts.Confirmed && wouldRebuild(file) {

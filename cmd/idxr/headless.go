@@ -19,10 +19,12 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"idxr/internal/api"
 	"idxr/internal/config"
 	"idxr/internal/doctor"
 	"idxr/internal/extract"
 	"idxr/internal/gdocs"
+	"idxr/internal/httpapi"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/mail"
@@ -106,6 +108,9 @@ type cmdEnv struct {
 	// dbCatalog replaces the PostgreSQL connection of the db command; nil
 	// means the real one.
 	dbCatalog func(s pgsource.Settings, password string) (pgsource.Catalog, error)
+	// lookup replaces the resolver of the serve command's --listen host
+	// name; nil means the system resolver.
+	lookup httpapi.Lookup
 }
 
 // indexer is the session's indexer for a command. It writes the embedding
@@ -122,12 +127,13 @@ func (e *cmdEnv) indexer(sess *idxsession.Session, quiet bool) *index.Indexer {
 // command is recognised only as the first argument; anything else there,
 // including a flag, belongs to the interactive interface, so a folder named
 // like a command is given as ./index, ./ask, ./doctor, ./config, ./mail,
-// ./workspace, ./sessions, ./web, ./google, ./db, ./contents, ./watch, or
-// ./cache.
+// ./workspace, ./sessions, ./web, ./google, ./db, ./contents, ./watch,
+// ./cache, ./serve, or ./mcp.
 func dispatch(args []string) (command string, rest []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "index", "ask", "doctor", "config", "mail", "workspace", "sessions", "web", "google", "db", "contents", "watch", "cache":
+		case "index", "ask", "doctor", "config", "mail", "workspace", "sessions", "web", "google", "db", "contents", "watch", "cache",
+			"serve", "mcp":
 			return args[0], args[1:]
 		}
 	}
@@ -161,6 +167,10 @@ func runCommand(e *cmdEnv, command string, args []string) int {
 		return runWatch(e, args)
 	case "cache":
 		return runCache(e, args)
+	case "serve":
+		return runServe(e, args)
+	case "mcp":
+		return runMCP(e, args)
 	}
 	return runAsk(e, args)
 }
@@ -383,8 +393,7 @@ func openFailure(err error) string {
 	case errors.Is(err, idxsession.ErrNoConfig):
 		return "There is no configuration yet. Run idxr --setup in a terminal once, or write one with idxr config set; the commands use what is saved."
 	case errors.As(err, &refused):
-		return idxsession.EgressUnconfirmed + " Run idxr --setup in a terminal to check the choices and confirm them for " +
-			refused.Folder + ". Nothing has been sent."
+		return api.EgressRefusal(refused.Folder)
 	case errors.Is(err, idxsession.ErrNoIndex):
 		return sentence(err.Error()) + ". Run idxr index first, or run ask without --no-index."
 	}
@@ -403,28 +412,9 @@ func workspaceListHint(err *config.UnknownWorkspaceError) string {
 }
 
 // noteText is a session warning as a command shows it.
-func noteText(n idxsession.Note) string {
-	if n.Kind == idxsession.RemoteUnusable || n.Kind == idxsession.LocalUnusable {
-		return n.Text + " Run idxr --setup in a terminal to change it."
-	}
-	return n.Text
-}
+func noteText(n idxsession.Note) string { return api.NoteText(n) }
 
 // sentence starts text with a capital letter and drops a final full stop.
-func sentence(text string) string {
-	text = strings.TrimSuffix(strings.TrimSpace(text), ".")
-	if text == "" {
-		return text
-	}
-	if c := text[0]; c >= 'a' && c <= 'z' {
-		return string(c-'a'+'A') + text[1:]
-	}
-	return text
-}
+func sentence(text string) string { return api.Sentence(text) }
 
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", n, many)
-}
+func plural(n int, one, many string) string { return api.Plural(n, one, many) }

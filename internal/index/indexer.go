@@ -327,7 +327,14 @@ func (ix *Indexer) Run(ctx context.Context) (Summary, error) {
 		}
 	}
 	ix.maintain(ctx, &sum)
-	return ix.finish(ctx, sum, nil)
+	sum, err = ix.finish(ctx, sum, nil)
+	if err == nil && !sum.Cancelled && ctx.Err() == nil {
+		// The run completed. The time is kept beside the index, for a reader
+		// that does not open it. A record that cannot be written changes
+		// nothing about the run: the previous time stays.
+		_ = setLastIndexed(ix.Store.path, time.Now())
+	}
+	return sum, err
 }
 
 // vectorIndex keeps the approximate vector index in step with the vectors,
@@ -449,7 +456,7 @@ func (s *Summary) warn(text string) {
 // finish fills the counts that describe the index as it now is. A cancelled
 // run is reported through Summary.Cancelled together with the context error.
 func (ix *Indexer) finish(ctx context.Context, sum Summary, runErr error) (Summary, error) {
-	if runErr != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		sum.Cancelled = true
 		runErr = ctx.Err()
 	}

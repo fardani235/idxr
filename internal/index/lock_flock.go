@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -38,6 +39,64 @@ func lockFile(ctx context.Context, path string) (unlock func(), err error) {
 		f.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+	}
+}
+
+// lockFileTracked is lockFile for a lock this process records as its own.
+// Its flock call and registry entry happen under heldMu, the same lock
+// ProbeLocks holds, so a probe never sees a tracked lock that was taken or
+// released while it was testing.
+func lockFileTracked(ctx context.Context, path string) (unlock func(), err error) {
+	for {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		locked, err := waitFlockTracked(ctx, f, path)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if locked {
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					f.Close()
+					removeHeld(path)
+				})
+			}, nil
+		}
+		f.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// waitFlockTracked takes an exclusive lock on f and records it, with the
+// registry lock held across both.
+func waitFlockTracked(ctx context.Context, f *os.File, path string) (bool, error) {
+	for {
+		heldMu.Lock()
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			if !stillAt(f, path) {
+				heldMu.Unlock()
+				return false, nil
+			}
+			addHeldLocked(path)
+			heldMu.Unlock()
+			return true, nil
+		}
+		heldMu.Unlock()
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return false, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }

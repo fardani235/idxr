@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -515,6 +517,48 @@ func TestOpenMustExistDoesNotWriteAnUnfilledIndex(t *testing.T) {
 	info, err := os.Stat(file)
 	if err != nil || info.Size() != 0 {
 		t.Fatalf("the empty index was written: %v %v", info, err)
+	}
+}
+
+// A non-empty SQLite database that holds no idxr tables is not an index. A
+// run that may not write refuses it and leaves the file and its directory
+// alone instead of writing the schema into it.
+func TestOpenMustExistDoesNotWriteASchemaIntoANonEmptyDatabase(t *testing.T) {
+	w := newWorld(t)
+	w.configure(nil)
+	_, file := index.Location(w.cache, w.notes)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE other(x)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE other`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	beforeTree := tree(t, filepath.Dir(file))
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := w.options()
+	opts.MustExist = true
+	if _, err := Open(opts); !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("got %v", err)
+	}
+	after, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) || tree(t, filepath.Dir(file)) != beforeTree {
+		t.Fatal("the read-only open changed the database or its directory")
 	}
 }
 

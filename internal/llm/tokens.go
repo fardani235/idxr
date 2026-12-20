@@ -150,6 +150,10 @@ func knownContext(model string) (int, bool) {
 	return tokens, best >= 0
 }
 
+// KnownContext is the context window the table of known remote models gives
+// for model, and whether the table knows it. It contacts nothing.
+func KnownContext(model string) (int, bool) { return knownContext(model) }
+
 // contextLookupTimeout bounds the one request that asks the local service
 // for a model's window. The service answers it from the model's file without
 // loading the model, so a service that takes longer is not answering.

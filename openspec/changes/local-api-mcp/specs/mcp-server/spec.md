@@ -27,14 +27,20 @@ parent process SHALL start and stop it.
 ### Requirement: MCP startup and shutdown
 
 `idxr mcp` SHALL refuse to start when the state directory is inside a
-configured workspace folder. On shutdown it SHALL stop handling messages,
-cancel active work including index runs, close open state, and exit with status
-130 on an interrupt or 143 on a termination signal.
+configured workspace folder, or when a configuration file exists but cannot be
+read. On shutdown it SHALL stop handling messages, cancel active work including
+index runs, close open state, and exit with status 130 on an interrupt or 143
+on a termination signal.
 
 #### Scenario: State directory inside a workspace folder
 
 - **WHEN** the resolved state directory is inside a configured workspace folder
 - **THEN** startup fails naming the state directory rule
+
+#### Scenario: Invalid configuration
+
+- **WHEN** a configuration file exists but cannot be read
+- **THEN** startup fails naming the configuration problem
 
 #### Scenario: Interrupt during an active index run
 
@@ -129,21 +135,12 @@ passage and locator. These tools SHALL be read-only.
 - **WHEN** the `workspaces` tool runs
 - **THEN** it returns the active workspace and configured workspace list
 
-### Requirement: Ask tool
+### Requirement: Ask tool input and result
 
 The `ask` tool SHALL accept `question`, optional `workspace`, and optional
-`session`, and SHALL return the final answer, citations, cost, outcome, session
-id, and saved status in structured content and readable text. With a session it
-SHALL continue that conversation; without one it SHALL write nothing. It SHALL
-return a tool error for egress refusal, missing index, invalid filter, session
-from another workspace, timeout, or model failure before text.
-
-#### Scenario: Ask with and without a session
-
-- **WHEN** the `ask` tool runs without a session and again with a session id
-- **THEN** the first returns an empty session and saved status false, and the
-  second continues the stored conversation, appends the exchange, and reports
-  the session id and saved status
+`session`. It SHALL return the final answer, citations, cost, outcome, session
+id, and saved status in `structuredContent`; its readable text SHALL contain
+the answer or reason, numbered sources, warnings, and session saved status.
 
 #### Scenario: Completed ask outcomes
 
@@ -156,6 +153,20 @@ from another workspace, timeout, or model failure before text.
 - **WHEN** the ask stream ends with an error after producing text
 - **THEN** it returns a tool result with outcome `model_failed` and the partial
   answer
+
+### Requirement: Ask tool session and errors
+
+With a session the `ask` tool SHALL continue that conversation; without one it
+SHALL write nothing. It SHALL return a tool error for egress refusal, missing
+index, invalid filter, session from another workspace, timeout, or model
+failure before text.
+
+#### Scenario: Ask with and without a session
+
+- **WHEN** the `ask` tool runs without a session and again with a session id
+- **THEN** the first returns an empty session and saved status false, and the
+  second continues the stored conversation, appends the exchange, and reports
+  the session id and saved status
 
 #### Scenario: Ask failure
 

@@ -270,20 +270,30 @@ func (s *Store) setEmbeddingRate(r embedRate) error {
 // only errors are an interrupted run and a failure to read the index.
 func (ix *Indexer) plan(ctx context.Context, e Embedder) (*EmbedPlan, error) {
 	p := &EmbedPlan{Remote: ix.RemoteEmbeddings}
-	err := ix.Store.PendingText(ctx, func(text string) error {
-		p.Passages++
-		// The sum stops at the largest number instead of wrapping around.
-		if n := llm.Estimate(text); n > math.MaxInt-p.Tokens {
-			p.Tokens = math.MaxInt
-		} else {
-			p.Tokens += n
-		}
-		return nil
-	})
-	if err != nil {
+	if err := ix.Store.PendingText(ctx, p.count); err != nil {
 		return nil, err
 	}
-	if rate := ix.Store.embeddingRate(e.Model(), e.Backend()); rate > 0 {
+	p.price(ix.Store.embeddingRate(e.Model(), e.Backend()), ix.EmbeddingPricePerMillion)
+	return p, nil
+}
+
+// count adds one passage and the conservative token count of its text. The
+// sum stops at the largest number instead of wrapping around.
+func (p *EmbedPlan) count(text string) error {
+	p.Passages++
+	if n := llm.Estimate(text); n > math.MaxInt-p.Tokens {
+		p.Tokens = math.MaxInt
+	} else {
+		p.Tokens += n
+	}
+	return nil
+}
+
+// price fills the time and the cost of a counted plan: the time from rate,
+// in passages per second, when there is one, and the cost from the price per
+// million tokens when the passages are sent to a remote backend.
+func (p *EmbedPlan) price(rate, pricePerMillion float64) {
+	if rate > 0 {
 		// A known time is never 0, which means unknown, and it is kept to
 		// milliseconds: the figure is an estimate.
 		if secs := float64(p.Passages) / rate; secs <= maxPlanSeconds {
@@ -293,12 +303,87 @@ func (ix *Indexer) plan(ctx context.Context, e Embedder) (*EmbedPlan, error) {
 	// A price that is not a number above zero and within the bound is no
 	// price. The configuration refuses such a value; the field can be set by
 	// any caller.
-	if price := ix.EmbeddingPricePerMillion; p.Remote && price > 0 && price <= maxPlanPrice {
-		if cost := float64(p.Tokens) * price / 1_000_000; !math.IsInf(cost, 0) {
-			p.PricePerMillion, p.CostUSD = price, cost
+	if p.Remote && pricePerMillion > 0 && pricePerMillion <= maxPlanPrice {
+		if cost := float64(p.Tokens) * pricePerMillion / 1_000_000; !math.IsInf(cost, 0) {
+			p.PricePerMillion, p.CostUSD = pricePerMillion, cost
 		}
 	}
+}
+
+// EstimateOptions name the embedding setup an estimate is made for, as the
+// configuration has it.
+type EstimateOptions struct {
+	// Model and Backend are the identity of the configured embedder, as its
+	// Model and Backend methods return them. An empty Model means keyword
+	// search: nothing is embedded.
+	Model, Backend string
+	// Remote says the passages would be sent to the remote endpoint, and
+	// PricePerMillion is its price in US dollars per million tokens, 0 when
+	// none is set. They have the meaning of the Indexer fields.
+	Remote          bool
+	PricePerMillion float64
+}
+
+// Estimate is what the next indexing run would embed, made without a run and
+// without an embedder: nothing is sent and nothing is written, so it works on
+// a store from OpenReadOnly.
+//
+// It follows the rule of the run. When the index records another model or
+// backend than o names, the run discards every vector first, so every passage
+// is counted; otherwise only the passages without a vector are. The time is
+// from the rate recorded for o's model and backend, and unknown without one.
+// Only passages the index holds now are counted: a file the run would read
+// for the first time is not known yet. With no model the estimate is empty.
+func (s *Store) Estimate(ctx context.Context, o EstimateOptions) (EmbedPlan, error) {
+	p := EmbedPlan{}
+	if o.Model == "" {
+		return p, nil
+	}
+	p.Remote = o.Remote
+	st, err := s.Embedding()
+	if err != nil {
+		return EmbedPlan{}, err
+	}
+	scan := s.PendingText
+	if st.Model != o.Model || st.Backend != o.Backend {
+		scan = s.allText
+	}
+	if err := scan(ctx, p.count); err != nil {
+		return EmbedPlan{}, err
+	}
+	p.price(s.embeddingRate(o.Model, o.Backend), o.PricePerMillion)
 	return p, nil
+}
+
+// allText calls fn with the text of every chunk, in id order: the text an
+// embedding run sends after a change of model. It holds one text at a time
+// and stops with the context's error when ctx ends, or with the error fn
+// returns.
+func (s *Store) allText(ctx context.Context, fn func(text string) error) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT text FROM chunks ORDER BY id`)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return err
+		}
+		if err := fn(text); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return rows.Err()
 }
 
 // recordRate stores the pace of an embedding run that completed: done

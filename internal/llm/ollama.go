@@ -345,7 +345,7 @@ type LocalEmbedder struct {
 }
 
 func (e *LocalEmbedder) Model() string   { return e.model }
-func (e *LocalEmbedder) Backend() string { return "local" }
+func (e *LocalEmbedder) Backend() string { return LocalEmbedBackend }
 func (e *LocalEmbedder) Address() string { return e.l.base }
 
 func (e *LocalEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
@@ -368,3 +368,7 @@ func (e *LocalEmbedder) Embed(ctx context.Context, texts []string) ([][]float32,
 	}
 	return body.Embeddings, nil
 }
+
+// LocalEmbedBackend is the backend identity an embedder of the local model
+// service reports: what the index records beside the model.
+const LocalEmbedBackend = "local"
