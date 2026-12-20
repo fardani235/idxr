@@ -10,14 +10,18 @@ citable passages, kept current as files change, without modifying the folder.
 ### Requirement: Source discovery
 
 The tool SHALL index one folder chosen by the user. It SHALL include files
-whose extension is `.md`, `.markdown`, or `.pdf`. It SHALL skip hidden
-entries, directories named `.git`, and files with any other extension. Skipping
-an unsupported file SHALL NOT be reported as an error.
+whose extension is `.md`, `.markdown`, `.pdf`, `.txt`, `.html`, `.docx`, or
+`.epub`, with source kinds `markdown`, `pdf`, `text`, `html`, `docx`, and
+`epub` respectively. It SHALL skip hidden entries, directories named `.git`,
+and files with any other extension. Skipping an unsupported file SHALL NOT be
+reported as an error.
 
 #### Scenario: Only supported files are indexed
 
-- **WHEN** the folder contains `a.md`, `b.pdf`, `c.zip`, and `.hidden.md`
-- **THEN** `a.md` and `b.pdf` are indexed and `c.zip` and `.hidden.md` are not
+- **WHEN** the folder contains `a.md`, `b.pdf`, `c.txt`, `d.html`, `e.docx`,
+  `f.epub`, an unsupported file, and `.hidden.md`
+- **THEN** the supported files are indexed with their kinds and the others are
+  not
 
 #### Scenario: Unsupported files do not fail the run
 
@@ -90,17 +94,25 @@ the reason, and SHALL NOT create chunks from them.
 
 ### Requirement: Chunking follows document structure
 
-The tool SHALL split Markdown text at heading boundaries and SHALL split PDF
-text at page boundaries. A chunk that exceeds the configured maximum size SHALL
-be divided with a configured overlap between adjacent parts. No chunk SHALL
-combine text from two different PDF pages or from two top-level Markdown
-sections.
+The tool SHALL split Markdown and HTML text at heading boundaries, PDF text
+at page boundaries, DOCX text at paragraph boundaries, EPUB text at chapter
+boundaries, and text files at one document boundary. A chunk that exceeds the
+configured maximum size SHALL be divided with a configured overlap between
+adjacent parts. No chunk SHALL combine text from two different PDF pages,
+EPUB chapters, DOCX paragraphs, HTML headings, or Markdown sections.
 
 #### Scenario: Large section is split with overlap
 
-- **WHEN** one Markdown section is longer than the configured maximum chunk size
+- **WHEN** one Markdown, HTML, DOCX, or EPUB unit is longer than the configured
+  maximum chunk size
 - **THEN** it produces several chunks, adjacent chunks share the configured
-  overlap, and every chunk stays inside that section
+  overlap, and every chunk stays inside that unit
+
+#### Scenario: A chunk never crosses a document boundary
+
+- **WHEN** adjacent pages, chapters, paragraphs, or heading sections are
+  short enough to fit together
+- **THEN** each passage still belongs to one boundary unit and names that unit
 
 ### Requirement: A file that exceeds the chunk limit is refused while it is read
 
@@ -119,16 +131,29 @@ before the refusal.
 
 ### Requirement: Every chunk carries an exact locator
 
-Each chunk SHALL record the absolute file path, the character range, and the
-first and last line number for Markdown, or the page number and character range
-for PDF. The locator SHALL be sufficient to display the identical chunk text
-from the source file, or from cached OCR page text in the index when the page
-was recognized by OCR.
+Each chunk SHALL record the absolute file path and a format locator: line
+numbers for Markdown, text, and canonical HTML text; page number and character
+range for PDF; heading path and character range for HTML; paragraph number and
+character range for DOCX; chapter number and character range for EPUB. The
+locator SHALL be sufficient to display the identical chunk text from the
+source file, or from cached OCR page text for an OCR page.
 
 #### Scenario: Markdown locator round-trips
 
 - **WHEN** a chunk records lines 14 to 38 of a file
 - **THEN** reading those lines from the file reproduces the stored chunk text
+
+#### Scenario: Text and HTML locators round-trip
+
+- **WHEN** a chunk comes from text or HTML
+- **THEN** re-extracting that format reproduces the stored chunk text at its
+  line range or heading path and character range
+
+#### Scenario: Paragraph and chapter locators round-trip
+
+- **WHEN** a chunk comes from DOCX or EPUB
+- **THEN** re-extracting that format reproduces the stored chunk text at its
+  paragraph number or chapter number and character range
 
 #### Scenario: An OCR page locator round-trips
 
@@ -598,11 +623,11 @@ embedding failed or that was interrupted SHALL NOT replace the recorded rate.
 ### Requirement: Each passage names its section
 
 Every stored passage SHALL name the section it came from. A Markdown section
-SHALL be one heading's text, and a PDF page SHALL be one section. The index
-SHALL store each section's heading path, line or page range, and character
-range. An index of an earlier schema SHALL be upgraded by filling the sections
-from the passages already stored, without reading a file again or computing a
-vector again. The text of a section SHALL be reconstructable from its passages.
+SHALL be one heading's text, an HTML section one heading's text, a PDF page
+one section, a DOCX paragraph one section, an EPUB chapter one section, and a
+text file one section. The index SHALL store each section's heading path, line,
+paragraph, chapter, or page range, and character range. The text of a section
+SHALL be reconstructable from its passages.
 
 #### Scenario: An earlier index is upgraded in place
 
@@ -612,10 +637,11 @@ vector again. The text of a section SHALL be reconstructable from its passages.
 
 #### Scenario: A new file is indexed
 
-- **WHEN** a Markdown file with two headings or a PDF with several pages is
+- **WHEN** a Markdown file with headings, an HTML file with headings, a PDF
+  with pages, a DOCX with paragraphs, an EPUB with chapters, or a text file is
   indexed
-- **THEN** each passage names the section of its heading or page, and the
-  section holds that heading's path and range
+- **THEN** each passage names its heading, page, paragraph, chapter, or
+  document section and records that section's locator
 
 #### Scenario: A section is read back
 
@@ -658,12 +684,12 @@ relevance.
 ### Requirement: A question can be filtered
 
 Seven filters SHALL be recognised outside quoted phrases: `folder:` a path
-prefix, `file:` an exact relative path, `kind:` `markdown`, `md`, or `pdf`,
-`heading:` part of the heading path, `section:` a whole heading path, and
-`after:`/`before:` a `YYYY-MM-DD` modification date. Values may be quoted.
-Repeated folder, file, kind, heading, or section values are alternatives; the
-latest `after` and earliest `before` are the bounds; fields combine. It SHALL be
-removed before retrieval and generation.
+prefix, `file:` an exact relative path, `kind:` one of `markdown`, `md`, `pdf`,
+`text`, `txt`, `html`, `docx`, or `epub`, `heading:` part of the heading path,
+`section:` a whole heading path, and `after:`/`before:` a `YYYY-MM-DD` date.
+Repeated values are alternatives; latest `after` and earliest `before` are
+bounds; fields combine. The filter SHALL be removed before retrieval and
+generation.
 
 #### Scenario: A folder narrows the question
 
@@ -759,14 +785,25 @@ removed before retrieval and generation.
 
 #### Scenario: An invalid filter is refused
 
-- **WHEN** a date is not `YYYY-MM-DD` or a kind is not one of the three
+- **WHEN** a date is not `YYYY-MM-DD` or a kind is not one of the accepted
+  kinds
 - **THEN** the question is refused before any search, and the message names
-  the filter
+  the filter and accepted kinds
 
 #### Scenario: Filters alone are not a question
 
 - **WHEN** the question holds filters and no other word
 - **THEN** it is refused, and the message asks for a question
+
+#### Scenario: Text alias maps to text
+
+- **WHEN** the question carries `kind:txt`
+- **THEN** text passages are searched and the document reports `text`
+
+#### Scenario: New kinds narrow a question
+
+- **WHEN** the question carries `kind:html`, `kind:docx`, or `kind:epub`
+- **THEN** only passages from files of that kind are searched
 
 ### Requirement: A filter applies before ranking
 

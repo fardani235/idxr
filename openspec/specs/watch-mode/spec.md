@@ -98,10 +98,11 @@ run, and SHALL cause exactly one more run after the active run finishes.
 
 ### Requirement: Watched entries and directories
 
-The watcher SHALL cover visible `.md`, `.markdown`, and `.pdf` files in the
-resolved folder and its visible subdirectories, and SHALL ignore hidden entries
-and symbolic links as the indexer's walk does. It SHALL add watches for
-directories created later and stop watching directories removed or renamed.
+The watcher SHALL cover visible `.md`, `.markdown`, `.pdf`, `.txt`, `.html`,
+`.docx`, and `.epub` files in the resolved folder and its visible
+subdirectories, and SHALL ignore hidden entries and symbolic links as the
+indexer's walk does. It SHALL add watches for directories created later and
+stop watching directories removed or renamed.
 
 #### Scenario: File changes
 

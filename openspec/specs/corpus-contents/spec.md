@@ -10,12 +10,13 @@ empty field.
 
 ### Requirement: The corpus outline
 
-The outline SHALL be built from the index as it is: every indexed file with its
-path, kind, status, page count, and, for a Markdown file, its sections in file
-order with the heading path and line range. Folders SHALL be derived from the
-file paths. A PDF SHALL appear as a file with a page count and no sections; the
-page rows the index stores for a PDF SHALL NOT be listed as sections. A file
-that produced no text SHALL appear with its status.
+The outline SHALL be built from the index as it is: every indexed file with
+its path, kind, status, page count, and, for Markdown files, sections in file
+order with heading path and line range. Folders SHALL be derived from file
+paths. A PDF SHALL appear with page count and no sections; text, HTML, DOCX,
+and EPUB files SHALL appear as files with kind and status and no sections. PDF
+page rows SHALL NOT be listed as sections. A file with no text SHALL appear
+with its status.
 
 #### Scenario: A Markdown file
 
@@ -28,6 +29,11 @@ that produced no text SHALL appear with its status.
 - **WHEN** the index holds a PDF of 12 pages
 - **THEN** the outline has the file, its kind, and its page count, and no
   sections
+
+#### Scenario: New document kinds
+
+- **WHEN** the index holds readable text, HTML, DOCX, and EPUB files
+- **THEN** the outline has each file with its kind and status and no sections
 
 #### Scenario: A file with no text
 
@@ -43,12 +49,12 @@ that produced no text SHALL appear with its status.
 ### Requirement: The contents screen
 
 The chat SHALL show the active workspace's outline as a tree of folders, files,
-and sections, with folders and files collapsed by default. A folder or file row
-SHALL fold and unfold to show its children; a folder row SHALL show its file and
-section counts, and a file row its section or page count. The tree SHALL scroll and
-show a scrollbar when it does not fit. An empty index SHALL say so and name
-`idxr index`. The tree SHALL be rebuilt when the screen is opened after an index
-run.
+and sections, collapsed by default. A folder or file row SHALL fold and
+unfold; a folder row SHALL show file and section counts, and a file row its
+section count, page count, or `document` for a readable non-Markdown, non-PDF
+file. The tree SHALL scroll with a scrollbar when it does not fit. An empty
+index SHALL say so and name `idxr index`. The tree SHALL rebuild when reopened
+after an index run.
 
 #### Scenario: The first view
 
@@ -79,9 +85,10 @@ run.
 
 #### Scenario: Counts
 
-- **WHEN** a folder holds files and sections
-- **THEN** its row shows both counts, and a file row shows its section count or
-  page count
+- **WHEN** a folder holds files and sections, or a file is a readable text,
+  HTML, DOCX, or EPUB document
+- **THEN** the folder row shows both counts, and the file row shows its section
+  or page count or `document`
 
 #### Scenario: A long tree
 
@@ -281,11 +288,12 @@ backslash.
 ### Requirement: Opening a source
 
 `enter` on a section, and a double click on a section or file, SHALL open the
-source view at that section. `enter` on a file SHALL open its first section, or
-page 1 of a PDF. A file that produced no text SHALL show its status and SHALL
-NOT open the source view. The source view SHALL return to the contents screen on
-`esc`. It SHALL NOT show a citation number or offer the citation copy, export,
-or bookmark actions, because the entry is not a citation.
+source view at that section. `enter` on a file SHALL open its first section, a
+PDF's page 1, the top of a text, HTML, or DOCX file, or an EPUB's chapter 1. A
+file with no text SHALL show its status and SHALL NOT open the source view.
+`esc` SHALL return to the contents screen. The view SHALL NOT show a citation
+number or offer copy, export, or bookmark actions, because it is not a
+citation.
 
 #### Scenario: A section opens
 
@@ -301,6 +309,16 @@ or bookmark actions, because the entry is not a citation.
 
 - **WHEN** the user opens a PDF file
 - **THEN** the source view opens at page 1 and states the page number
+
+#### Scenario: A document opens at its top
+
+- **WHEN** the user opens a text, HTML, or DOCX file from the contents screen
+- **THEN** the source view opens at the top of that document
+
+#### Scenario: An EPUB opens its first chapter
+
+- **WHEN** the user opens an EPUB file from the contents screen
+- **THEN** the source view opens chapter 1 and states the chapter number
 
 #### Scenario: A file with no text
 
