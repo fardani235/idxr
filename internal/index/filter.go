@@ -143,6 +143,13 @@ func (s *Store) SearchKeywordFiltered(ctx context.Context, match string, limit i
 // SearchKeywordForFiltered is SearchKeywordFor over the passages f matches.
 // The record, the expression, and the filtered search are one read.
 func (s *Store) SearchKeywordForFiltered(ctx context.Context, limit int, f Filter, build func(tokenizer.Type) (match string, ok bool)) ([]Hit, error) {
+	pred, fargs := f.and()
+	return s.searchKeywordFor(ctx, limit, pred, fargs, build)
+}
+
+// searchKeywordFor is SearchKeywordForFiltered with the condition already
+// compiled, as searchKeywordWhere takes it.
+func (s *Store) searchKeywordFor(ctx context.Context, limit int, pred string, fargs []any, build func(tokenizer.Type) (match string, ok bool)) ([]Hit, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -157,7 +164,7 @@ func (s *Store) SearchKeywordForFiltered(ctx context.Context, limit int, f Filte
 	if !ok {
 		return nil, nil
 	}
-	return searchKeyword(ctx, tx, match, limit, f)
+	return searchKeywordWhere(ctx, tx, match, limit, pred, fargs)
 }
 
 // HitsByIDFiltered is HitsByID that skips a passage f does not match. A
@@ -183,6 +190,14 @@ func (s *Store) ScoreFilteredVectors(ctx context.Context, f Filter, query []floa
 	if f.Empty() {
 		return nil, errors.New("a filtered scan needs a filter")
 	}
+	pred, fargs := f.and()
+	return s.scoreVectorsWhere(ctx, pred, fargs, query, k, min)
+}
+
+// scoreVectorsWhere is the exact scan of ScoreFilteredVectors with the
+// condition already compiled: pred starts with " AND ", names the passage
+// table c and the file table f, and takes fargs as its bound parameters.
+func (s *Store) scoreVectorsWhere(ctx context.Context, pred string, fargs []any, query []float32, k int, min float32) ([]vec.Scored, error) {
 	if k <= 0 {
 		return nil, nil
 	}
@@ -201,7 +216,6 @@ func (s *Store) ScoreFilteredVectors(ctx context.Context, f Filter, query []floa
 	if !ok {
 		return nil, nil
 	}
-	pred, fargs := f.and()
 	limit := DefaultVectorLimits().Page
 	q := `
 		SELECT v.chunk_id, v.blob FROM vectors v

@@ -1178,7 +1178,7 @@ func TestReadmeWatchSection(t *testing.T) {
 	for _, want := range []string{
 		"With `--json`, each command except `watch` writes exactly one document",
 		"`index`, `ask`, `doctor`, and `watch` take only `--workspace` and `--folder`",
-		"`index`, `ask`,\n`doctor`, `config`, `contents`, and `watch` take `--workspace NAME`",
+		"`index`, `ask`,\n`related`, `doctor`, `config`, `contents`, and `watch` take `--workspace NAME`",
 		"the argument of `index` or `watch`",
 	} {
 		if !strings.Contains(whole, want) {

@@ -211,7 +211,7 @@ func TestContentsToolSchema(t *testing.T) {
 			}
 		}
 	}
-	if entry == nil || len(list) != 17 {
+	if entry == nil || len(list) != 18 {
 		t.Fatalf("%d tools, contents %v", len(list), entry != nil)
 	}
 	for _, say := range []string{"folders", "files", "sections", "Markdown", "file: filter", "folder: filter", "section: filter", "opens no model", "sends nothing"} {

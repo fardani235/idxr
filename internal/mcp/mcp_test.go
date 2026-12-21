@@ -282,7 +282,7 @@ func session(t *testing.T, fn func(*config.Config)) (*apitest.Desk, *api.Service
 }
 
 var toolNames = []string{
-	"workspaces", "contents", "search", "ask", "citation", "index_status", "index_start", "index_cancel", "sessions", "session_get",
+	"workspaces", "contents", "search", "ask", "citation", "related", "index_status", "index_start", "index_cancel", "sessions", "session_get",
 	"session_delete", "bookmarks", "bookmark_toggle", "doctor", "models", "filters", "estimate",
 }
 
@@ -333,7 +333,7 @@ func TestInitialize(t *testing.T) {
 	}
 }
 
-// mcp-server 6.2: the seventeen tools, each with its schemas, its inputs, and
+// mcp-server 6.2: the eighteen tools, each with its schemas, its inputs, and
 // its annotations.
 func TestToolCatalog(t *testing.T) {
 	srv := llmtest.NewServer(llmtest.EmbedModel("embed-test"))
@@ -357,7 +357,7 @@ func TestToolCatalog(t *testing.T) {
 		return out
 	}
 	tools := list()
-	if len(tools) != 17 {
+	if len(tools) != 18 {
 		t.Fatalf("%d tools", len(tools))
 	}
 	// No tool writes the configuration, syncs mail, runs the evaluation,
@@ -370,11 +370,11 @@ func TestToolCatalog(t *testing.T) {
 		}
 	}
 
-	workspaceScoped := map[string]bool{"contents": true, "search": true, "ask": true, "citation": true, "index_status": true, "index_start": true,
+	workspaceScoped := map[string]bool{"contents": true, "search": true, "ask": true, "citation": true, "related": true, "index_status": true, "index_start": true,
 		"index_cancel": true, "sessions": true, "bookmarks": true, "doctor": true, "estimate": true}
-	required := map[string]string{"search": "question", "ask": "question", "citation": "path", "session_get": "id", "session_delete": "id",
+	required := map[string]string{"search": "question", "ask": "question", "citation": "path", "related": "path", "session_get": "id", "session_delete": "id",
 		"bookmark_toggle": "exchange session"}
-	readOnly := map[string]bool{"workspaces": true, "contents": true, "search": true, "citation": true, "index_status": true, "sessions": true,
+	readOnly := map[string]bool{"workspaces": true, "contents": true, "search": true, "citation": true, "related": true, "index_status": true, "sessions": true,
 		"session_get": true, "bookmarks": true, "doctor": true, "models": true, "filters": true, "estimate": true}
 	for name, tool := range tools {
 		if len(tool["description"].(string)) < 20 {

@@ -158,7 +158,7 @@ func TestEditKeyOpensTheMarkdownFileAtItsLine(t *testing.T) {
 	runs := h.recordEditor(nil)
 	h.openSourceView()
 	footer := h.lastLines(1)[0]
-	if footer != " e edit · y copy · j/k scroll · g cited passage · G end · esc back" {
+	if footer != " e edit · y copy · R related · j/k scroll · g cited passage · G end · esc back" {
 		t.Fatalf("footer %q", footer)
 	}
 

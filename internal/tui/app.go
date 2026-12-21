@@ -107,6 +107,7 @@ const (
 	scrWorkspaces
 	scrHistory
 	scrContents
+	scrRelated
 )
 
 type focus int
@@ -190,6 +191,11 @@ type App struct {
 	// waits for.
 	cm       contentsModel
 	cmCancel context.CancelFunc
+
+	// rel is the related screen, and relCancel stops the lookup in the index
+	// it waits for.
+	rel       relatedModel
+	relCancel context.CancelFunc
 
 	// flash is one line about the last copy, export, or editor run. It
 	// takes the place of the key hints until the next key is pressed.
@@ -284,6 +290,7 @@ func (a *App) Close() {
 	a.stopMotion()
 	a.stopSourceLoad()
 	a.stopContentsLoad()
+	a.stopRelatedLoad()
 	if a.cancelAsk != nil {
 		a.cancelAsk()
 	}
@@ -852,6 +859,10 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.w, a.h = msg.Width, msg.Height
+		if a.screen == scrRelated {
+			// A smaller window keeps the selected note on screen.
+			a.rel.reveal(a.relatedBody())
+		}
 		return a, nil
 	case tea.BackgroundColorMsg:
 		if dark := msg.IsDark(); dark != a.th.dark {
@@ -924,6 +935,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case contentsLoadedMsg:
 		a.contentsLoaded(msg)
 		return a, nil
+	case relatedLoadedMsg:
+		a.relatedLoaded(msg)
+		return a, nil
 	}
 
 	switch a.screen {
@@ -954,6 +968,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.updateHistory(msg)
 	case scrContents:
 		return a, a.updateContents(msg)
+	case scrRelated:
+		return a, a.updateRelated(msg)
 	}
 	return a, nil
 }
@@ -1045,6 +1061,8 @@ func (a *App) View() tea.View {
 		content = a.historyView()
 	case a.screen == scrContents:
 		content = a.contentsView()
+	case a.screen == scrRelated:
+		content = a.relatedView()
 	default:
 		content = a.chatView()
 	}

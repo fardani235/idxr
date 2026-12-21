@@ -170,13 +170,16 @@ func (a *App) updateMouseWheel(msg tea.MouseWheelMsg) tea.Cmd {
 		a.src.scroll(n)
 	case scrContents:
 		a.cm.scroll(n, a.contentsBody())
+	case scrRelated:
+		a.rel.scroll(n, a.relatedBody())
 	}
 	return nil
 }
 
 // mouseClick starts a scrollbar drag on the thumb, or moves a page when the
 // track above or below it is clicked. A click elsewhere is ignored, except
-// on the contents screen, where a click on a row selects and folds it.
+// on the contents screen, where a click on a row selects and folds it, and
+// on the related screen, where it selects the row.
 func (a *App) mouseClick(msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
@@ -230,6 +233,8 @@ func (a *App) mouseClick(msg tea.MouseClickMsg) tea.Cmd {
 		}
 	case scrContents:
 		return a.contentsClick(msg)
+	case scrRelated:
+		a.relatedClick(msg)
 	}
 	return nil
 }
@@ -252,6 +257,8 @@ func (a *App) mouseMotion(msg tea.MouseMotionMsg) tea.Cmd {
 		a.src.scroll(delta)
 	case scrContents:
 		a.contentsDrag(delta)
+	case scrRelated:
+		a.relatedDrag(delta)
 	}
 	return nil
 }
@@ -360,6 +367,14 @@ func (a *App) updateChat(msg tea.Msg) tea.Cmd {
 		case "B":
 			if ex != nil {
 				return a.bookmark(ex, 0)
+			}
+		case relatedKey:
+			// The selected citation; with none there is nothing to relate,
+			// and nothing is said.
+			if ex != nil && len(ex.cited) > 0 && ex.selCit < len(ex.cited) {
+				if n := ex.cited[ex.selCit]; n >= 1 && n <= len(ex.hits) {
+					return a.openRelated(ex.hits[n-1], n, ex.stored, scrChat)
+				}
 			}
 		}
 		return nil
@@ -883,8 +898,14 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 	case "esc", "q":
 		// Back to the transcript, on the same citation, or to the history
 		// screen when the view was opened from a bookmark there, or to the
-		// contents screen when it was opened from the tree.
+		// contents screen when it was opened from the tree, or to the
+		// related screen when it was opened from a row there.
 		a.stopSourceLoad()
+		if a.src.from == scrRelated {
+			// The list is as it was left: the same rows and selection.
+			a.screen = scrRelated
+			return nil
+		}
 		if a.src.from == scrHistory {
 			a.screen = scrHistory
 			return nil
@@ -919,11 +940,19 @@ func (a *App) updateSource(msg tea.Msg) tea.Cmd {
 	case "e":
 		return a.editSource()
 	case "y":
-		// An entry of the contents screen is not a citation to copy.
-		if a.src.contents {
+		// An entry of the contents screen, and a related passage, is not a
+		// citation to copy.
+		if a.src.contents || a.src.related {
 			return nil
 		}
 		return a.copyCitation(a.src.number, a.src.hit)
+	case relatedKey:
+		// The notes related to the citation on screen. What the contents
+		// screen or a related row opened is not a citation, and has none.
+		if a.src.contents || a.src.related {
+			return nil
+		}
+		return a.openRelated(a.src.hit, a.src.number, a.src.stored, scrSource)
 	case "r":
 		if a.src.data.stale && !a.asking {
 			a.stopSourceLoad()
@@ -986,7 +1015,10 @@ func (a *App) hints() string {
 		}
 		return ind + waitingLine
 	case a.focus == focusTranscript:
-		return "j/k source · [/] answer · y copy · w export · b/B mark · enter open · esc back"
+		// The related key is named where the row has room for it.
+		return a.roomiest(
+			"j/k source · [/] answer · y copy · w export · b/B mark · R related · enter open · esc back",
+			"j/k source · [/] answer · y copy · w export · b/B mark · enter open · esc back")
 	case a.tr.selectedExchange() != nil:
 		// ctrl+r and ctrl+c are left out here for room; the hint with no
 		// answer names them. The contents key is named where the row has

@@ -250,6 +250,30 @@ func (d *Desk) WriteContents() {
 	d.Write(d.Notes, "book.epub", string(doctest.EPUB(doctest.Chapter{Name: "c1.xhtml", Body: "<p>The first chapter is about the lighthouse and its keeper.</p>"})))
 }
 
+// RelatedNotes are the paths of the notes about prices that WriteRelated
+// adds. Each is related to the pricing note of a desk: by meaning, because
+// the fake embedding puts the words about prices on one dimension, and by
+// keyword, because each shares a word with it.
+var RelatedNotes = []string{"costs.md", "invoices.md"}
+
+// RelatedBook is a book WriteRelated adds whose one chapter holds several
+// passages, so the chapter alone names no one passage.
+const RelatedBook = "book.epub"
+
+// WriteRelated adds notes to the notes of a desk for a related lookup: two
+// notes about prices, the second with a weaker section, a second section in
+// the pricing note itself, and a book of made-up words.
+func (d *Desk) WriteRelated() {
+	d.T.Helper()
+	d.Write(d.Notes, "pricing.md", PricingNote+
+		"\n## Billing\n\nBilling is charged monthly and the cost is priced in dollars, with a minimum charge for money owed.\n")
+	d.Write(d.Notes, "invoices.md", "# Invoices\n\nWhat we charge each customer is the money owed for the month, as billed by finance.\n")
+	d.Write(d.Notes, "costs.md", "# Costs\n\nThe expensive plan costs more: prices and charges are billed with the cost of every tier.\n\n"+
+		"## Detail\n\nA price is what a customer pays, and one cost here sits beside a long note on the weather of the hills.\n")
+	d.Write(d.Notes, RelatedBook, string(doctest.EPUB(doctest.Chapter{Name: "c1.xhtml",
+		Body: "<p>" + strings.Join(doctest.Prose(7, 8, 70), "</p><p>") + "</p>"})))
+}
+
 // LocalChat points a configuration at a fake local service for its chat
 // model.
 func LocalChat(srv *llmtest.Server) func(*config.Config) {

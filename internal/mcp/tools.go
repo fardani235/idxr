@@ -108,6 +108,23 @@ func with(base props, more props) props {
 
 var passageSchema = output(with(locatorProps, props{"text": str("The text of the passage.")}), "path", "locator", "text")
 
+// relatedSchema is the related document: the passage the lookup started
+// from and the best passage of each related file, numbered in rank order.
+var relatedSchema = output(props{
+	"version":   integer("The version of the document's keys: 1."),
+	"command":   str("The command the document is of: related."),
+	"ok":        boolean("True: the lookup ran."),
+	"workspace": str("The workspace."),
+	"mode":      str("How the related notes were ranked: meaning, by the stored embeddings, or keyword, by the words of the passage."),
+	"notice":    str("Why the lookup used keywords, or that only a part of the workspace has embeddings; empty otherwise."),
+	"source":    passageSchema,
+	"related": list(output(with(locatorProps, props{
+		"number": integer("The rank of the related note, from 1."),
+		"text":   str("The text of the passage."),
+	}), "number", "path", "locator", "text"), "The best passage of each related file, best first; no passage of the cited file is among them."),
+	"error": str("Empty: a failure is a tool error."),
+}, "version", "command", "ok", "workspace", "mode", "notice", "source", "related", "error")
+
 var hitSchema = output(with(locatorProps, props{
 	"number":     integer("The number of the source."),
 	"text":       str("The text of the passage."),
@@ -242,7 +259,7 @@ type askArgs struct {
 	Session   string `json:"session"`
 }
 
-// tools is the catalog: seventeen tools, each over one operation of the core.
+// tools is the catalog: eighteen tools, each over one operation of the core.
 var tools = []tool{
 	{
 		name:        "workspaces",
@@ -363,6 +380,30 @@ var tools = []tool{
 				return nil, "", fail
 			}
 			return doc, doc.Path + " " + doc.Locator + "\n\n" + doc.Text, nil
+		},
+	},
+	{
+		name: "related",
+		description: "Find the notes related to one stored passage, named by its path and locator fields as a hit or a citation carries them: the best passage of each of at most six other files, in rank order, and never a passage of the cited file. " +
+			"The stored embedding of the passage ranks them when the index holds one; its words do otherwise, and the result says which. " +
+			"Give the path and at least one locator field; give more when more than one passage matches. It reads the index only: it opens no model, embeds nothing, and sends nothing.",
+		input: input(props{
+			"workspace": workspaceProp(), "path": locatorProps["path"], "kind": locatorProps["kind"], "heading": locatorProps["heading"],
+			"first_line": locatorProps["first_line"], "last_line": locatorProps["last_line"], "page": locatorProps["page"],
+			"char_start": locatorProps["char_start"], "char_end": locatorProps["char_end"],
+		}, "path"),
+		output:   relatedSchema,
+		readOnly: true, idempotent: true, openWorld: never,
+		run: func(ctx context.Context, s *Server, args, _ json.RawMessage) (any, string, *api.Error) {
+			var a api.CitationRequest
+			if fail := decodeArgs(args, &a); fail != nil {
+				return nil, "", fail
+			}
+			doc, _, fail := s.svc.Related(ctx, a)
+			if fail != nil {
+				return nil, "", fail
+			}
+			return doc, relatedText(doc), nil
 		},
 	},
 	{
@@ -705,6 +746,24 @@ func searchText(doc api.SearchDocument) string {
 	}
 	for _, h := range doc.Hits {
 		b.WriteString(sourceLine(h.Number, h.Path, h.Locator, h.Kind, h.Heading) + "\n" + strings.TrimSpace(h.Text) + "\n\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// relatedText is a related lookup as a person reads it: the notice when
+// there is one, then each related note on its numbered source line, or the
+// sentence that says there is none.
+func relatedText(doc api.RelatedDocument) string {
+	var b strings.Builder
+	if doc.Notice != "" {
+		b.WriteString(doc.Notice + "\n\n")
+	}
+	if len(doc.Related) == 0 {
+		b.WriteString(api.NoRelatedText)
+		return b.String()
+	}
+	for _, r := range doc.Related {
+		b.WriteString(sourceLine(r.Number, r.Path, r.Locator, r.Kind, r.Heading) + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

@@ -374,6 +374,28 @@ func (e *cmdEnv) sourceRoot(workspace string) (cfg config.Config, path, root, fa
 // sourceRootFor is sourceRoot with the sentence to use when there is no
 // configuration file. The google commands name their own setup step in it.
 func (e *cmdEnv) sourceRootFor(workspace, noConfig string) (cfg config.Config, path, root, failure string) {
+	return e.rootWith(e.getenv, workspace, noConfig)
+}
+
+// workspaceRoot is sourceRoot for a command that reads a workspace and takes
+// no folder: IDXR_FOLDER is not read at all. sourceRoot ignores the folder
+// the variable names but, because a folder for one run is not a workspace,
+// also leaves out the workspace's own settings while it is set; a command
+// that runs with those settings, such as the relevance floor of related,
+// must not lose them to a variable it ignores. --workspace and
+// IDXR_WORKSPACE select the workspace as they do everywhere.
+func (e *cmdEnv) workspaceRoot(workspace string) (cfg config.Config, path, root, failure string) {
+	getenv := func(key string) string {
+		if key == "IDXR_FOLDER" || e.getenv == nil {
+			return ""
+		}
+		return e.getenv(key)
+	}
+	return e.rootWith(getenv, workspace, openFailure(idxsession.ErrNoConfig))
+}
+
+// rootWith resolves the workspace of a run with the environment getenv.
+func (e *cmdEnv) rootWith(getenv func(string) string, workspace, noConfig string) (cfg config.Config, path, root, failure string) {
 	path = e.configPath
 	if path == "" {
 		p, err := config.DefaultPath()
@@ -393,7 +415,7 @@ func (e *cmdEnv) sourceRootFor(workspace, noConfig string) (cfg config.Config, p
 	if workspace != "" {
 		over.Workspace = &workspace
 	}
-	cfg, err = config.Apply(file, e.getenv, over)
+	cfg, err = config.Apply(file, getenv, over)
 	if err != nil {
 		return cfg, path, "", keyed(err)
 	}

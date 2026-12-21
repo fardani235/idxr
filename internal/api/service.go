@@ -110,8 +110,8 @@ type Service struct {
 	// asking is a test seam: when set, it is called once a question holds a
 	// place, before anything is opened.
 	asking func()
-	// reading is a test seam: when set, it is called once a contents read
-	// has opened the index, before the outline is read.
+	// reading is a test seam: when set, it is called once a contents or a
+	// related read has opened the index, before anything is read from it.
 	reading func()
 }
 
@@ -191,9 +191,9 @@ func (s *Service) SetAskLimitsForTest(wait, deadline time.Duration) {
 // places, before anything is opened. Nothing outside a test calls it.
 func (s *Service) SetAskingForTest(fn func()) { s.asking = fn }
 
-// SetReadingForTest sets a function called once a contents read has opened
-// the index, before it reads the outline, so a test can write the index in
-// between. Nothing outside a test calls it.
+// SetReadingForTest sets a function called once a contents or a related
+// read has opened the index, before it reads anything from it, so a test can
+// write the index in between. Nothing outside a test calls it.
 func (s *Service) SetReadingForTest(fn func()) { s.reading = fn }
 
 // getenv reads the environment for the configuration overlay and the API
@@ -491,8 +491,7 @@ func (s *Service) openIndex(t *target) (*index.Store, *Error) {
 			" was written by another version of idxr and was left as it is. Run idxr index, or POST /v1/index, to bring it up to date.",
 			"workspace", t.name)
 	default:
-		return nil, internal("The index of the workspace "+t.name+" cannot be read: "+safetext.Truncate(Sentence(err.Error()), 300)+".",
-			"workspace", t.name)
+		return nil, internal("The index of the workspace "+t.name+" cannot be read.", "workspace", t.name)
 	}
 	// The first indexing run records the folder. Without it the file is an
 	// index that was only ever created.
@@ -515,8 +514,9 @@ func (s *Service) readFailure(t *target, store *index.Store, err error) *Error {
 	if store != nil && store.Changed() {
 		return conflict("The index of the workspace "+t.name+" was written by a run while it was read. Try again.", "workspace", t.name)
 	}
-	return internal("The index of the workspace "+t.name+" cannot be read: "+safetext.Truncate(Sentence(err.Error()), 300)+".",
-		"workspace", t.name)
+	// The cause can quote stored metadata or a passage, so it is not put in
+	// the answer: a person checks the index with idxr doctor.
+	return internal("The index of the workspace "+t.name+" cannot be read.", "workspace", t.name)
 }
 
 // folderKey is the folder a workspace's sessions are stored under: where the

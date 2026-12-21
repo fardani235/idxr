@@ -25,6 +25,7 @@ func (s *Server) routes() {
 		{http.MethodGet, "/v1/filters", s.filters},
 		{http.MethodPost, "/v1/search", s.search},
 		{http.MethodPost, "/v1/citation", s.citation},
+		{http.MethodPost, "/v1/related", s.related},
 		{http.MethodPost, "/v1/estimate", s.estimate},
 		{http.MethodPost, "/v1/ask", s.ask},
 		{http.MethodGet, "/v1/doctor", s.doctor},
@@ -143,6 +144,18 @@ func (s *Server) citation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc, workspace, fail := s.svc.Citation(r.Context(), req)
+	entryOf(r).workspace = workspace
+	respond(w, http.StatusOK, doc, fail)
+}
+
+// related is the notes related to one stored passage. It takes the fields
+// of a citation read in the body and no parameter, and reads the index only.
+func (s *Server) related(w http.ResponseWriter, r *http.Request) {
+	var req api.CitationRequest
+	if !noQuery(w, r) || !decode(w, r, &req) {
+		return
+	}
+	doc, workspace, fail := s.svc.Related(r.Context(), req)
 	entryOf(r).workspace = workspace
 	respond(w, http.StatusOK, doc, fail)
 }

@@ -61,6 +61,9 @@ see [Workspaces](#workspaces).
   and the sections of each Markdown file, in the chat's contents screen
   (`ctrl+o`) and with `idxr contents`. From a row you open the source or
   start a question about that folder, file, or section.
+- Finds the notes related to a cited passage: the nearest passages of other
+  files, from the embeddings the index already holds, in the chat's related
+  screen (`R` on a citation) and with `idxr related`. No model is asked.
 - Takes a citation or an answer out of the chat: opens the cited note in your
   editor at its line, copies a citation as Markdown, and saves an answer with
   its sources to a file, from the chat or with `idxr ask --out`.
@@ -306,10 +309,11 @@ Flags go before the folder or the question. Both commands take `--workspace`,
 `--folder`, `--json`, and `--quiet`, and `ask` takes `--out` and `--force`;
 see `./idxr index --help` and `./idxr ask --help`. `--workspace` and a
 folder together are a usage error, because each names the corpus.
-`index`, `ask`, `doctor`, `config`, `mail`, `workspace`, `contents`, and
+`index`, `ask`, `doctor`, `config`, `mail`, `workspace`, `contents`,
+`related`, and
 `watch` are commands only as the first argument, so a folder with one of those names is
-opened in the chat as `./idxr ./index`, `./idxr ./workspace`, or
-`./idxr ./contents`.
+opened in the chat as `./idxr ./index`, `./idxr ./workspace`,
+`./idxr ./contents`, or `./idxr ./related`.
 
 ### Output for scripts
 
@@ -483,7 +487,9 @@ prints the folders, files, and sections of the index and only reads it; see
 [Contents](#contents). An eighth, `idxr db`, keeps a local description of
 the schema of a PostgreSQL database in the workspace; see
 [PostgreSQL](#postgresql). A ninth, `idxr watch`, keeps the index up to date
-while the folder is edited; see [Watching a folder](#watching-a-folder).
+while the folder is edited; see [Watching a folder](#watching-a-folder). A
+tenth, `idxr related`, prints the notes related to one stored passage and
+only reads the index; see [Related notes](#related-notes).
 
 The safety rules of the chat apply. `index`, `ask`, and `watch` write nothing inside
 the folder, refuse a folder that contains idxr's own cache, configuration, or
@@ -695,6 +701,7 @@ curl -s http://127.0.0.1:43210/v1/ask \
 | `GET /v1/filters` | | `filters`, the seven filter names, and `kinds`, the values of a `kind:` filter |
 | `POST /v1/search` | `question`, `workspace` | `mode`, `notice`, `filters`, `hits`, and `dropped`: the passages of copies of a better-ranked file and those over the section and file caps, in rank order. No chat model is called and nothing is stored |
 | `POST /v1/citation` | `path`, and one or more of `kind`, `heading`, `first_line`, `last_line`, `page`, `char_start`, `char_end`; `workspace` | the one stored passage that matches: those fields, `locator`, and `text` |
+| `POST /v1/related` | `path`, and one or more of `kind`, `heading`, `first_line`, `last_line`, `page`, `char_start`, `char_end`; `workspace` | the document of `idxr related --json`: `version`, `command`, `ok`, `workspace`, `mode`, `notice`, `error`, `source`, the passage that matches, and `related`, the best passage of each of at most six other files, numbered in rank order. The index is read as it is; no model is opened, nothing is embedded, and nothing is sent |
 | `POST /v1/ask` | `question`, `workspace`, `session`, `stream` | the document of `idxr ask --json`, plus `session_saved`; its citations also carry `kind`, `char_start`, and `char_end` |
 | `POST /v1/estimate` | `workspace` | the embedding estimate of the next index run: `passages`, `tokens`, `seconds`, `cost_usd`, `price_per_million`, `remote` |
 | `GET /v1/doctor` | `?workspace=` | the document of `idxr doctor --json`, with status 200 whatever the checks say |
@@ -729,6 +736,25 @@ folder's of `folder:`, and a section's `heading` of `section:`. It only reads
 the index: it runs no indexing, opens no model, sends nothing, and is not
 refused for a configuration that was not confirmed. A failure is an error
 document with its status, never a `200` with `"ok":false`: `404 no_index`
+for no index, one that was never filled, or one of an older idxr; `409
+conflict` for a write-ahead log pending, an index of a newer idxr, or an
+index a run wrote while it was read, which is worth trying again.
+
+**Related.** `POST /v1/related` finds the notes related to one stored
+passage, named by the fields `POST /v1/citation` takes, and returns the
+document `idxr related --json` writes, key for key; see
+[Related notes](#related-notes) for how they are ranked. `source` is the
+passage the fields name. `related` is a list, also when empty, of the best
+passage of each related file, best first: each has `number`, from 1, and the
+fields of a passage with its `text`, and no `score`. No passage of the cited
+file is among them. `mode` is `meaning` when the stored embeddings ranked
+them and `keyword` when the words of the passage did, and `notice` then says
+why. It only reads the index: it runs no indexing, opens no model, embeds
+nothing, sends nothing, and is not refused for a configuration that was not
+confirmed. A failure is an error document with its status, never a `200`
+with `"ok":false`: `400 bad_request` for a missing path, no locator field, a
+field that cannot be used, or more than one matching passage; `404
+not_found` for no matching passage or an unknown workspace; `404 no_index`
 for no index, one that was never filled, or one of an older idxr; `409
 conflict` for a write-ahead log pending, an index of a newer idxr, or an
 index a run wrote while it was read, which is worth trying again.
@@ -846,13 +872,16 @@ the index runs it started. It takes `--workspace NAME`, as `serve` does.
 ```
 
 The server offers tools and nothing else: no resources and no prompts. Each
-of its seventeen tools is one operation of the core, has an input and an output
+of its eighteen tools is one operation of the core, has an input and an output
 schema, and returns its document as `structuredContent`; `ask` and `search`
 also return the answer or the passages as text, with the numbered sources, as
 a person reads them.
 `contents` returns the document of `GET /v1/contents`, the whole tree, so an
 agent can see the folders, files, and headings of a workspace before it
 searches.
+`related` returns the document of `POST /v1/related` and, as text, each
+related path with its locator and section, or the sentence that none were
+found.
 
 | Tool | Input | Reads only | Reaches outside |
 | --- | --- | --- | --- |
@@ -861,6 +890,7 @@ searches.
 | `search` | `question`, `workspace` | yes | when the embedding model is remote |
 | `ask` | `question`, `workspace`, `session` | no | yes |
 | `citation` | `path`, locator fields, `workspace` | yes | no |
+| `related` | `path`, locator fields, `workspace` | yes | no |
 | `index_status` | `workspace` | yes | no |
 | `index_start` | `workspace` | no | when the embedding model is remote |
 | `index_cancel` | `workspace` | no | no |
@@ -883,8 +913,8 @@ workspace's effective settings: the global ones with the workspace's own
 search and OCR settings over them, and the environment over both; see
 [Workspace settings](#workspace-settings). That is the workspace the request
 names, else the one the server was started with, else the active one, and it
-holds for `search`, `ask`, `index`, `estimate`, and `doctor`, and for the
-confirmation of what leaves the machine: a workspace that turns remote
+holds for `search`, `ask`, `related`, `index`, `estimate`, and `doctor`, and
+for the confirmation of what leaves the machine: a workspace that turns remote
 embeddings on is refused until it is confirmed for its folder, and one that
 turns them off under global settings that send needs none. `models` and
 `workspaces` stay global views: `models` names the global models, and
@@ -2089,7 +2119,7 @@ workspace sets for itself; see [Workspace settings](#workspace-settings).
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
 | `IDXR_WORKSPACE` | `--workspace` | selects one of `workspaces` | a workspace name; the file's `active` stays as it is |
-| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, `db`, `sessions`, and `contents`, which refuse `--folder`; `web`, `google`, `db`, and `contents` ignore the variable and use the workspace |
+| `IDXR_FOLDER` | `--folder` | the selected entry of `workspaces`, for `config set` only | a folder for one run; it wins over a workspace, except with `web`, `google`, `db`, `sessions`, `contents`, and `related`, which refuse `--folder`; `web`, `google`, `db`, `contents`, and `related` ignore the variable and use the workspace |
 | `IDXR_CHAT` | `--chat` | `chat.backend` | `none`, `local`, `remote` |
 | `IDXR_LOCAL_MODEL` | `--local-model` | `chat.local_model` | a model of the local service |
 | `IDXR_REMOTE_MODEL` | `--remote-model` | `chat.remote_model` | a model of the API endpoint |
@@ -2335,13 +2365,15 @@ or the folder is refused, the name does not exist, or the file cannot be read
 or written), and 2 for a usage error, including no subcommand.
 
 A run selects a workspace without changing the active one. `index`, `ask`,
-`doctor`, `config`, `contents`, and `watch` take `--workspace NAME`, and read
+`related`, `doctor`, `config`, `contents`, and `watch` take `--workspace NAME`, and read
 `IDXR_WORKSPACE`; the flag wins over the variable. A folder for one run, from
 `--folder`, the argument of `index` or `watch`, or `IDXR_FOLDER`, wins over
 both and is not saved; with `--workspace` on the same command line it is a
 usage error, so one choice cannot silently replace the other. `contents` prints the index
 of a workspace, so it refuses `--folder` and an argument even without
-`--workspace`, and ignores `IDXR_FOLDER`.
+`--workspace`, and ignores `IDXR_FOLDER`. `related` reads the index of a
+workspace too, and does the same; with `IDXR_FOLDER` set it still runs with
+the workspace's own settings, its relevance floor among them.
 
 In the chat, `ctrl+g` opens the workspace screen; the setup screen opens it
 with the same key. `enter` makes the highlighted workspace active and opens
@@ -3056,6 +3088,168 @@ Exit status: 0 the tree was printed; 1 the configuration, workspace, folder,
 or index cannot be used; 2 usage error, such as `--folder`, an argument, a
 `--depth` that is not a positive number, or `--depth` with `--json`; 130 or
 143 interrupted.
+
+## Related notes
+
+A cited passage is a place to start from, not only the support of one
+answer. idxr finds the notes nearest to it: the best passage of each of at
+most six other files, nearest first. The index already holds what this
+needs, so nothing is embedded, no model is asked, and nothing is sent or
+written.
+
+- **By meaning, from the stored embeddings.** When the index holds an
+  embedding for the cited passage, that stored vector is compared with the
+  stored vectors of every passage of every other file, by cosine similarity,
+  and a passage below the relevance floor is left out; see
+  [The relevance floor](#the-relevance-floor). The floor is the one of the
+  model the index was embedded with, or `search.min_cosine` when it is set,
+  globally or for the workspace. The embedding model that is configured now
+  is not looked at: it need not be the one the index was embedded with, need
+  not be running, and need not be configured at all.
+- **By keyword, when there is no usable embedding.** A keyword-only
+  workspace, a passage that was never embedded, and embeddings that cannot
+  be read fall back to the words of the passage, searched for with the
+  tokenizer the index records; see
+  [The keyword tokenizer](#the-keyword-tokenizer). The mode is then
+  `keyword`, and a notice says why. A passage with no searchable word has no
+  related note, and the notice says that.
+- **Never the cited file, and one passage for each file.** The cited file is
+  left out before anything is counted, so its own sections never crowd the
+  list out. At most 60 candidates are examined, in rank order; a file is
+  listed with the best of its passages; equal scores are in the order the
+  passages were indexed.
+- **A part of the folder without embeddings is said.** When only some
+  passages are embedded, those are ranked, and a notice names how many.
+
+### The related screen
+
+With the transcript focused (`tab`) and a source selected (`j` / `k`), `R`
+opens the related screen for that citation. In the source view of a
+citation, `R` opens it for the citation on screen. The screen names the
+cited source and the mode, shows the notice when there is one, and lists the
+related notes: the rank, the path, and the section and the locator.
+
+- **Keys.** `up` and `down`, or `k` and `j`, move; `pgup` and `pgdn` move a
+  page; `home` and `end` go to the first and the last note. When the list is
+  longer than the screen, a scrollbar is on the right, and the mouse wheel
+  scrolls it. `enter` opens the selected passage in the source view. `esc`
+  returns to where the screen was opened from, the transcript or the source
+  view, with the citation that was selected still selected.
+- **A related passage is not a citation.** Its source view marks the passage
+  in the file, as a citation's does, and says when the file has changed
+  since it was indexed. It has no citation number: `e` opens the file in
+  the editor and the scroll keys work, `y` copies nothing, and `R` does
+  nothing. `esc` returns to the list. To follow a related note further, ask
+  about it.
+- **It reads while it lists.** The lookup runs while the screen says it is
+  reading the index; `esc` cancels it and returns. An answer that is being
+  written goes on.
+- **Stored conversations.** A citation of a stored conversation is looked up
+  by its place. When the place holds one passage, the list is the same as
+  for a new citation. A page of a PDF or a chapter of an EPUB that holds
+  several passages is not one passage: the screen says so and lists
+  nothing. A place the index no longer holds is said to be gone.
+- **Where it does nothing.** With no source selected, in a source view the
+  contents screen opened, and in the source view of a related passage, `R`
+  does nothing and says nothing.
+
+### The related command
+
+`idxr related` prints the same list without a terminal. The passage is named
+as a citation names it: `--path` is its file, and at least one locator flag
+says where in the file it is.
+
+```sh
+./idxr related --path pricing.md --heading "Pricing / Floor"
+```
+
+```text
+[1] projects/meeting.markdown lines 7-11 Standup notes / Action items
+[2] paper.pdf page 1
+[3] projects/deploy.md lines 5-15 Deploy checklist / Health check
+```
+
+Each line is one related note: its rank, its path, its locator, and its
+section when it has one. The example folder has no embeddings, so the notes
+were matched by keyword, and the command says so on standard error:
+
+```text
+idxr: Related notes were matched by keyword: the index holds no embeddings.
+```
+
+With `--json` the result is one document on one line:
+
+```sh
+./idxr related --json --path pricing.md --first-line 11
+```
+
+```json
+{"version":1,"command":"related","ok":true,"workspace":"default","mode":"keyword","notice":"Related notes were matched by keyword: the index holds no embeddings.","source":{"path":"pricing.md","kind":"markdown","heading":"Pricing / Floor","locator":"lines 11-16","first_line":11,"last_line":16,"page":0,"char_start":236,"char_end":407,"text":"## Floor\n\nThe floor exists because small accounts cost more to support than they pay.\nFinance modelled three floors and the twenty dollar floor lost the fewest\naccounts.\n\n"},"related":[{"number":1,"path":"projects/meeting.markdown","kind":"markdown","heading":"Standup notes / Action items","locator":"lines 7-11","first_line":7,"last_line":11,"page":0,"char_start":172,"char_end":275,"text":"Action items\n------------\n\n1. Write the retrieval benchmark.\n2. Ask finance about the annual discount.\n"}],"error":""}
+```
+
+The example is shortened to one related note. `source` is the passage the
+flags name, and `related` the related notes in rank order, a list also when
+it is empty. A passage has `path`, `kind`, `heading`, `locator`,
+`first_line`, `last_line`, `page`, `char_start`, `char_end`, and `text`; a
+related note has those and `number`, from 1, and no score. `mode` is
+`meaning` or `keyword`, and `notice` is why keywords were used, or that only
+a part of the folder is embedded, and `""` otherwise. A failure, a usage
+error included, still writes the document, with `ok` false, `mode` empty,
+`source` null, `related` empty, and `error` set.
+
+| Flag | Meaning |
+| --- | --- |
+| `--path FILE` | the file the passage is in, relative to the workspace folder, with forward slashes; required |
+| `--kind KIND` | the kind of the file: `markdown`, `pdf`, `text`, `html`, `docx`, or `epub` |
+| `--heading PATH` | the heading path of the passage, such as `"Pricing / Floor"`; `""` is the text before a file's first heading |
+| `--first-line N`, `--last-line N` | the first and the last line of the passage, or paragraph of a Word document |
+| `--page N` | the page of a PDF passage, or the chapter of an EPUB passage |
+| `--char-start N`, `--char-end N` | the character range of the passage in its file |
+| `--workspace NAME` | the workspace, instead of the active one |
+| `--json` | write one JSON document |
+
+The values are the ones a citation of `idxr ask --json`, a hit of the API,
+and a row of `idxr contents` carry; a locator in words, such as `lines
+11-16`, is never parsed. Exactly one stored passage must match the path and
+every flag given. When more than one does, the command says so and exits
+with 2: give more flags.
+
+The command uses the active workspace; `--workspace NAME` or
+`IDXR_WORKSPACE` selects another, and the active one stays as it is. It has
+no `--folder`, takes no argument, and ignores `IDXR_FOLDER`: a folder given
+for one run is not a workspace, and the workspace's own settings, its
+relevance floor among them, apply also while the variable is set.
+`./idxr related --help` shows all of this in the terminal.
+
+The same document is what `POST /v1/related` of the local API and the
+`related` tool of the MCP server return; see
+[The local API and the MCP server](#the-local-api-and-the-mcp-server). There
+a failure is an error and not a document.
+
+- **It only reads.** The index is opened as a file that is not written: no
+  lock is taken, nothing is created next to it, and nothing in the folder,
+  the configuration, or the state directory changes.
+- **It runs no indexing.** The related notes are those of the folder as the
+  last `idxr index` left it. Run `./idxr index` first to relate to a note
+  that was added since.
+- **It opens no model and sends nothing,** so a workspace whose remote model
+  was not confirmed on this machine is still answered; `ask` would be
+  refused.
+- **An index it cannot read is reported and left as it is.** No index yet,
+  an index of an older idxr, and an index with a write-ahead log pending
+  each name `idxr index`; a damaged index names `idxr cache remove`. An
+  index another run wrote while it was read is said, and the command is run
+  again.
+- **The notes go to standard output,** and a notice or an error to standard
+  error. A passage with nothing related prints no row, says so on standard
+  error, and exits 0; with `--json` the document has an empty list and
+  nothing is written to standard error.
+
+Exit status: 0 the lookup ran, also when it found nothing; 1 the
+configuration, workspace, folder, or index cannot be used, or no passage
+matches; 2 usage error, such as `--folder`, an argument, no `--path`, no
+locator flag, a value that is not a whole number, or more than one matching
+passage; 130 or 143 interrupted.
 
 ## The token budget
 
@@ -3925,7 +4119,7 @@ In the chat:
 | `alt+enter` or `ctrl+j` | start a new line in the question |
 | `up` / `down` | recall an earlier question of this run / go forward again |
 | `pgup` / `pgdn` | scroll the transcript; in a few steps with full motion, see [Settings only the file holds](#settings-only-the-file-holds) |
-| mouse wheel | scroll the transcript, the source text in the source view, or the tree in the contents screen; it never recalls a question and never changes the question field |
+| mouse wheel | scroll the transcript, the source text in the source view, the tree in the contents screen, or the list in the related screen; it never recalls a question and never changes the question field |
 | `ctrl+c`, or `esc` in the question field, while an answer is being written | stop; the partial text stays |
 | `tab` | move focus to the transcript (and from there into the source view) |
 | `ctrl+s` | settings |
@@ -3943,7 +4137,8 @@ while dragging to select text with the mouse; the copy keys above still work.
 
 The question field and the question you sent are full-width blocks in two
 different background colours, so the field and the transcript are told apart.
-The transcript, the source view, and the contents screen show a scrollbar on
+The transcript, the source view, the contents screen, and the related screen
+show a scrollbar on
 the right when the text is longer than the window. Click the track to move a
 page, or drag the thumb.
 
@@ -3964,7 +4159,20 @@ With the transcript focused (`tab`):
 | `w` | export the selected answer |
 | `b` | bookmark the selected source; again to remove the bookmark |
 | `B` | bookmark the selected answer; again to remove the bookmark |
+| `R` | related: the notes of other files nearest to the selected source; see [Related notes](#related-notes). With no source selected it does nothing |
 | `esc` | back to the question field |
+
+In the source view of a citation, `R` opens the same screen for the citation
+on screen.
+
+In the related screen (`R`):
+
+| Key | Action |
+| --- | --- |
+| `up` / `down`, or `k` / `j` | move over the related notes |
+| `pgup` / `pgdn`, `home` / `end` | move a page, or to the first or last note |
+| `enter` | open the selected passage in the source view; `esc` there returns to the list |
+| `esc` | back to the citation: the transcript, or the source view the screen was opened from. While the list is being read, `esc` cancels the lookup |
 
 In the history screen (`ctrl+l`):
 
@@ -4733,6 +4941,27 @@ are added, and nothing is read or embedded again.
   the screen is opened again. A source opened from it is the file as it is
   now, so after an edit the marked lines are the lines the index recorded,
   which may hold other text until the folder is indexed again.
+- **Related notes are a short list of files.** At most six, one passage
+  each, from at most 60 candidates: when a few files hold all sixty of the
+  nearest passages, fewer than six are listed. There is no next page. The
+  cited file is never listed, but a copy of it under another name is another
+  file and can be; copies are not set aside here as they are in an answer.
+  The lookup scores every stored embedding of the other files exactly,
+  whatever the size of the folder: the approximate index cannot leave a file
+  out, so in a very large folder a lookup is slower than a question.
+- **The relevance floor was measured for questions.** It decides which
+  passages are near enough to a question, and is used as it is for a passage
+  against a passage, where it can leave a related note out or let a weak one
+  in. `search.min_cosine`, global or of the workspace, changes it.
+- **Without embeddings, related notes are keyword matches.** The words of
+  the cited passage are searched for, so a note about the same thing in
+  other words is not found, and a note that shares common words is. The
+  screen and the document say when this was done.
+- **A stored citation keeps its place, not its character range.** A citation
+  of a stored conversation is looked up by its path, heading, lines, and
+  page. A PDF page, an EPUB chapter, or an HTML heading that holds several
+  passages names no one passage, and the lookup says so instead of choosing
+  one.
 - **A scoped question starts with general words.** `what does this say?` and
   `what is in this folder?` are a start for you to change. Meaning-based
   search can answer them as they are; keyword search needs words that are in
@@ -5004,6 +5233,16 @@ are added, and nothing is read or embedded again.
   no lock, opens no model, and sends nothing. A source opened from the tree
   is read through the indexed folder, like a citation's, so a path in the
   index cannot lead outside the folder.
+- The related screen and `idxr related` show names from the index too, by
+  the same rule: one clean line each in the list and the text form, escapes
+  in the JSON form. A locator is data: `--path`, the fields of
+  `POST /v1/related`, and the arguments of the `related` tool reach the
+  index as bound parameters and are compared whole, so a path cannot name a
+  file outside the folder or change the query, and no file is opened to
+  answer one. The lookup reads the index and nothing else: it opens no
+  model, embeds nothing, applies no egress rule because nothing can leave,
+  takes no lock, and writes nothing. An error names the workspace and what
+  is wrong, and never quotes a passage.
 - A filter value is data. `file:`, like every filter, reaches the index as a
   bound parameter and is compared whole: no wildcard, no pattern, and no SQL
   in it has any effect. The question the contents screen writes is built

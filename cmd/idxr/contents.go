@@ -178,27 +178,48 @@ func runContents(e *cmdEnv, args []string) int {
 // writing: the index is opened as an immutable file. failure is a sentence
 // that names what is wrong and the next step, and "" when the tree was read.
 func readContents(e *cmdEnv, root string) (tree *contents.Tree, failure string) {
+	store, failure := openIndexReadOnly(e, root, "contents")
+	if failure != "" {
+		return nil, failure
+	}
+	defer store.Close()
+	files, err := store.Outline(e.ctx)
+	if err != nil {
+		return nil, unreadIndex(store, root, "contents", err)
+	}
+	return contents.Build(files), ""
+}
+
+// rebuildIndexHint is the next step for an index that cannot be read.
+const rebuildIndexHint = "Remove it with idxr cache remove, then run idxr index to make a new one."
+
+// openIndexReadOnly opens the index of the folder root for a command that
+// only reads it: as an immutable file, so nothing is written, no lock is
+// taken, and nothing is created or upgraded. command is the command that
+// reads, for the sentence that says to run it again. failure is a sentence
+// that names what is wrong and the next step, and "" when the index is
+// open; the caller closes it.
+func openIndexReadOnly(e *cmdEnv, root, command string) (store *index.Store, failure string) {
 	cacheBase, err := index.CacheBase(e.cacheBase)
 	if err != nil {
 		return nil, sentence(err.Error()) + "."
 	}
 	_, file := index.Location(cacheBase, root)
-	const (
-		noIndex = "There is no index of %s yet. Run idxr index to make one."
-		rebuild = "Remove it with idxr cache remove, then run idxr index to make a new one."
-	)
+	const noIndex = "There is no index of %s yet. Run idxr index to make one."
 	info, err := os.Lstat(file)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Sprintf(noIndex, root)
 	case err != nil:
-		return nil, "The index of " + root + " cannot be read: " + sentence(err.Error()) + "."
-	case info.Mode().IsRegular() && info.Size() == 0:
+		return nil, "The index of " + root + " cannot be read. Run idxr doctor to check it."
+	case !info.Mode().IsRegular():
+		return nil, "The index of " + root + " is not a regular file and was left as it is."
+	case info.Size() == 0:
 		// Created and never filled: not an index.
 		return nil, fmt.Sprintf(noIndex, root)
 	}
 
-	store, err := index.OpenReadOnly(file)
+	store, err = index.OpenReadOnly(file)
 	var (
 		schema *index.SchemaError
 		newer  *index.NewerSchemaError
@@ -211,46 +232,61 @@ func readContents(e *cmdEnv, root string) (tree *contents.Tree, failure string) 
 	case errors.As(err, &newer):
 		return nil, fmt.Sprintf("The index of %s was written by a newer build of idxr (schema %s, this build uses %d). It was left as it is. "+
 			"Use the newer idxr, or remove the index with idxr cache remove and run idxr index.",
-			root, safetext.Truncate(safetext.Line(newer.Found), 40), newer.Build)
+			root, schemaNumber(newer.Found), newer.Build)
 	case errors.As(err, &schema):
-		found := schema.Found
-		if found == "" {
-			found = "none"
-		}
 		next := "Run idxr index, which rebuilds it."
 		if schema.Plan != nil && !schema.Plan.Destructive {
 			next = "Run idxr index, which upgrades it in place."
 		}
 		return nil, fmt.Sprintf("The index of %s was written by another version of idxr (schema %s, this build uses %s). It was left as it is. %s",
-			root, safetext.Truncate(safetext.Line(found), 40), index.SchemaVersion, next)
+			root, schemaNumber(schema.Found), index.SchemaVersion, next)
 	case errors.As(err, &broken):
-		return nil, "The index of " + root + " is damaged: " + safetext.Truncate(safetext.Line(broken.Reason), 200) + ". " + rebuild
+		return nil, "The index of " + root + " is damaged: " + safetext.Truncate(safetext.Line(broken.Reason), 200) + ". " + rebuildIndexHint
 	case err != nil:
-		return nil, "The index of " + root + " cannot be read: " + sentence(err.Error()) + ". Run idxr doctor to check it."
-	}
-	defer store.Close()
-
-	// unread reports a read that failed. An immutable read takes no lock, so
-	// an index another run wrote meanwhile is not known to be damaged.
-	unread := func(err error) (*contents.Tree, string) {
-		if store.Changed() {
-			return nil, "The index of " + root + " was written by another run while it was read. Run idxr contents again."
-		}
-		return nil, "The index of " + root + " cannot be read: " + safetext.Truncate(safetext.Line(err.Error()), 200) + ". " +
-			"Run idxr doctor to check it. " + rebuild
+		return nil, "The index of " + root + " cannot be read. Run idxr doctor to check it."
 	}
 	// The first indexing run records the folder. Without it the file is an
 	// index that was only ever created.
 	recorded, err := store.Meta(index.MetaRootPath)
 	switch {
 	case err != nil:
-		return unread(err)
+		failure = unreadIndex(store, root, command, err)
 	case recorded == "":
-		return nil, fmt.Sprintf(noIndex, root)
+		failure = fmt.Sprintf(noIndex, root)
 	}
-	files, err := store.Outline(e.ctx)
-	if err != nil {
-		return unread(err)
+	if failure != "" {
+		store.Close()
+		return nil, failure
 	}
-	return contents.Build(files), ""
+	return store, ""
+}
+
+// schemaNumber is a schema version for a message: a short number as it is,
+// "none" when absent, and "unknown" for anything else, because the stored
+// value can hold any text and is not shown.
+func schemaNumber(found string) string {
+	switch {
+	case found == "":
+		return "none"
+	case len(found) > 20 || strings.Trim(found, "0123456789") != "":
+		return "unknown"
+	}
+	return found
+}
+
+// writtenMeanwhile says that the index was written while command read it.
+func writtenMeanwhile(root, command string) string {
+	return "The index of " + root + " was written by another run while it was read. Run idxr " + command + " again."
+}
+
+// unreadIndex reports a read of an index opened read-only that failed. An
+// immutable read takes no lock, so an index another run wrote meanwhile is
+// not known to be damaged.
+func unreadIndex(store *index.Store, root, command string, err error) string {
+	if store.Changed() {
+		return writtenMeanwhile(root, command)
+	}
+	// The cause can quote stored metadata or a passage, so it is not put in
+	// the message: a person checks the index with idxr doctor.
+	return "The index of " + root + " cannot be read. Run idxr doctor to check it. " + rebuildIndexHint
 }

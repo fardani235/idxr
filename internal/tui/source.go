@@ -67,6 +67,11 @@ type sourceView struct {
 	// names a file and a section of the index, not a citation. The file is
 	// shown as it is now, with no citation number and no citation actions.
 	contents bool
+	// related says the view was opened from a row of the related screen: the
+	// hit is a passage of the index, with its text, and not a citation. The
+	// file is shown as a citation's is, with no citation number and no
+	// citation actions.
+	related bool
 	// from is the screen esc returns to.
 	from screen
 }
@@ -265,6 +270,10 @@ func (v *sourceView) header(w int) string {
 			rest = ""
 		}
 	}
+	if v.related {
+		// A related passage has a place and no number.
+		rest = loc
+	}
 	tail := ""
 	if rest != "" {
 		tail = " · " + rest
@@ -294,16 +303,29 @@ func (v *sourceView) view(w, h int, th theme, flash string) string {
 	}
 	out = append(out, th.dim.Render(strings.Repeat("─", w)))
 
-	footer := " e edit · y copy · j/k scroll · g cited passage · G end · esc back"
+	// The related key is named where the row has room for it.
+	footer := footerFor(w, " e edit · y copy · R related · j/k scroll · g cited passage · G end · esc back",
+		" e edit · y copy · j/k scroll · g cited passage · G end · esc back")
 	if v.contents {
 		// Not a citation: there is none to copy.
 		footer = " e edit · j/k scroll · g section · G end · esc back"
 	}
+	if v.related {
+		// Not a citation either: a passage of another file.
+		footer = " e edit · j/k scroll · g passage · G end · esc back"
+	}
 	if v.data.stale {
-		if v.current {
-			footer = " c indexed passage · r re-index · e edit · y copy · j/k scroll · esc back"
-		} else {
-			footer = " c current file text · r re-index · e edit · y copy · j/k scroll · esc back"
+		switch {
+		case v.related && v.current:
+			footer = " c indexed passage · r re-index · e edit · j/k scroll · esc back"
+		case v.related:
+			footer = " c current file text · r re-index · e edit · j/k scroll · esc back"
+		case v.current:
+			footer = footerFor(w, " c indexed passage · r re-index · e edit · y copy · R related · j/k scroll · esc back",
+				" c indexed passage · r re-index · e edit · y copy · j/k scroll · esc back")
+		default:
+			footer = footerFor(w, " c current file text · r re-index · e edit · y copy · R related · j/k scroll · esc back",
+				" c current file text · r re-index · e edit · y copy · j/k scroll · esc back")
 		}
 	}
 	body := v.bodyHeight(w, h)
@@ -355,6 +377,17 @@ func (v *sourceView) view(w, h int, th theme, flash string) string {
 		out = append(out, th.dim.Render(fit(footer, w)))
 	}
 	return strings.Join(out, "\n")
+}
+
+// footerFor is the first of the footers that fits a row of w columns, and
+// the last when none does.
+func footerFor(w int, footers ...string) string {
+	for _, f := range footers {
+		if width(f) <= w {
+			return f
+		}
+	}
+	return footers[len(footers)-1]
 }
 
 type sourceLoadedMsg struct{ data sourceData }

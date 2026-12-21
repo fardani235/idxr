@@ -787,6 +787,15 @@ func searchKeyword(ctx context.Context, q interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }, match string, limit int, f Filter) ([]Hit, error) {
 	pred, fargs := f.and()
+	return searchKeywordWhere(ctx, q, match, limit, pred, fargs)
+}
+
+// searchKeywordWhere is searchKeyword with the condition already compiled:
+// pred is "" or starts with " AND ", names the passage table c and the file
+// table f, and takes fargs as its bound parameters.
+func searchKeywordWhere(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, match string, limit int, pred string, fargs []any) ([]Hit, error) {
 	args := make([]any, 0, len(fargs)+2)
 	args = append(args, match)
 	args = append(args, fargs...)
@@ -820,10 +829,16 @@ func (s *Store) HitsByID(ctx context.Context, ids []int64) ([]Hit, error) {
 }
 
 func (s *Store) hitsByID(ctx context.Context, ids []int64, f Filter) ([]Hit, error) {
+	pred, fargs := f.and()
+	return s.hitsByIDWhere(ctx, ids, pred, fargs)
+}
+
+// hitsByIDWhere is hitsByID with the condition already compiled, as
+// searchKeywordWhere takes it.
+func (s *Store) hitsByIDWhere(ctx context.Context, ids []int64, pred string, fargs []any) ([]Hit, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	pred, fargs := f.and()
 	args := make([]any, 0, len(ids)+len(fargs))
 	for _, id := range ids {
 		args = append(args, id)

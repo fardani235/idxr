@@ -165,8 +165,9 @@ func TestServeAndMCPDispatchAndHelp(t *testing.T) {
 		t.Fatalf("mcp --help wrote to standard output: %q", r.stdout)
 	}
 	for _, want := range []string{
-		"idxr mcp [--workspace NAME]", "one JSON-RPC message per line", "protocol messages only", "seventeen tools",
-		"workspaces,\ncontents, search, ask, citation, index_status, index_start, index_cancel,\nsessions, session_get, session_delete, bookmarks, bookmark_toggle, doctor,\nmodels, filters, and estimate",
+		"idxr mcp [--workspace NAME]", "one JSON-RPC message per line", "protocol messages only", "eighteen tools",
+		"workspaces,\ncontents, search, ask, citation, related, index_status, index_start,\nindex_cancel, sessions, session_get, session_delete, bookmarks,\nbookmark_toggle, doctor, models, filters, and estimate",
+		"related returns the notes related to one stored passage", "idxr related --json",
 		"contents returns the table of contents of the index", "idxr contents --json",
 		"read-only", "destructive", "no resources and no prompts", "IDXR_FOLDER is not read", "idxr --setup", "progress token",
 		`"new"`, "130 or 143", "-workspace",
@@ -969,7 +970,7 @@ func TestMCPProcess(t *testing.T) {
 			t.Fatalf("tool %v", tool)
 		}
 	}
-	if got := strings.Join(names, " "); got != "workspaces contents search ask citation index_status index_start index_cancel sessions session_get "+
+	if got := strings.Join(names, " "); got != "workspaces contents search ask citation related index_status index_start index_cancel sessions session_get "+
 		"session_delete bookmarks bookmark_toggle doctor models filters estimate" {
 		t.Fatalf("tools: %s", got)
 	}

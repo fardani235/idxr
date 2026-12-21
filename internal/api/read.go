@@ -305,8 +305,7 @@ func (s *Service) Citation(ctx context.Context, req CitationRequest) (PassageDoc
 	case errors.Is(err, index.ErrNoPassage):
 		return doc, t.name, notFound("The index of the workspace "+t.name+" holds no passage at that path and locator.", "workspace", t.name)
 	case errors.Is(err, index.ErrAmbiguousPassage):
-		return doc, t.name, badRequest("More than one passage matches. Give more locator fields: kind, heading, first_line, last_line, page, char_start, or char_end.",
-			"field", "locator")
+		return doc, t.name, badRequest(AmbiguousLocatorText, "field", "locator")
 	case ctx.Err() != nil:
 		return doc, t.name, s.contextError(ctx)
 	default:

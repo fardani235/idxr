@@ -65,6 +65,7 @@ The API is under /v1, in JSON:
   GET  /v1/filters                   the filters of a question
   POST /v1/search                    {"question"}: passages, no chat model
   POST /v1/citation                  {"path", locator fields}: one passage
+  POST /v1/related                   {"path", locator fields}: the notes related to one passage
   POST /v1/ask                       {"question","session","stream"}: an answer
   POST /v1/estimate                  the embedding estimate of the next run
   GET  /v1/doctor                    the doctor report
@@ -113,10 +114,10 @@ per tool call goes to standard error, with the tool, how it ended, and the
 time, and never a question, an answer, or a passage. It runs until standard
 input ends or it is interrupted, then cancels the index runs it started.
 
-It offers seventeen tools over the same core as idxr serve: workspaces,
-contents, search, ask, citation, index_status, index_start, index_cancel,
-sessions, session_get, session_delete, bookmarks, bookmark_toggle, doctor,
-models, filters, and estimate. Each has an input and an output schema, and
+It offers eighteen tools over the same core as idxr serve: workspaces,
+contents, search, ask, citation, related, index_status, index_start,
+index_cancel, sessions, session_get, session_delete, bookmarks,
+bookmark_toggle, doctor, models, filters, and estimate. Each has an input and an output schema, and
 annotations: the tools that only read are marked read-only, session_delete
 is marked destructive, and ask, doctor, and, with a remote embedding model,
 search and index_start are marked as reaching outside this machine. The mark
@@ -127,6 +128,11 @@ It offers no resources and no prompts.
 contents returns the table of contents of the index: its folders, its files,
 and the sections of its Markdown files, as idxr contents --json writes them.
 A path in it is the value of a file: or a folder: filter of a question.
+
+related returns the notes related to one stored passage, named by its path
+and locator fields as citation names it: the best passage of each of at most
+six other files, as idxr related --json writes them. It reads the index
+only: nothing is embedded and nothing is sent.
 
 A tool uses the active workspace, or the one named with --workspace or
 IDXR_WORKSPACE, and may name another with "workspace". No tool takes a

@@ -801,8 +801,8 @@ func TestReadmeContentsSection(t *testing.T) {
 		"`\\\"` is a quote and `\\\\` is a backslash",
 		"| `ctrl+o` | contents:",
 		"In the contents screen (`ctrl+o`)",
-		"or the tree in the contents screen",
-		"`web`, `google`, `db`, and `contents` ignore the variable",
+		"the tree in the contents screen, or the list in the related screen",
+		"`web`, `google`, `db`, `contents`, and `related` ignore the variable",
 		`"filters":{"folder":[],"file":[],"kind":[],"heading":[],"section":[],"after":"","before":""}`,
 		"A seventh, `idxr contents`",
 	} {
