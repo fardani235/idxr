@@ -32,6 +32,12 @@ name, and remove takes the workspace off the list and deletes nothing, so
 adding the folder again finds its index. A run selects another workspace with
 --workspace NAME or IDXR_WORKSPACE without changing the active one.
 
+A workspace may set search and OCR settings of its own, as "search" and "ocr"
+objects in its entry of the configuration file; see idxr config --help. They
+are edited in the file: no subcommand here sets them. rename keeps them,
+remove drops them with the entry, add starts without any, and --json lists
+them with each workspace, as the list is after the command.
+
 Each change reads the configuration file, changes the list, and writes the
 file once, atomically, keeping keys this build does not know. Two changes
 made at the same moment can lose one: the last write wins. list writes

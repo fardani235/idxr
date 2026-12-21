@@ -23,6 +23,12 @@ func FuzzLoad(f *testing.F) {
 		`{"chunking": {"max_chars": 900, "overlap": 100}, "x": [1, {"y": 2}]}`, `[]`, `null`, `{"version": 1}{"version": 9}`,
 		`{"ocr": {"language": "ind+eng"}}`, `{"ocr": {}}`, `{"ocr": null}`, `{"OCR": {"Language": "script/Latin"}, "ocr": {"x": 1}}`,
 		`{"ocr": {"language": "-l"}}`, `{"ocr": {"language": null}}`, `{"ocr": "eng"}`,
+		`{"workspaces": [{"name": "w", "folder": "/w", "search": {"mode": "hybrid", "tokenizer": "unicode", "min_cosine": 0, "rerank": "off"}, "ocr": {"language": "ind+eng"}}]}`,
+		`{"workspaces": [{"name": "w", "folder": "/w", "Search": {"Mode": "hybrid", "MIN_COSINE": 0.5, "future": [1]}, "OCR": {"Language": "ind", "x": null}}]}`,
+		`{"workspaces": [{"name": "w", "folder": "/w", "search": {"mode": "", "Mode": ""}}]}`, `{"workspaces": [{"name": "w", "folder": "/w", "search": {}, "Search": {}}]}`,
+		`{"workspaces": [{"name": "w", "folder": "/w", "search": null}]}`, `{"workspaces": [{"name": "w", "folder": "/w", "ocr": {"language": null}}]}`,
+		`{"workspaces": [{"name": "w", "folder": "/w", "search": {"embedding_price_per_million": -0.0, "min_cosine": 1e-9, "embedding_backend": "remote", "mode": "hybrid"}}], "remote": {"url": "http://x.example"}}`,
+		`{"workspaces": [null, {"name": "w", "folder": "/w", "search": {"x": {"mode": 1}}, "ocr": {}}, 7]}`,
 	} {
 		f.Add([]byte(seed))
 	}

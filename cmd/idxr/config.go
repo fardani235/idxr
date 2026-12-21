@@ -25,6 +25,13 @@ The settings are built from the defaults, then the configuration file, then
 the environment, then the flags. idxr config shows the result and writes
 nothing; see idxr config set --help for writing it.
 
+A workspace may set search and OCR settings of its own in the configuration
+file; see "Workspace settings" below. They are part of the file: idxr config
+shows the values of the workspace it selects, the active one or the one
+--workspace names, and a variable or a flag still wins. With --folder or
+IDXR_FOLDER the folder is not a workspace, and the global values are shown.
+The overrides line names variables and flags only.
+
 The settings go to standard output and each problem goes to standard error on
 a line of its own. The settings are usable when every value is valid and the
 folder exists, is a folder, and does not hold idxr's own cache or
@@ -45,6 +52,10 @@ lays the environment and then the flags over it, checks the result as idxr
 config does, and writes it. Settings that are not given keep their value, and
 keys in the file that this build does not know are kept. The file is replaced
 in one step, with mode 0600, and records the configuration version.
+
+The search and OCR flags and variables write the global settings. The
+settings a workspace sets for itself in the file are kept as they are, and
+are never copied into the global ones; they are changed by editing the file.
 
 Nothing is written when a value is invalid, when the folder does not exist or
 holds idxr's own cache or configuration directory, or when the file was
@@ -163,6 +174,31 @@ After the language changes, the next idxr index that has the OCR programs
 reads again the PDFs whose pages were recognized, recognizes those pages in
 the new language, and writes and embeds all the passages of those PDFs
 again. With an API endpoint for embeddings those passages are sent again.
+
+Workspace settings. A workspace entry in the configuration file may hold a
+search object and an ocr object with settings of its own, as in
+  {"name": "legal", "folder": "/notes/legal",
+   "search": {"tokenizer": "unicode", "rerank": "off", "min_cosine": 0},
+   "ocr": {"language": "ind+eng"}}
+search takes mode, embedding_backend, embedding_model,
+remote_embedding_model, tokenizer, rerank, min_cosine, and
+embedding_price_per_million; ocr takes language. They have no flag, no
+variable, and no workspace subcommand: they are set by editing the file. A
+key that is absent or an empty string, and an object that is empty, inherit
+the global value; any other value replaces it for that workspace, 0 and off
+included. A key or an object that is null is refused, and so is a value of
+only white space, a value the global setting would refuse, and a key spelled
+twice in different letter case; the message names the workspace and the
+setting, and a mistake in any workspace stops the file from being read.
+The order is: defaults, the global settings of the file, the selected
+workspace's own settings, the environment, the flags. A run that is given a
+folder, with --folder, IDXR_FOLDER, or a folder argument, uses the global
+settings, also when a workspace names that folder; the next run of that
+workspace uses its own again, and a changed tokenizer, embedding model, or
+OCR language is then rebuilt, embedded, or recognized again as after any
+change. A workspace that sends text to the API endpoint for embeddings must
+be confirmed in the setup screen for its folder, like a global setting that
+does. An idxr older than this one ignores these settings and keeps them.
 
 The secret scan has one setting, and it has no flag and no variable:
 redaction.allow in the configuration file. It is a list of at most 100
@@ -388,7 +424,16 @@ func effectiveSettings(e *cmdEnv, cfg config.Config, over config.Overrides, path
 	// A problem starts with the key it is about, so it is not capitalised.
 	add := func(text string) { problems = append(problems, strings.TrimSuffix(text, ".")+".") }
 
-	cfg, err := config.Apply(cfg, e.getenv, over)
+	// idxr config shows what a run would use: the selected workspace's own
+	// search and OCR settings over the global ones. config set writes, so it
+	// lays the environment and the flags over the global settings only; a
+	// workspace's value is never written into the global sections, and the
+	// workspace entries keep their own settings as they are.
+	apply := config.Apply
+	if set {
+		apply = config.ApplyGlobal
+	}
+	cfg, err := apply(cfg, e.getenv, over)
 	var unknown *config.UnknownWorkspaceError
 	switch {
 	case errors.As(err, &unknown):
@@ -606,6 +651,8 @@ func workspaceRows(cfg config.Config) [][2]string {
 		if cfg.Selected != "" && w.Name == cfg.Selected && cfg.Selected != cfg.Active {
 			marks = append(marks, "selected")
 		}
+		// A workspace that sets search or OCR settings of its own runs with
+		// them; the rows below show the selected workspace's values.
 		if len(marks) > 0 {
 			text += "  (" + strings.Join(marks, ", ") + ")"
 		}

@@ -388,15 +388,22 @@ func (d *run) configuration() Check {
 		}
 		return getenv(k)
 	}
-	effective, err := config.Apply(cfg, withoutWorkspace, config.Overrides{})
-	if err == nil && name != "" {
-		runFolder := effective.Folder
-		if serr := effective.Select(name); serr != nil {
-			d.workspaceErr = serr
-		} else if strings.TrimSpace(getenv(envFolder)) != "" {
-			// A folder for the run wins over a workspace.
-			effective.Folder = runFolder
-		}
+	// The examined workspace's own search and OCR settings are laid over the
+	// global ones, under the variables, as the commands lay them. A folder
+	// for the run is not a workspace: it is examined with the global
+	// settings, and so is a name the file does not hold.
+	var over config.Overrides
+	apply := config.Apply
+	unknown := name != "" && cfg.FindWorkspace(name) < 0
+	if name != "" && !unknown {
+		over.Workspace = &name
+	}
+	if unknown || d.opts.Folder != "" {
+		apply = config.ApplyGlobal
+	}
+	effective, err := apply(cfg, withoutWorkspace, over)
+	if err == nil && unknown {
+		d.workspaceErr = &config.UnknownWorkspaceError{Name: name}
 	}
 	if err != nil {
 		// The file loaded, so the value that is wrong came from a variable,

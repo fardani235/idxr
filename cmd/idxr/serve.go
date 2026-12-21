@@ -59,9 +59,9 @@ confirmation. The other requests read local state and are not refused.
 
 The API is under /v1, in JSON:
   GET  /v1/health                    no token: {"status":"ok","api":"1",...}
-  GET  /v1/workspaces                the workspaces and the active one
+  GET  /v1/workspaces                the workspaces and the active one: names and folders
   GET  /v1/contents                  the folders, files, and sections of the index
-  GET  /v1/models                    the configured models; no key value
+  GET  /v1/models                    the global models; no key value
   GET  /v1/filters                   the filters of a question
   POST /v1/search                    {"question"}: passages, no chat model
   POST /v1/citation                  {"path", locator fields}: one passage
@@ -78,7 +78,13 @@ The API is under /v1, in JSON:
   GET  /v1/bookmarks                 the bookmarks
   POST /v1/bookmarks                 {"session","exchange","citation"}: toggle
   DELETE /v1/bookmarks/S/E/C         remove one
-A POST takes "workspace" in its body, a GET ?workspace=NAME. ask never
+A POST takes "workspace" in its body, a GET ?workspace=NAME. A request runs
+with the settings of its workspace: the search and OCR settings that
+workspace sets for itself in the configuration file, over the global ones,
+and under the environment. What leaves this machine is confirmed for that
+workspace's folder with those settings. /v1/models and /v1/workspaces are
+global views: the models of the global settings, and names and folders
+without any workspace's own settings. ask never
 indexes: it answers from the index as it is. With "stream": true it sends
 retrieved, token, and done events. An error is
 {"error":{"code","message","details"}} with the status of its code:
@@ -113,8 +119,10 @@ sessions, session_get, session_delete, bookmarks, bookmark_toggle, doctor,
 models, filters, and estimate. Each has an input and an output schema, and
 annotations: the tools that only read are marked read-only, session_delete
 is marked destructive, and ask, doctor, and, with a remote embedding model,
-search and index_start are marked as reaching outside this machine. It
-offers no resources and no prompts.
+search and index_start are marked as reaching outside this machine. The mark
+belongs to the tool, so search and index_start have it when the global
+settings or the own settings of any workspace embed with the API endpoint.
+It offers no resources and no prompts.
 
 contents returns the table of contents of the index: its folders, its files,
 and the sections of its Markdown files, as idxr contents --json writes them.
@@ -122,7 +130,10 @@ A path in it is the value of a file: or a folder: filter of a question.
 
 A tool uses the active workspace, or the one named with --workspace or
 IDXR_WORKSPACE, and may name another with "workspace". No tool takes a
-folder, and IDXR_FOLDER is not read.
+folder, and IDXR_FOLDER is not read. A call runs with the settings of its
+workspace: the search and OCR settings that workspace sets for itself in the
+configuration file, over the global ones. models and workspaces are global
+views: the models of the global settings, and names and folders only.
 
 A configuration that sends data off this machine must have been confirmed in
 the setup screen for the folder, as for the commands: ask, search, and

@@ -265,15 +265,13 @@ func (c *Config) Normalize() error {
 	if !envName.MatchString(c.Credential.Env) {
 		return errors.New("credential.env must be a variable name that starts with IDXR_")
 	}
-	for name, value := range map[string]string{
-		"chat.local_model":       c.Chat.LocalModel,
-		"search.embedding_model": c.Search.EmbeddingModel,
-	} {
-		// Local model names are shown inside an install command, so they are
-		// held to the characters a model name can have.
-		if value != "" && !llm.ValidModelName(value) {
-			return fmt.Errorf("%s is not a valid model name", name)
-		}
+	// Local model names are shown inside an install command, so they are
+	// held to the characters a model name can have.
+	if c.Chat.LocalModel != "" && !llm.ValidModelName(c.Chat.LocalModel) {
+		return errors.New("chat.local_model is not a valid model name")
+	}
+	if err := checkLocalEmbeddingModelName(c.Search.EmbeddingModel); err != nil {
+		return err
 	}
 	for name, value := range map[string]string{
 		"chat.local_model":              c.Chat.LocalModel,
@@ -297,44 +295,33 @@ func (c *Config) Normalize() error {
 		return fmt.Errorf("chat.context_tokens %d is not a whole number from 0 to %d; 0 means automatic",
 			c.Chat.ContextTokens, llm.MaxContextTokens)
 	}
-	switch c.Search.Mode {
-	case SearchKeyword, SearchHybrid:
-	default:
-		return fmt.Errorf("search.mode %q is not one of keyword, hybrid", c.Search.Mode)
+	if err := checkSearchMode(c.Search.Mode); err != nil {
+		return err
 	}
-	switch c.Search.EmbeddingBackend {
-	case EmbedLocal, EmbedRemote:
-	default:
-		return fmt.Errorf("search.embedding_backend %q is not one of local, remote", c.Search.EmbeddingBackend)
+	if err := checkEmbeddingBackend(c.Search.EmbeddingBackend); err != nil {
+		return err
 	}
-	// The comparison is written so that NaN, which compares false with
-	// everything, is refused with the rest.
-	if p := c.Search.EmbeddingPricePerMillion; !(p >= 0 && p <= MaxEmbeddingPricePerMillion) {
-		return fmt.Errorf("search.embedding_price_per_million %s is not a number of US dollars from 0 to %d; 0 means not set",
-			FormatPrice(p), MaxEmbeddingPricePerMillion)
+	if err := checkEmbeddingPrice(c.Search.EmbeddingPricePerMillion); err != nil {
+		return err
 	}
 	if c.Search.EmbeddingPricePerMillion == 0 {
 		c.Search.EmbeddingPricePerMillion = 0 // negative zero is written as 0
 	}
-	// Written like the price check, so that NaN is refused with the rest.
-	if m := c.Search.MinCosine; !(m >= 0 && m <= 1) {
-		return fmt.Errorf("search.min_cosine %s is not a number from 0 to 1; 0 means automatic", FormatPrice(m))
+	if err := checkMinCosine(c.Search.MinCosine); err != nil {
+		return err
 	}
 	if c.Search.MinCosine == 0 {
 		c.Search.MinCosine = 0 // negative zero is written as 0
 	}
 	// Only the canonical name is kept. The value is parsed here once, and
 	// nothing later builds anything from the text of the setting.
-	tok, err := tokenizer.Parse(c.Search.Tokenizer)
+	tok, err := checkTokenizer(c.Search.Tokenizer)
 	if err != nil {
-		return fmt.Errorf("search.tokenizer %w", err)
+		return err
 	}
 	c.Search.Tokenizer = tok.String()
-	switch c.Search.Rerank {
-	case RerankOff, RerankOn:
-	default:
-		// The value is shortened: it can come from a variable of any length.
-		return fmt.Errorf("search.rerank %s is not one of off, on", strconv.Quote(safetext.Truncate(c.Search.Rerank, 40)))
+	if err := checkRerank(c.Search.Rerank); err != nil {
+		return err
 	}
 	// An absent or empty value is left as it is, so a file without the
 	// section stays without it; Motion reads it as full.
@@ -367,6 +354,111 @@ func (c *Config) Normalize() error {
 		}
 	}
 	return c.Settings().Validate()
+}
+
+// The checks of the search settings. Each takes a value that is set and
+// names the setting in its error. The global section and a workspace's
+// overrides are held to the same ones. A value is quoted shortened: it can
+// come from a file or a variable of any length.
+
+func checkSearchMode(v string) error {
+	return checkSearchModeWith(v, strconv.Quote)
+}
+
+// checkSearchModeOverride is checkSearchMode with the value shortened: it can
+// come from a hand-edited file.
+func checkSearchModeOverride(v string) error {
+	return checkSearchModeWith(v, quoteShort)
+}
+
+func checkSearchModeWith(v string, quote func(string) string) error {
+	switch v {
+	case SearchKeyword, SearchHybrid:
+		return nil
+	}
+	return fmt.Errorf("search.mode %s is not one of keyword, hybrid", quote(v))
+}
+
+func checkEmbeddingBackend(v string) error {
+	return checkEmbeddingBackendWith(v, strconv.Quote)
+}
+
+// checkEmbeddingBackendOverride is checkEmbeddingBackend with the value
+// shortened: it can come from a hand-edited file.
+func checkEmbeddingBackendOverride(v string) error {
+	return checkEmbeddingBackendWith(v, quoteShort)
+}
+
+func checkEmbeddingBackendWith(v string, quote func(string) string) error {
+	switch v {
+	case EmbedLocal, EmbedRemote:
+		return nil
+	}
+	return fmt.Errorf("search.embedding_backend %s is not one of local, remote", quote(v))
+}
+
+// checkLocalEmbeddingModelName holds search.embedding_model to the
+// characters a model name can have.
+func checkLocalEmbeddingModelName(v string) error {
+	if v != "" && !llm.ValidModelName(v) {
+		return errors.New("search.embedding_model is not a valid model name")
+	}
+	return nil
+}
+
+// checkEmbeddingModel is every check of search.embedding_model.
+func checkEmbeddingModel(v string) error {
+	if err := checkLocalEmbeddingModelName(v); err != nil {
+		return err
+	}
+	if err := checkName(v); err != nil {
+		return fmt.Errorf("search.embedding_model: %w", err)
+	}
+	return nil
+}
+
+// checkRemoteEmbeddingModel is every check of search.remote_embedding_model.
+func checkRemoteEmbeddingModel(v string) error {
+	if err := checkName(v); err != nil {
+		return fmt.Errorf("search.remote_embedding_model: %w", err)
+	}
+	return nil
+}
+
+// checkEmbeddingPrice is written so that NaN, which compares false with
+// everything, is refused with the rest.
+func checkEmbeddingPrice(p float64) error {
+	if !(p >= 0 && p <= MaxEmbeddingPricePerMillion) {
+		return fmt.Errorf("search.embedding_price_per_million %s is not a number of US dollars from 0 to %d; 0 means not set",
+			FormatPrice(p), MaxEmbeddingPricePerMillion)
+	}
+	return nil
+}
+
+// checkMinCosine is written like the price check, so that NaN is refused
+// with the rest.
+func checkMinCosine(m float64) error {
+	if !(m >= 0 && m <= 1) {
+		return fmt.Errorf("search.min_cosine %s is not a number from 0 to 1; 0 means automatic", FormatPrice(m))
+	}
+	return nil
+}
+
+func checkTokenizer(v string) (tokenizer.Type, error) {
+	tok, err := tokenizer.Parse(v)
+	if err != nil {
+		return "", fmt.Errorf("search.tokenizer %w", err)
+	}
+	return tok, nil
+}
+
+func checkRerank(v string) error {
+	switch v {
+	case RerankOff, RerankOn:
+		return nil
+	}
+	// The value is shortened: it can come from a variable of any length.
+	return fmt.Errorf("search.rerank %s is not one of off, on", strconv.Quote(safetext.Truncate(v, 40)))
 }
 
 var (
@@ -542,6 +634,9 @@ func Load(path string) (cfg Config, exists bool, err error) {
 	if err := cfg.Normalize(); err != nil {
 		return Config{}, true, fmt.Errorf("configuration file %s: %w", path, err)
 	}
+	if err := cfg.checkWorkspaceEndpoints(); err != nil {
+		return Config{}, true, fmt.Errorf("configuration file %s: %w", path, err)
+	}
 	return cfg, true, nil
 }
 
@@ -591,6 +686,9 @@ func readRaw(path string) (map[string]any, error) {
 func Save(path string, cfg Config) error {
 	cfg.Version = CurrentVersion
 	if err := cfg.Normalize(); err != nil {
+		return err
+	}
+	if err := cfg.checkWorkspaceEndpoints(); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
@@ -683,7 +781,8 @@ func toMap(cfg Config) (map[string]any, error) {
 // mergeWorkspaces keeps the keys this build does not know inside each
 // workspace entry. The list is replaced by the new one, in its order; an
 // entry is matched to an existing one by name, ignoring case, and then by
-// folder, so a rename or a new folder keeps the entry's other keys.
+// folder, so a rename or a new folder keeps the entry's other keys. The
+// search and ocr sections of an entry are merged by mergeWorkspaceEntry.
 func mergeWorkspaces(existing, known any) any {
 	newList, ok := known.([]any)
 	oldList, ok2 := existing.([]any)
@@ -713,7 +812,7 @@ func mergeWorkspaces(existing, known any) any {
 			old = find(func(om map[string]any) bool { return field(om, "folder") == field(nm, "folder") })
 		}
 		if old != nil {
-			out[i] = merge(old, nm)
+			out[i] = mergeWorkspaceEntry(old, nm)
 		}
 	}
 	return out

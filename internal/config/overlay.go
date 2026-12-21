@@ -208,15 +208,51 @@ func Sources(getenv func(string) string, o Overrides) []string {
 }
 
 // Apply returns the effective settings: cfg, which is the defaults under the
-// file, then the environment variables that are set, then o. The result is
-// normalized again. When that fails the settings are returned as they were
-// laid over, to be shown, together with the error; they are not to be used.
-// An error about a value that came from the environment or a flag names the
-// variable or the flag.
+// file, then the overrides of the workspace the run uses, then the
+// environment variables that are set, then o. The result is normalized
+// again. When that fails the settings are returned as they were laid over,
+// to be shown, together with the error; they are not to be used. An error
+// about a value that came from the environment or a flag names the variable
+// or the flag.
+//
+// The workspace the run uses is the one o or IDXR_WORKSPACE names, else the
+// active one. Its overrides are part of the file layer, so a variable or a
+// flag wins over them. A folder given for the run, by o or IDXR_FOLDER, is
+// not a workspace: the run then uses the global settings, also when a
+// workspace is named with it and when a workspace names that folder.
+//
+// cfg must hold the global settings as the file stores them. The result is
+// for running and showing; a write path uses ApplyGlobal, so that a
+// workspace's values are never written into the global sections.
 //
 // Apply contacts nothing and reads only the variables of EnvNames. It does
 // not read the API key.
 func Apply(cfg Config, getenv func(string) string, o Overrides) (Config, error) {
+	return apply(cfg, getenv, o, true)
+}
+
+// ApplyGlobal is Apply without the overrides of any workspace: the global
+// settings under the environment and o, with the workspace and the folder of
+// the run selected as Apply selects them. It is what config set writes, and
+// what a view of the global settings shows.
+func ApplyGlobal(cfg Config, getenv func(string) string, o Overrides) (Config, error) {
+	return apply(cfg, getenv, o, false)
+}
+
+func apply(cfg Config, getenv func(string) string, o Overrides, workspaceOverrides bool) (Config, error) {
+	if workspaceOverrides && envValue(getenv, "IDXR_FOLDER") == "" && o.Folder == nil {
+		// The overrides go under the environment and the flags, so they are
+		// laid over first. A name the list does not hold selects nothing
+		// here and is refused below.
+		selected := cfg
+		selected.Selected = envValue(getenv, "IDXR_WORKSPACE")
+		if o.Workspace != nil {
+			selected.Selected = strings.TrimSpace(*o.Workspace)
+		}
+		if w := selected.SelectedWorkspace(); w != nil {
+			cfg = cfg.withOverrides(*w)
+		}
+	}
 	source := map[string]string{}
 	// The workspace and the folder are laid over after the rest, in their
 	// own order: the file's active workspace fills the folder, then a

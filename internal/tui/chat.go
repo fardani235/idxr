@@ -562,10 +562,7 @@ func (a *App) redactor() ask.Redactor {
 // reranks reports whether re-ranking is turned on in the configuration the
 // session was opened with.
 func (a *App) reranks() bool {
-	if a.sess != nil {
-		return a.sess.Config.Reranks()
-	}
-	return a.cfg.Reranks()
+	return a.running().Reranks()
 }
 
 func (a *App) onStream(msg streamMsg) tea.Cmd {

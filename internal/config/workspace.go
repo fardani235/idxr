@@ -15,9 +15,15 @@ import (
 // Workspace is one named corpus: a name a person chooses and the folder it
 // stands for. The index stays keyed by the folder, so a workspace is only a
 // label; renaming or removing one changes nothing on disk.
+//
+// Search and OCR are the settings the workspace sets for itself, over the
+// global ones. They are nil when it sets none, and are set by editing the
+// file only. Effective applies them.
 type Workspace struct {
-	Name   string `json:"name"`
-	Folder string `json:"folder"`
+	Name   string          `json:"name"`
+	Folder string          `json:"folder"`
+	Search *SearchOverride `json:"search,omitempty"`
+	OCR    *OCROverride    `json:"ocr,omitempty"`
 }
 
 // DefaultWorkspace is the name of the workspace a version 1 file's folder
@@ -148,6 +154,9 @@ func (c *Config) normalizeWorkspaces() error {
 				other, w.Name, quoteFolder(folder))
 		}
 		folders[folder] = w.Name
+		if err := w.normalizeOverrides(); err != nil {
+			return fmt.Errorf("workspaces: workspace %s: %w", w.Name, err)
+		}
 	}
 	// The active name keeps the stored spelling. A name the list does not
 	// hold is read as the first workspace.
@@ -215,7 +224,9 @@ func migrate1to2(raw map[string]any) error {
 
 // Select makes the workspace named name the one this run uses: Selected and
 // Folder become its name and folder. Active is not changed. A name the list
-// does not hold is an *UnknownWorkspaceError.
+// does not hold is an *UnknownWorkspaceError. The search and OCR settings are
+// left as they are; Effective lays the selected workspace's overrides over
+// them.
 func (c *Config) Select(name string) error {
 	i := c.FindWorkspace(name)
 	if i < 0 {

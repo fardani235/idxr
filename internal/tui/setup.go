@@ -103,7 +103,15 @@ type setupModel struct {
 	// check validates a folder beyond existing: it must not contain the
 	// tool's own directories.
 	check func(folder string) error
+	// warnHidden says the screen as it was last drawn, with the button in
+	// focus, had no room for the button together with the warning that the
+	// active workspace's own settings send text off the machine. The button
+	// does not confirm then.
+	warnHidden bool
 }
+
+// tooShortToConfirm is shown in place of the button on such a screen.
+const tooShortToConfirm = "Make the terminal taller to confirm: the whole warning must be on screen."
 
 func newInput(placeholder string, limit int) textinput.Model {
 	ti := textinput.New()
@@ -353,6 +361,50 @@ func (s *setupModel) tokenizer() string {
 	return t.String()
 }
 
+// overrideNotice says which search and OCR settings the active workspace
+// runs with when it has settings of its own in the configuration file, and,
+// in sends, that its text leaves the machine when they send it. Both are ""
+// when the workspace has none: the choices on the screen are then what runs.
+//
+// The screen shows and edits the global settings, and saving it confirms
+// what leaves the machine for the active workspace's folder. Without this a
+// workspace entry that turns remote embeddings on would be confirmed by a
+// person who was shown only global choices that send nothing.
+func (s *setupModel) overrideNotice() (text, sends string) {
+	cfg := s.result()
+	w := cfg.ActiveWorkspace()
+	if w == nil || !w.HasOverrides() {
+		return "", ""
+	}
+	run := cfg.Effective()
+	parts := []string{"search " + run.Search.Mode}
+	if run.Search.Mode == config.SearchHybrid {
+		model := run.ActiveEmbeddingModel()
+		if model == "" {
+			model = "(none)"
+		}
+		parts = append(parts, run.Search.EmbeddingBackend+" embeddings with "+model)
+	}
+	floor := "automatic"
+	if run.Search.MinCosine != 0 {
+		floor = config.FormatPrice(run.Search.MinCosine)
+	}
+	parts = append(parts, "tokenizer "+run.Search.Tokenizer, "re-ranking "+run.Search.Rerank, "relevance floor "+floor,
+		"OCR language "+run.OCRLanguage())
+	text = "The workspace " + w.Name + " has search or OCR settings of its own in the configuration file. " +
+		"Its folder runs with them in place of the choices above, and this screen does not change them: " +
+		safetext.Line(strings.Join(parts, ", ")) + "."
+	if run.RemoteEmbeddings() {
+		host := "the endpoint"
+		if u, err := llm.CheckRemoteURL(run.Remote.URL); err == nil {
+			host = safetext.Line(u.Host)
+		}
+		sends = "With them the text of every indexed file in this folder leaves this machine: it is sent to " + host +
+			" to compute embeddings. Saving confirms that for this folder."
+	}
+	return text, sends
+}
+
 // result builds the configuration the current choices describe.
 //
 // The folder is the active workspace's: it is written into that workspace's
@@ -419,6 +471,10 @@ func (s *setupModel) update(msg tea.Msg) (confirm bool, cmd tea.Cmd) {
 	case "enter":
 		if s.row != rowConfirm {
 			s.move(1)
+			return false, nil
+		}
+		if s.warnHidden {
+			// What would be confirmed is not on screen in full.
 			return false, nil
 		}
 		return len(s.problems()) == 0 && !s.saving, nil
@@ -623,13 +679,29 @@ func (s *setupModel) view(w, h int, th theme) string {
 		add("")
 	}
 
+	// The choices above are the global ones. A workspace's own settings are
+	// used in their place for its folder, and the confirmation given here is
+	// recorded for what that folder then sends, so they are shown here, right
+	// above the button that confirms them.
+	noticeLine, warnLine := -1, -1
+	if text, sends := s.overrideNotice(); text != "" {
+		noticeLine = len(lines)
+		detail(text)
+		if sends != "" {
+			warnLine = len(lines)
+			detail(th.warn.Render(sends))
+		}
+		add("")
+	}
+
 	button := "[ Save ]"
 	if s.first {
 		button = "[ Start indexing ]"
 	}
 	problems := s.problems()
+	buttonLine := len(lines)
 	if s.row == rowConfirm {
-		focusLine = len(lines)
+		focusLine = buttonLine
 	}
 	switch {
 	case s.saving:
@@ -683,11 +755,33 @@ func (s *setupModel) view(w, h int, th theme) string {
 			start = 0
 		}
 	}
+	// The button that confirms is never on screen without the whole warning
+	// about what the active workspace's own settings send: with the button in
+	// focus the part shown runs from the warning to the button at least, and
+	// from the start of the notice when the rows allow. A screen with no room
+	// for the warning and the button shows the warning, and the button does
+	// not confirm.
+	s.warnHidden = false
+	if s.row == rowConfirm && warnLine >= 0 && len(lines) > body {
+		if buttonLine-warnLine < body {
+			start = min(max(noticeLine, buttonLine-body+1), warnLine)
+			// What follows the button, a problem or an error, is shown as
+			// far as the warning allows.
+			if rest := len(lines) - body; start < rest {
+				start = min(rest, warnLine)
+			}
+		} else {
+			start, s.warnHidden = warnLine, true
+		}
+	}
 	end := start + body
 	if end > len(lines) {
 		end = len(lines)
 	}
 	out := append([]string{}, lines[start:end]...)
+	if s.warnHidden {
+		out[len(out)-1] = "  " + th.fail.Render(fit(tooShortToConfirm, w-2))
+	}
 	for len(out) < body {
 		out = append(out, "")
 	}

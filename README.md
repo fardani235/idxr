@@ -689,9 +689,9 @@ curl -s http://127.0.0.1:43210/v1/ask \
 | Method and path | Request | Response |
 | --- | --- | --- |
 | `GET /v1/health` | no token | `status`, `api`, and the build `version` |
-| `GET /v1/workspaces` | | `active`, `default` (the workspace a request that names none uses), and `workspaces`, each with `name` and `folder` |
+| `GET /v1/workspaces` | | `active`, `default` (the workspace a request that names none uses), and `workspaces`, each with `name` and `folder` and nothing else: a workspace's own search and OCR settings are not listed |
 | `GET /v1/contents` | `?workspace=` | the document of `idxr contents --json`: `version`, `command`, `ok`, `workspace`, `folder`, `error`, and `nodes`, the whole tree of folders, files, and Markdown sections. The index is read as it is; no model is opened and nothing is sent |
-| `GET /v1/models` | | `chat` and `embedding`, each null or `backend`, `model`, and `key_present`; `chat` also has `context_tokens` and `context_source` (`setting`, `known_model`, or `unknown`). No key value, and no model service is asked |
+| `GET /v1/models` | | `chat` and `embedding`, each null or `backend`, `model`, and `key_present`; `chat` also has `context_tokens` and `context_source` (`setting`, `known_model`, or `unknown`). These are the global models: the file's top-level settings under the environment, without any workspace's own settings. No key value, and no model service is asked |
 | `GET /v1/filters` | | `filters`, the seven filter names, and `kinds`, the values of a `kind:` filter |
 | `POST /v1/search` | `question`, `workspace` | `mode`, `notice`, `filters`, `hits`, and `dropped`: the passages of copies of a better-ranked file and those over the section and file caps, in rank order. No chat model is called and nothing is stored |
 | `POST /v1/citation` | `path`, and one or more of `kind`, `heading`, `first_line`, `last_line`, `page`, `char_start`, `char_end`; `workspace` | the one stored passage that matches: those fields, `locator`, and `text` |
@@ -877,6 +877,21 @@ searches.
 The columns are the tool annotations: `readOnlyHint`, `destructiveHint`
 (`session_delete` only, which asks nothing: a client asks its user), and
 `openWorldHint`. `idempotentHint` is true for the tools that only read.
+
+A request for a workspace, over HTTP or as a tool call, runs with that
+workspace's effective settings: the global ones with the workspace's own
+search and OCR settings over them, and the environment over both; see
+[Workspace settings](#workspace-settings). That is the workspace the request
+names, else the one the server was started with, else the active one, and it
+holds for `search`, `ask`, `index`, `estimate`, and `doctor`, and for the
+confirmation of what leaves the machine: a workspace that turns remote
+embeddings on is refused until it is confirmed for its folder, and one that
+turns them off under global settings that send needs none. `models` and
+`workspaces` stay global views: `models` names the global models, and
+`workspaces` lists names and folders only. An annotation belongs to a tool,
+not to a call, so `openWorldHint` of `search` and `index_start` is true when
+the global settings or the effective settings of any workspace embed with
+the API endpoint.
 
 `ask` returns the whole answer: a tool result has no token stream, and a
 client that wants one uses the HTTP stream. `index_start` returns at once.
@@ -2066,7 +2081,10 @@ shows `config.tui` only when the file holds it.
 
 The commands (`index`, `ask`, `doctor`, `config`, `mail`, and `watch`) build
 their settings from the defaults, then the configuration file, then the
-environment, then their flags. A variable that is empty is not set.
+environment, then their flags. A variable that is empty is not set. The
+configuration file has two layers of its own for the search and OCR
+settings: the global sections, and over them the settings the selected
+workspace sets for itself; see [Workspace settings](#workspace-settings).
 
 | Variable | Flag of `config` | Setting in the file | Values |
 | --- | --- | --- | --- |
@@ -2193,6 +2211,14 @@ active. The environment is written too, as every other setting is:
 `IDXR_WORKSPACE=work IDXR_FOLDER=~/w idxr config set` changes the `work`
 workspace's folder to `~/w`. To add, rename, or remove a workspace, use
 `idxr workspace`.
+
+`config set` writes the global settings. The search and OCR flags and
+variables change the global `search` and `ocr` sections and nothing else:
+the settings a workspace sets for itself stay in its entry as they are, with
+`--workspace` or without, and are never copied into the global sections,
+also when no search or OCR flag is given at all. The warning about a
+configuration that sends data out is about the global settings that were
+written. See [Workspace settings](#workspace-settings).
 
 Nothing is written, and the status is 1, when:
 
@@ -2327,10 +2353,134 @@ folder; `ctrl+o` browses), `r` renames one, and `d` removes one after asking
 for `y`. `esc` goes back without writing anything. The setup screen changes
 the active workspace's folder and has no name field.
 
-Model, search, tokenizer, credential, and mail settings are global: one set
-for every workspace. A workspace whose folder is on a drive that is away
-still loads; `config` reports it, `doctor` marks it `skip` unless it is the
-one examined, and a run that selects it stops.
+Model, credential, mail, Google, database, chunking, redaction, and interface
+settings are global: one set for every workspace. The search and OCR
+settings are global too, unless a workspace sets its own; see
+[Workspace settings](#workspace-settings). A workspace whose folder is on a
+drive that is away still loads; `config` reports it, `doctor` marks it `skip`
+unless it is the one examined, and a run that selects it stops.
+
+### Workspace settings
+
+A workspace may set search and OCR settings of its own, so that one corpus
+can use, say, the `unicode` tokenizer and Indonesian OCR while another keeps
+the English tokenizer and another embedding model. They are two optional
+objects in the workspace's entry in the configuration file:
+
+```json
+{
+  "workspaces": [
+    {"name": "default", "folder": "/home/you/notes"},
+    {"name": "legal", "folder": "/home/you/legal",
+     "search": {"mode": "hybrid", "embedding_model": "qwen3-embedding", "tokenizer": "unicode", "rerank": "off", "min_cosine": 0},
+     "ocr": {"language": "ind+eng"}}
+  ]
+}
+```
+
+| Object | Keys | Replaces |
+| --- | --- | --- |
+| `search` | `mode`, `embedding_backend`, `embedding_model`, `remote_embedding_model`, `tokenizer`, `rerank`, `min_cosine`, `embedding_price_per_million` | the global `search` key of the same name |
+| `ocr` | `language` | the global `ocr.language` |
+
+They are set by editing the file. There is no flag, no variable, and no
+`idxr workspace` subcommand for them, and the setup screen does not edit
+them; `idxr workspace` still has only `list`, `add`, `rename`, `remove`, and
+`use`. The chat, mail, Google, database, redaction, chunking, and interface
+settings cannot be set per workspace, and neither can the endpoint address or
+the credential.
+
+- **Inherit by default.** A key that is absent, a key that is an empty
+  string, and an object that is empty set nothing: the workspace uses the
+  global value. Removing a key from the file makes the workspace inherit
+  again.
+- **Any other value replaces the global one**, for that workspace only. `0`
+  and `"off"` are values: `"min_cosine": 0` is the automatic floor and
+  `"rerank": "off"` turns re-ranking off for the workspace also when the
+  global setting is another, and `"rerank": "on"` turns it on over a global
+  `off`.
+- **`null` is refused**, for an object and for a key: it is not a value, and
+  it is not read as "inherit". So is a value of only white space.
+- **The same rules as the global settings.** A value the global setting
+  would refuse is refused here: an unknown tokenizer, mode, backend, or
+  re-ranking value, a floor outside 0 to 1, a price outside 0 to 1000000, a
+  model name or an OCR language that is not valid, a string where a number
+  belongs, and the other way round.
+- **Keys are matched ignoring case**, as everywhere in the file, and are
+  written back in lower case. Two spellings of one key in one object, such as
+  `"mode"` and `"Mode"`, are refused rather than one of them chosen. A key
+  this idxr does not know is kept as it is spelled.
+
+A mistake in any workspace, the selected one or not, stops the file from
+being read, like any other invalid setting: the command exits with status 1,
+and `idxr config --json` holds the `error`, a null `config`, and no
+`problems`. The message names the workspace and the setting, as in
+`workspaces: workspace legal: search.tokenizer "klingon" is not one of
+english, unicode, trigram`, on one line of bounded length. Checking them
+contacts no model service and reads no key.
+
+The order, from the weakest to the strongest: the defaults, the global
+settings of the file, the selected workspace's own settings, the environment,
+the flags. The selected workspace is the one `--workspace` or
+`IDXR_WORKSPACE` names, else the active one; for `idxr serve` and `idxr mcp`
+it is the one a request names, else the one the server was started with,
+else the active one. A variable such as `IDXR_TOKENIZER` therefore still
+wins over a workspace's tokenizer for that run.
+
+**A folder for one run uses the global settings.** `--folder`, `IDXR_FOLDER`,
+the folder argument of `index` and `watch`, and a folder given to the
+terminal chat name a folder, not a workspace, so no workspace's settings
+apply, also when a workspace names that very folder and also in `idxr config
+--workspace legal --folder DIR`, which shows the folder with the global
+values. The index belongs to the folder, so such a run changes it to the
+global tokenizer, embedding model, or OCR language, and the next run of the
+workspace changes it back; each is a change as described below.
+
+`idxr config` shows the values of the selected workspace on its `search` and
+`ocr` lines; the `overrides` line names variables and flags only. `idxr config --json` holds the effective
+values in `config.search` and `config.ocr`, and each workspace's stored
+objects in `config.workspaces`; every `idxr workspace ... --json` document
+holds them too, in the list as it is after the command. An object that sets
+nothing is left out, and an explicit `0` or `"off"` is kept. `rename` keeps a
+workspace's settings, `remove` drops them with the entry, and `add` starts
+without any. `idxr config set` and the setup screen write the global
+settings and keep these as they are.
+
+Changing one of them is the change it would be as a global setting, for that
+workspace's folder only: a changed tokenizer rebuilds the keyword index from
+the stored passages at the next `idxr index`
+([The keyword tokenizer](#the-keyword-tokenizer)), a changed embedding
+backend or model embeds the folder again
+([The embedding estimate](#the-embedding-estimate), which uses the
+workspace's model and price), and a changed OCR language, or one that is
+removed while the global language differs, reads the scanned PDFs again
+([The OCR language](#the-ocr-language)). The other workspaces are not
+touched. A workspace that is removed and added again for the same folder
+finds its index; when its effective settings are then the ones the index
+records nothing is read again, and otherwise the same rules apply.
+
+A workspace whose own settings send text to the API endpoint, with `"mode":
+"hybrid"` and `"embedding_backend": "remote"` over global settings that send
+nothing, must be confirmed for its folder like any configuration that sends
+data out: `index`, `ask`, the API, and the MCP server refuse it until then,
+and the terminal chat shows the setup screen. The setup screen shows the
+global choices; under them it names the active workspace's own settings and
+says when they send the folder's text to the endpoint, so what is confirmed
+is what was shown: the button does not confirm on a terminal too short to
+show that warning with it, and when a workspace's settings were edited in
+the file while the screen was open, the screen saves nothing, shows them,
+and saves on the next try. A workspace that turns remote embeddings off, under
+global settings that send, needs no confirmation and sends nothing. See
+[What leaves the machine](#what-leaves-the-machine).
+
+In the terminal chat, choosing a workspace on the workspace screen opens its
+folder with its own settings at once, and switching to a workspace without
+any uses the global ones again: nothing carries over from the workspace that
+was open.
+
+An idxr older than this one does not know these objects. It ignores them,
+runs every workspace with the global settings, and keeps them in the file
+when it writes it.
 
 ## The keyword tokenizer
 
@@ -3275,7 +3425,10 @@ The language is set in three ways, like most settings: `"ocr": {"language":
 `idxr config set --ocr-language`, which writes it to the file. An empty
 `--ocr-language ""` removes the setting from the file, and the language is
 `eng` again. `idxr config` shows the language in use on its `ocr` line, and
-`idxr config set` with other flags keeps it. The terminal chat uses the
+`idxr config set` with other flags keeps it. A workspace can name a language
+of its own, `"ocr": {"language": "ind+eng"}` in its entry of `workspaces`,
+which is used for that workspace's folder in place of this one; see
+[Workspace settings](#workspace-settings). The terminal chat uses the
 language in the file. `IDXR_OCR_LANGUAGE` given to one run changes the
 language for that run and back for the next, and each is a change of
 language as described below; set it in the file unless every run has the
@@ -3530,7 +3683,11 @@ from another machine, or changed by something else so that it sends data
 somewhere new, the next start shows the setup screen again and sends nothing
 until you confirm. `idxr index` and `idxr ask` cannot show that screen, so they
 stop with status 1 and send nothing. The confirmation is kept per folder: a
-run pointed at another folder with `--folder` needs its own. Settings from
+run pointed at another folder with `--folder` needs its own. It is decided
+on the settings the folder runs with, so a workspace whose own search
+settings turn remote embeddings on needs a confirmation for its folder, and
+the setup screen names those settings and says that they send the folder's
+text before it is confirmed; see [Workspace settings](#workspace-settings). Settings from
 the environment and a file written by `idxr config set` are held to the same
 rule: neither is a confirmation. `idxr doctor`
 follows the same rule: it asks a remote endpoint for its model list only
@@ -4551,8 +4708,11 @@ are added, and nothing is read or embedded again.
   is no lock. A workspace whose folder is on a drive that is away stays in
   the list; `config` then exits with status 1 until the drive is back or the
   workspace is removed. A folder that moves is a new folder: its index is
-  built again, as before workspaces. Model, search, and mail settings are
-  global, not per workspace.
+  built again, as before workspaces. Model and mail settings are global,
+  not per workspace; search and OCR settings can be set per workspace, by
+  editing the file only. A run that is given a workspace's folder as a
+  folder, not by the workspace's name, uses the global settings and changes
+  that folder's index to them until the workspace runs again.
 - **Approximate search can miss a passage.** Above 100,000 embedded passages
   meaning-based search reads 16 lists of the approximate index, not every
   passage; see
@@ -4615,7 +4775,8 @@ are added, and nothing is read or embedded again.
   unless `ocr.language` names other languages, and only when `tesseract` and
   `pdftoppm` are installed; without them a scanned PDF, or a page that is
   only an image, has no text to index. The language is one setting for every
-  PDF: it is not detected, and it is not chosen per page or per workspace.
+  PDF of a folder: it is not detected, and it is not chosen per page. A
+  workspace can name its own in the configuration file.
   The language packs are installed apart from idxr, `idxr doctor` does not
   check them, and a missing pack shows as failed OCR pages in the indexing
   summary, which every run then tries again until the pack is installed. Changing the language reads the scanned PDFs again and embeds

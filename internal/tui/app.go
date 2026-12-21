@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"time"
 
@@ -349,6 +350,27 @@ func (a *App) openIndex() error {
 	return nil
 }
 
+// effective is the settings the folder this run opens runs with: the stored
+// ones, with the active workspace's own search and OCR settings laid over
+// them. A folder given for the run is not a workspace and uses the stored
+// ones as they are. a.cfg itself stays the stored settings: it is what the
+// setup screen shows and saves.
+func (a *App) effective() config.Config {
+	if a.env.FolderArg != "" {
+		return a.cfg
+	}
+	return a.cfg.Effective()
+}
+
+// running is the settings the open folder runs with: the session's, and
+// before one is open the ones it would be opened with.
+func (a *App) running() config.Config {
+	if a.sess != nil {
+		return a.sess.Config
+	}
+	return a.effective()
+}
+
 // useSession points the screens at the session's index and model clients.
 func (a *App) useSession() {
 	s := a.sess
@@ -413,12 +435,32 @@ type setupSavedMsg struct {
 	cfg  config.Config
 	err  error
 	note string
+	// changed is the file's workspace list when it is not the ones the screen
+	// was showing. Nothing was written then.
+	changed       []config.Workspace
+	changedActive string
+	changedFolder string
+}
+
+// workspacesChangedText is what the setup screen says when it did not save
+// because the file's workspaces or their own settings changed.
+const workspacesChangedText = "the workspaces or their search or OCR settings were changed in the configuration file " +
+	"while this screen was open. Nothing was saved. They are shown now: check them, then save again"
+
+// workspacesDiffer reports whether the file's workspaces or their own search
+// and OCR settings are not the ones the screen was showing.
+func workspacesDiffer(shown, file config.Config) bool {
+	if shown.Active != file.Active {
+		return true
+	}
+	return !reflect.DeepEqual(shown.Workspaces, file.Workspaces)
 }
 
 // save stores the key and writes the configuration. The key goes to the
 // keyring and only there: the configuration type has no field for it.
 func (a *App) save() tea.Cmd {
 	cfg := a.setup.result()
+	shown := a.setup.base
 	// The configuration kept in memory is the one the file will hold.
 	normErr := cfg.Normalize()
 	typed := strings.TrimSpace(a.setup.key.Value())
@@ -436,6 +478,24 @@ func (a *App) save() tea.Cmd {
 		// folder, and would share the index.
 		if other := session.WorkspaceAt(cfg, cfg.Folder, cfg.Active); cfg.Folder != "" && other != "" {
 			msg.err = fmt.Errorf("the folder %s is the folder of the workspace %s already; a folder may be used once", cfg.Folder, other)
+			return msg
+		}
+		// A workspace's own search and OCR settings are edited in the file,
+		// and this screen holds the ones it read when it opened. Writing
+		// those over newer ones would undo an edit made meanwhile, and taking
+		// the newer ones as they are would confirm settings this screen never
+		// showed. So neither is done: nothing is saved, and the screen is
+		// given the file's to show. A file that cannot be read is refused
+		// rather than overwritten.
+		file, exists, err := config.Load(env.ConfigPath)
+		if err != nil {
+			msg.err = fmt.Errorf("the configuration file changed while this screen was open and cannot be read: %s. Nothing was saved",
+				safetext.Line(err.Error()))
+			return msg
+		}
+		if exists && workspacesDiffer(shown, file) {
+			msg.err = errors.New(workspacesChangedText)
+			msg.changed, msg.changedActive, msg.changedFolder = file.Workspaces, file.Active, file.Folder
 			return msg
 		}
 		store := env.secrets(cfg)
@@ -471,9 +531,19 @@ func (a *App) setupSaved(msg setupSavedMsg) tea.Cmd {
 	a.setup.saving = false
 	if msg.err != nil {
 		a.setup.errText = safetext.Line(msg.err.Error())
+		if msg.changed != nil {
+			list := append([]config.Workspace(nil), msg.changed...)
+			a.cfg.Workspaces, a.setup.base.Workspaces = list, append([]config.Workspace(nil), list...)
+			a.cfg.Active, a.setup.base.Active = msg.changedActive, msg.changedActive
+			a.cfg.Folder, a.setup.base.Folder = msg.changedFolder, msg.changedFolder
+			a.setup.folder.SetValue(msg.changedFolder)
+		}
 		return nil
 	}
 	old, was := a.cfg, a.configured
+	// What the open folder runs with now: the session's settings, which a
+	// change to the list in memory has not reached.
+	oldRun := a.running()
 	a.cfg, a.configured = msg.cfg, true
 	a.egressConfirmed = true // the user has just seen and confirmed these choices
 	if msg.note != "" {
@@ -495,14 +565,18 @@ func (a *App) setupSaved(msg setupSavedMsg) tea.Cmd {
 	// Same folder: the index is kept and no indexing starts. A new chat
 	// backend takes effect at once. A new embedding setup cannot use the
 	// stored vectors, so the index is marked as needing a rebuild.
+	// The session runs with the workspace's own settings over the saved
+	// ones. A workspace that sets its own embedding model is not re-embedded
+	// because the global one changed.
 	a.egressConfirmed = false
-	err := a.sess.Apply(a.cfg, true)
+	run := a.effective()
+	err := a.sess.Apply(run, true)
 	a.useSession()
 	if err != nil {
 		return a.backToSetup(egressRefused)
 	}
-	if id := a.cfg.EmbeddingIdentity(); id != "" && id != old.EmbeddingIdentity() {
-		reason := "the embedding settings changed to " + a.cfg.ActiveEmbeddingModel()
+	if id := run.EmbeddingIdentity(); id != "" && id != oldRun.EmbeddingIdentity() {
+		reason := "the embedding settings changed to " + run.ActiveEmbeddingModel()
 		if err := a.store.MarkStale(reason); err != nil {
 			a.pending = append(a.pending, note{noteWarn, "The index could not be marked for a rebuild: " + safetext.Line(err.Error())})
 		}
@@ -642,7 +716,7 @@ func (a *App) indexDone(msg indexDoneMsg) tea.Cmd {
 		details = append(details, note{noteInfo, text})
 	case sum.Embedded > 0:
 		details = append(details, note{noteInfo, fmt.Sprintf("Embedded %s with %s.",
-			plural(sum.Embedded, "passage", "passages"), safetext.Line(a.cfg.ActiveEmbeddingModel()))})
+			plural(sum.Embedded, "passage", "passages"), safetext.Line(a.running().ActiveEmbeddingModel()))})
 	}
 	if t, err := tokenizer.Parse(sum.Tokenizer); sum.KeywordRebuilt && err == nil {
 		// Said also for a run that was cancelled or stopped afterwards: the
@@ -706,7 +780,7 @@ func (a *App) indexingView() string {
 	out = append(out, "  "+elideMiddle(displayPath(a.rootPath), inner), "")
 	unit, label := "files", "Reading"
 	if p.Phase == "embed" {
-		unit, label = "passages", "Embedding with "+safetext.Line(a.cfg.ActiveEmbeddingModel())
+		unit, label = "passages", "Embedding with "+safetext.Line(a.running().ActiveEmbeddingModel())
 	}
 	if p.Phase == "ivf" {
 		unit, label = "vectors", "Building the vector index"
@@ -926,6 +1000,12 @@ func (a *App) updateSetup(msg tea.Msg) tea.Cmd {
 			}
 			return nil
 		}
+	}
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "enter" &&
+		a.setup.row == rowConfirm && (a.w < 40 || a.h < 10) {
+		// Below the minimum size the setup screen is not drawn, so the
+		// warning about what the workspace sends cannot be shown.
+		return nil
 	}
 	confirm, cmd := a.setup.update(msg)
 	if confirm {

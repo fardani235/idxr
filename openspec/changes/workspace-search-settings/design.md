@@ -176,3 +176,105 @@ No configuration version bump, index migration, or stored data migration is
 needed. Existing workspace entries without override objects behave exactly as
 before. Rollback leaves unknown override keys in place because the existing
 save path preserves unknown keys.
+
+## Implementation Decisions
+
+Decided while applying the change, where the design left a choice open.
+
+- **Two entry points, one overlay.** `Config.Effective` is the helper: it
+  returns a copy with the selected (else active) workspace's overrides laid
+  over the top-level `search` and `ocr`, and never writes into the stored
+  entries or the global `ocr` section, which it replaces. `config.Apply`
+  lays the same overlay under the environment and the flags. `ApplyGlobal`
+  is `Apply` without it, for the write path (`config set`) and the global
+  views (API and MCP `models`, the global half of `openWorldHint`).
+  `session.Open` calls `Effective` for the terminal, which passes the stored
+  settings; `doctor` and the API go through `Apply`.
+- **A folder suppresses the overlay wherever the folder is given.** `Apply`
+  skips it when `IDXR_FOLDER` is set or the folder flag is given, also with a
+  workspace named. `session.Open` uses `ApplyGlobal`, or skips `Effective`,
+  when `Options.Folder` is set, which is how `--folder`, the folder argument
+  of `index` and `watch`, and the terminal's folder argument arrive.
+  `doctor` does the same for its `Folder` option, and for a workspace name
+  the file does not hold, so the other checks still run on the global
+  settings.
+- **The terminal keeps the stored settings.** `App.cfg` is never an
+  effective configuration: it is what the setup screen shows and saves. The
+  session holds the effective one. After a save in setup that keeps the
+  folder, the session is given the effective settings again, and the index
+  is marked for a rebuild only when the effective embedding identity
+  changed, so a workspace that sets its own embedding model is not
+  re-embedded because the global one changed.
+- **The setup screen discloses what it confirms.** The screen shows the
+  global choices, and saving it records the confirmation of what leaves the
+  machine for the active workspace's folder, which is decided on the
+  effective settings. Without more, a workspace entry that turns remote
+  embeddings on would be confirmed by a person who was shown only global
+  choices that send nothing. So when the active workspace has overrides, the
+  screen names the workspace and its effective search mode, embedding
+  backend and model when meaning-based search is on, tokenizer, re-ranking,
+  relevance floor, and OCR language right above the button, and warns, with
+  the endpoint's host, when they send the folder's text for embedding. With
+  the button in focus the part of the screen shown runs from the warning to
+  the button at least, and from the start of the notice when the rows allow.
+  On a screen with no room for the whole warning and the button, the warning
+  is shown, a line says to make the terminal taller, and enter does not
+  confirm. Below the minimum terminal size the screen is not drawn at all,
+  and enter does not confirm. The screen still does not edit the overrides.
+- **Section keys are matched ignoring case too.** `search` and `ocr` in a
+  workspace entry are found in any letter case, like the keys inside them,
+  and two spellings of a section in one entry are refused like two spellings
+  of a key. On save the section is written under its lowercase key and the
+  other spelling is removed, so the saved file never holds two.
+- **Known keys come from memory on save; unknown keys from the file.**
+  `mergeWorkspaceEntry` writes the keys this build knows from the workspace
+  in memory only, so an empty-string key, an empty object, and a cleared
+  override are not written back by the generic merge. Keys it does not know
+  are kept with their spelling, and a section left with only such keys is
+  kept. An older build keeps the whole object as an unknown key of the entry.
+- **The setup screen does not write over, or confirm, overrides it did not
+  show.** It holds the workspaces it read when it opened, and overrides are
+  edited in the file. Before it saves, it reads the file again; when the
+  file's workspaces or their own settings are not the ones it holds, or the
+  file cannot be read, nothing is saved, the screen says so and shows the
+  file's, and the next save keeps them.
+  Writing its own would undo the edit (an independent review found this:
+  known keys come from memory), and taking the file's silently would record
+  a confirmation for settings the notice never showed.
+- **White space.** A value of only white space is refused. A value with
+  white space around it is held to the global rule for that key, which
+  refuses it for every key but `remote_embedding_model`.
+- **The endpoint address is checked when a workspace brings it into use.**
+  Global settings that use the API endpoint are refused when `remote.url` is
+  not usable. A workspace whose overrides turn remote embeddings on, over
+  global settings that do not use the endpoint, is held to the same rule,
+  with the workspace named: `workspaces: workspace NAME: remote.url: ...`.
+  The check runs in `Load` and `Save`, not in `Normalize`: `Normalize` also
+  runs on settings the environment was laid over, where the top level is no
+  longer the global file, and there the selected workspace's use of the
+  endpoint is already checked by the existing rule.
+- **Messages.** Every override message starts
+  `workspaces: workspace NAME: search.KEY` or `ocr.language`. A wrong shape,
+  a null, and a duplicate never show the value. A name that is not a valid
+  workspace name is quoted and shortened. Override messages shorten a quoted
+  value; global setting messages keep their previous form and length.
+- **`openWorldHint` stays true while the global settings are remote**, also
+  when every workspace turns remote embeddings off: the spec says "the
+  global configuration or any workspace", and a folder-less view of the
+  global settings can still be asked for.
+- **Tests beyond the tasks.** `FuzzLoad` has seeds with overrides, and a
+  one-minute run of it found nothing: what loads saves, and loads again to
+  the same workspaces. The setup screen is tested at every size from 40x4 to
+  120x40, with and without an error under the button: the button is never on
+  screen without the whole warning, and enter confirms only then. Below the
+  minimum size, and after a concurrent edit to the file's workspaces or an
+  unreadable file, enter does not save.
+- **Review.** An independent review of the product diff found no egress
+  bypass, no flattening, and no precedence error. Its three findings are
+  fixed and tested: the stale save above, the short-screen warning above,
+  and the comparison after a save in setup, which now uses the settings the
+  session ran with (`App.running`) as the old side.
+
+## Open Questions
+
+None.

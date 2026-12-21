@@ -145,16 +145,16 @@ func TestMigrateToWorkspaces(t *testing.T) {
 		want          []Workspace
 		active        string
 	}{
-		{"version 0 with a folder", `{"folder": "/notes"}`, []Workspace{{"default", "/notes"}}, "default"},
-		{"version 1 with a folder", `{"version": 1, "folder": "/notes/"}`, []Workspace{{"default", "/notes"}}, "default"},
+		{"version 0 with a folder", `{"folder": "/notes"}`, []Workspace{{Name: "default", Folder: "/notes"}}, "default"},
+		{"version 1 with a folder", `{"version": 1, "folder": "/notes/"}`, []Workspace{{Name: "default", Folder: "/notes"}}, "default"},
 		{"version 1 without a folder", `{"version": 1}`, []Workspace{}, ""},
 		{"version 1 with a null folder", `{"version": 1, "folder": null}`, []Workspace{}, ""},
 		{"version 1 with an empty folder", `{"version": 1, "folder": "  "}`, []Workspace{}, ""},
 		{"version 1 with both", `{"version": 1, "folder": "/old", "workspaces": [{"name": "w", "folder": "/w"}], "active": "w"}`,
-			[]Workspace{{"w", "/w"}}, "w"},
-		{"version 1 with an empty list", `{"version": 1, "folder": "/old", "workspaces": []}`, []Workspace{{"default", "/old"}}, "default"},
-		{"version 1 from home", `{"version": 1, "folder": "~/notes"}`, []Workspace{{"default", filepath.Join(home, "notes")}}, "default"},
-		{"version 1 relative", `{"version": 1, "folder": "notes"}`, []Workspace{{"default", filepath.Join(cwd, "notes")}}, "default"},
+			[]Workspace{{Name: "w", Folder: "/w"}}, "w"},
+		{"version 1 with an empty list", `{"version": 1, "folder": "/old", "workspaces": []}`, []Workspace{{Name: "default", Folder: "/old"}}, "default"},
+		{"version 1 from home", `{"version": 1, "folder": "~/notes"}`, []Workspace{{Name: "default", Folder: filepath.Join(home, "notes")}}, "default"},
+		{"version 1 relative", `{"version": 1, "folder": "notes"}`, []Workspace{{Name: "default", Folder: filepath.Join(cwd, "notes")}}, "default"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

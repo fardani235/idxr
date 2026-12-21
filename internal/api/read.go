@@ -54,15 +54,16 @@ const (
 	ContextUnknown     = "unknown"
 )
 
-// settings is the configuration the models are read from: the file and the
-// IDXR_ settings of the environment, as a request runs with them. A server
-// default workspace that is not configured does not hide the models.
+// settings is the configuration the models are read from: the global
+// settings of the file and the IDXR_ settings of the environment, without
+// the overrides of any workspace. A server default workspace that is not
+// configured does not hide the models.
 func (s *Service) settings() (cfg config.Config, exists bool, fail *Error) {
 	loaded, exists, _, fail := s.loadConfig()
 	if fail != nil || !exists {
 		return loaded, exists, fail
 	}
-	cfg, err := config.Apply(loaded, s.getenv, config.Overrides{})
+	cfg, err := config.ApplyGlobal(loaded, s.getenv, config.Overrides{})
 	if err != nil {
 		return cfg, true, internal("The configuration cannot be used: " + Sentence(err.Error()) + ".")
 	}
@@ -121,11 +122,26 @@ func (s *Service) Models() (ModelsDocument, *Error) {
 }
 
 // RemoteEmbeddings reports whether the configuration sends passages, and the
-// question of a search, to the remote endpoint to be embedded. It is false
-// when there is no configuration or it cannot be read.
+// question of a search, to the remote endpoint to be embedded: by the global
+// settings, or by the effective settings of any workspace, since a request
+// may name any of them. It is false when there is no configuration or it
+// cannot be read.
 func (s *Service) RemoteEmbeddings() bool {
-	cfg, exists, fail := s.settings()
-	return fail == nil && exists && cfg.RemoteEmbeddings()
+	loaded, exists, _, fail := s.loadConfig()
+	if fail != nil || !exists {
+		return false
+	}
+	if cfg, err := config.ApplyGlobal(loaded, s.getenv, config.Overrides{}); err == nil && cfg.RemoteEmbeddings() {
+		return true
+	}
+	for _, w := range loaded.Workspaces {
+		name := w.Name
+		cfg, err := config.Apply(loaded, s.getenv, config.Overrides{Workspace: &name})
+		if err == nil && cfg.RemoteEmbeddings() {
+			return true
+		}
+	}
+	return false
 }
 
 // Filters lists the filters a question may carry and the values a kind

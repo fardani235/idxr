@@ -230,6 +230,13 @@ func Open(opts Options) (*Session, error) {
 				return nil, err
 			}
 		}
+		// The caller holds the settings as the file stores them. The
+		// workspace's own search and OCR settings are laid over them here, for
+		// this session only. A folder given for the run is not a workspace and
+		// uses the global settings.
+		if opts.Folder == "" {
+			cfg = cfg.Effective()
+		}
 	} else {
 		loaded, exists, err := config.Load(opts.ConfigPath)
 		if err != nil {
@@ -246,7 +253,13 @@ func Open(opts Options) (*Session, error) {
 		if opts.Workspace != "" {
 			over.Workspace = &opts.Workspace
 		}
-		if cfg, err = config.Apply(loaded, opts.Getenv, over); err != nil {
+		// A folder given for the run is not a workspace: the run uses the
+		// global settings, also when a workspace names that folder.
+		apply := config.Apply
+		if opts.Folder != "" {
+			apply = config.ApplyGlobal
+		}
+		if cfg, err = apply(loaded, opts.Getenv, over); err != nil {
 			return nil, err
 		}
 	}
@@ -376,6 +389,11 @@ func wouldRebuild(file string) bool {
 // Apply makes cfg the session's configuration: it applies the egress rule
 // and then builds the model clients and the search engine. confirmed has the
 // meaning of Options.Confirmed. The folder and the index stay as they are.
+//
+// cfg is the settings the session runs with: for a workspace, the result of
+// config.Effective, with the workspace's search and OCR settings laid over
+// the global ones. The egress rule is so decided on what the workspace
+// sends, not on what the global settings would.
 //
 // This is the one place the egress rule is decided. When it refuses, the
 // session keeps no model client, so nothing can be sent, and the error is an
