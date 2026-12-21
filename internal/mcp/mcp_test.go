@@ -282,7 +282,7 @@ func session(t *testing.T, fn func(*config.Config)) (*apitest.Desk, *api.Service
 }
 
 var toolNames = []string{
-	"workspaces", "search", "ask", "citation", "index_status", "index_start", "index_cancel", "sessions", "session_get",
+	"workspaces", "contents", "search", "ask", "citation", "index_status", "index_start", "index_cancel", "sessions", "session_get",
 	"session_delete", "bookmarks", "bookmark_toggle", "doctor", "models", "filters", "estimate",
 }
 
@@ -333,7 +333,7 @@ func TestInitialize(t *testing.T) {
 	}
 }
 
-// mcp-server 6.2: the sixteen tools, each with its schemas, its inputs, and
+// mcp-server 6.2: the seventeen tools, each with its schemas, its inputs, and
 // its annotations.
 func TestToolCatalog(t *testing.T) {
 	srv := llmtest.NewServer(llmtest.EmbedModel("embed-test"))
@@ -357,7 +357,7 @@ func TestToolCatalog(t *testing.T) {
 		return out
 	}
 	tools := list()
-	if len(tools) != 16 {
+	if len(tools) != 17 {
 		t.Fatalf("%d tools", len(tools))
 	}
 	// No tool writes the configuration, syncs mail, runs the evaluation,
@@ -370,11 +370,11 @@ func TestToolCatalog(t *testing.T) {
 		}
 	}
 
-	workspaceScoped := map[string]bool{"search": true, "ask": true, "citation": true, "index_status": true, "index_start": true,
+	workspaceScoped := map[string]bool{"contents": true, "search": true, "ask": true, "citation": true, "index_status": true, "index_start": true,
 		"index_cancel": true, "sessions": true, "bookmarks": true, "doctor": true, "estimate": true}
 	required := map[string]string{"search": "question", "ask": "question", "citation": "path", "session_get": "id", "session_delete": "id",
 		"bookmark_toggle": "exchange session"}
-	readOnly := map[string]bool{"workspaces": true, "search": true, "citation": true, "index_status": true, "sessions": true,
+	readOnly := map[string]bool{"workspaces": true, "contents": true, "search": true, "citation": true, "index_status": true, "sessions": true,
 		"session_get": true, "bookmarks": true, "doctor": true, "models": true, "filters": true, "estimate": true}
 	for name, tool := range tools {
 		if len(tool["description"].(string)) < 20 {
@@ -436,7 +436,7 @@ func TestToolCatalog(t *testing.T) {
 	// The optional inputs of the tools that have them.
 	for name, want := range map[string]string{
 		"ask": "question session workspace", "citation": "char_end char_start first_line heading kind last_line page path workspace",
-		"sessions": "all workspace", "bookmark_toggle": "citation exchange session", "workspaces": "", "models": "", "filters": "",
+		"sessions": "all workspace", "bookmark_toggle": "citation exchange session", "workspaces": "", "models": "", "filters": "", "contents": "workspace",
 	} {
 		props := tools[name]["inputSchema"].(map[string]any)["properties"].(map[string]any)
 		var got []string
@@ -566,6 +566,9 @@ func TestProtocolAndToolErrors(t *testing.T) {
 		{"index_status", map[string]any{"workspace": 7}, "workspace"},
 		{"doctor", map[string]any{"folder": d.Notes}, "folder"},
 		{"estimate", map[string]any{"workspace": "default", "model": "x"}, "model"},
+		{"contents", map[string]any{"folder": d.Notes}, "folder"},
+		{"contents", map[string]any{"workspace": "default", "depth": 1}, "depth"},
+		{"contents", map[string]any{"workspace": 7}, "workspace"},
 	} {
 		c.fails(tc.tool, tc.args, tc.say)
 	}
@@ -853,6 +856,7 @@ func TestEgressRefusal(t *testing.T) {
 	// The local reads are not refused, and doctor reports.
 	c.ok("citation", map[string]any{"path": "pricing.md", "heading": "Pricing"})
 	c.ok("estimate", nil)
+	c.ok("contents", nil)
 	c.ok("index_status", nil)
 	c.ok("sessions", nil)
 	c.ok("bookmarks", nil)

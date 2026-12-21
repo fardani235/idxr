@@ -6,6 +6,7 @@ package apitest
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -205,6 +206,48 @@ func (d *Desk) IndexFile(folder string) string {
 	}
 	_, file := index.Location(d.Cache, root)
 	return file
+}
+
+// RawIndex changes the index file of a folder with SQL, as a run of another
+// build or a damaged disk would have left it, and leaves no write-ahead log
+// behind. The driver is the one the index package registers.
+func (d *Desk) RawIndex(folder string, statements ...string) {
+	d.T.Helper()
+	file := d.IndexFile(folder)
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		d.T.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	for _, q := range append(statements, `PRAGMA wal_checkpoint(TRUNCATE)`) {
+		if _, err := db.Exec(q); err != nil {
+			d.T.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		d.T.Fatal(err)
+	}
+	if info, err := os.Lstat(file + "-wal"); err == nil && info.Size() > 0 {
+		d.T.Fatal("a write-ahead log was left behind")
+	}
+}
+
+// ContentsNotes are the paths WriteContents adds to the notes: Markdown in
+// nested folders, and one file of every other kind but PDF.
+var ContentsNotes = []string{"projects/alpha/plan.md", "projects/beta.md", "Archive/old.txt", "page.html", "report.docx", "book.epub"}
+
+// WriteContents adds notes in nested folders and of every kind the index
+// reads without another program, so a contents tree has folders, files,
+// sections, and files without sections.
+func (d *Desk) WriteContents() {
+	d.T.Helper()
+	d.Write(filepath.Join(d.Notes, "projects", "alpha"), "plan.md",
+		"Alpha notes before any heading, long enough to be a passage of their own.\n\n# Alpha\n\nThe alpha plan has three milestones.\n\n## Pricing\n\nAlpha pricing has a floor of ten dollars a month.\n")
+	d.Write(filepath.Join(d.Notes, "projects"), "beta.md", "# Beta\n\nThe beta plan follows the alpha plan by one quarter.\n")
+	d.Write(filepath.Join(d.Notes, "Archive"), "old.txt", "An old plain text note about the harvest of the year before last.\n")
+	d.Write(d.Notes, "page.html", "<html><head><title>Page</title></head><body><h1>Page</h1><p>A saved page about sourdough starters and their care.</p></body></html>\n")
+	d.Write(d.Notes, "report.docx", string(doctest.Paragraphs("Report", "The quarterly report names four risks and two decisions.")))
+	d.Write(d.Notes, "book.epub", string(doctest.EPUB(doctest.Chapter{Name: "c1.xhtml", Body: "<p>The first chapter is about the lighthouse and its keeper.</p>"})))
 }
 
 // LocalChat points a configuration at a fake local service for its chat

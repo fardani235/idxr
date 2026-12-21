@@ -20,6 +20,7 @@ func (s *Server) routes() {
 	list := []route{
 		{http.MethodGet, "/v1/health", s.health},
 		{http.MethodGet, "/v1/workspaces", s.workspaces},
+		{http.MethodGet, "/v1/contents", s.contents},
 		{http.MethodGet, "/v1/models", s.models},
 		{http.MethodGet, "/v1/filters", s.filters},
 		{http.MethodPost, "/v1/search", s.search},
@@ -152,6 +153,18 @@ func (s *Server) estimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc, workspace, fail := s.svc.Estimate(r.Context(), req)
+	entryOf(r).workspace = workspace
+	respond(w, http.StatusOK, doc, fail)
+}
+
+// contents is the table of contents of a workspace's index. It takes the
+// workspace and nothing else, and reads the index only.
+func (s *Server) contents(w http.ResponseWriter, r *http.Request) {
+	req, ok := workspaceQuery(w, r)
+	if !ok {
+		return
+	}
+	doc, workspace, fail := s.svc.Contents(r.Context(), req)
 	entryOf(r).workspace = workspace
 	respond(w, http.StatusOK, doc, fail)
 }

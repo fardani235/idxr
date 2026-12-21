@@ -110,6 +110,9 @@ type Service struct {
 	// asking is a test seam: when set, it is called once a question holds a
 	// place, before anything is opened.
 	asking func()
+	// reading is a test seam: when set, it is called once a contents read
+	// has opened the index, before the outline is read.
+	reading func()
 }
 
 // New returns a service. Close releases it.
@@ -187,6 +190,11 @@ func (s *Service) SetAskLimitsForTest(wait, deadline time.Duration) {
 // SetAskingForTest sets a function called once a question holds one of the
 // places, before anything is opened. Nothing outside a test calls it.
 func (s *Service) SetAskingForTest(fn func()) { s.asking = fn }
+
+// SetReadingForTest sets a function called once a contents read has opened
+// the index, before it reads the outline, so a test can write the index in
+// between. Nothing outside a test calls it.
+func (s *Service) SetReadingForTest(fn func()) { s.reading = fn }
 
 // getenv reads the environment for the configuration overlay and the API
 // key. The two variables that choose what a run is about are not read: a

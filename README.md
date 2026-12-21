@@ -690,6 +690,7 @@ curl -s http://127.0.0.1:43210/v1/ask \
 | --- | --- | --- |
 | `GET /v1/health` | no token | `status`, `api`, and the build `version` |
 | `GET /v1/workspaces` | | `active`, `default` (the workspace a request that names none uses), and `workspaces`, each with `name` and `folder` |
+| `GET /v1/contents` | `?workspace=` | the document of `idxr contents --json`: `version`, `command`, `ok`, `workspace`, `folder`, `error`, and `nodes`, the whole tree of folders, files, and Markdown sections. The index is read as it is; no model is opened and nothing is sent |
 | `GET /v1/models` | | `chat` and `embedding`, each null or `backend`, `model`, and `key_present`; `chat` also has `context_tokens` and `context_source` (`setting`, `known_model`, or `unknown`). No key value, and no model service is asked |
 | `GET /v1/filters` | | `filters`, the seven filter names, and `kinds`, the values of a `kind:` filter |
 | `POST /v1/search` | `question`, `workspace` | `mode`, `notice`, `filters`, `hits`, and `dropped`: the passages of copies of a better-ranked file and those over the section and file caps, in rank order. No chat model is called and nothing is stored |
@@ -717,6 +718,20 @@ never parsed or guessed. Exactly one stored passage must match: none is
 `404`, and more than one is `400`, asking for more fields. A time in a
 document the API adds is RFC 3339 in UTC; the embedded command documents keep
 their own.
+
+**Contents.** `GET /v1/contents` is the table of contents of a workspace's
+index, the document `idxr contents --json` writes, key for key; see
+[The contents command](#the-contents-command) for its nodes. `nodes` is
+always the whole tree, and it and every `children` are lists, also when
+empty. An agent reads it to learn which folders, files, and headings there
+are before it searches: a file's `path` is the value of a `file:` filter, a
+folder's of `folder:`, and a section's `heading` of `section:`. It only reads
+the index: it runs no indexing, opens no model, sends nothing, and is not
+refused for a configuration that was not confirmed. A failure is an error
+document with its status, never a `200` with `"ok":false`: `404 no_index`
+for no index, one that was never filled, or one of an older idxr; `409
+conflict` for a write-ahead log pending, an index of a newer idxr, or an
+index a run wrote while it was read, which is worth trying again.
 
 **Ask.** `POST /v1/ask` never indexes. It answers from the index as it is,
 even when the folder has changed since, and a workspace with no index is `404
@@ -786,7 +801,7 @@ An error is a status and one document:
 | `forbidden_egress` | 403 | the configuration sends data off the machine and was not confirmed for the folder |
 | `not_found` | 404 | no such workspace, session, bookmark, passage, or active run |
 | `no_index` | 404 | the workspace has no index |
-| `conflict` | 409 | an index run is active, or the index has a write-ahead log pending |
+| `conflict` | 409 | an index run is active, or the index has a write-ahead log pending, was written by a newer idxr, or was written while it was read |
 | `busy` | 429 | four questions are being answered; `Retry-After` says when to try again |
 | `internal` | 500 | a store or index failure that is not the caller's, or the server is stopping |
 | `model_unavailable` | 503 | the chat model failed before it wrote any text |
@@ -831,14 +846,18 @@ the index runs it started. It takes `--workspace NAME`, as `serve` does.
 ```
 
 The server offers tools and nothing else: no resources and no prompts. Each
-of its sixteen tools is one operation of the core, has an input and an output
+of its seventeen tools is one operation of the core, has an input and an output
 schema, and returns its document as `structuredContent`; `ask` and `search`
 also return the answer or the passages as text, with the numbered sources, as
 a person reads them.
+`contents` returns the document of `GET /v1/contents`, the whole tree, so an
+agent can see the folders, files, and headings of a workspace before it
+searches.
 
 | Tool | Input | Reads only | Reaches outside |
 | --- | --- | --- | --- |
 | `workspaces` | | yes | no |
+| `contents` | `workspace` | yes | no |
 | `search` | `question`, `workspace` | yes | when the embedding model is remote |
 | `ask` | `question`, `workspace`, `session` | no | yes |
 | `citation` | `path`, locator fields, `workspace` | yes | no |
@@ -2860,6 +2879,11 @@ The command uses the active workspace; `--workspace NAME` or
 no `--folder`, takes no argument, and ignores `IDXR_FOLDER`: a folder given
 for one run is not a workspace. `./idxr contents --help` shows all of this in
 the terminal.
+
+The same document is what `GET /v1/contents` of the local API and the
+`contents` tool of the MCP server return; see
+[The local API and the MCP server](#the-local-api-and-the-mcp-server). There
+a failure is an error and not a document.
 
 - **It only reads.** The index is opened as a file that is not written: no
   lock is taken, nothing is created next to it, and nothing in the folder,

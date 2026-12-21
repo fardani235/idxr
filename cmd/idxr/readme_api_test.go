@@ -98,7 +98,7 @@ func TestReadmeLocalAPISection(t *testing.T) {
 	// Every route of the table exists, and the table has every route.
 	route := regexp.MustCompile("(?m)^\\| `(GET|POST|DELETE) (/v1/[^`]*)` \\|")
 	rows := route.FindAllStringSubmatch(section, -1)
-	if len(rows) != 20 {
+	if len(rows) != 21 {
 		t.Fatalf("the route table has %d rows", len(rows))
 	}
 	for _, row := range rows {
@@ -179,7 +179,7 @@ func TestReadmeLocalAPISection(t *testing.T) {
 			t.Errorf("filters: README %v, program %v", b, a)
 		}
 	}
-	// The tool table names the sixteen tools, and what it says about each
+	// The tool table names the seventeen tools, and what it says about each
 	// is what its annotations say.
 	answer, _ := c.call("tools/list", nil)
 	tools := map[string]map[string]any{}
@@ -212,7 +212,7 @@ func TestReadmeLocalAPISection(t *testing.T) {
 			t.Errorf("%s: idempotentHint is %v", name, ann["idempotentHint"])
 		}
 	}
-	if strings.Join(documented, " ") != strings.Join(order, " ") || len(order) != 16 {
+	if strings.Join(documented, " ") != strings.Join(order, " ") || len(order) != 17 {
 		t.Errorf("the tool table:\nREADME  %v\nprogram %v", documented, order)
 	}
 	c.in.Close()
@@ -226,7 +226,7 @@ func TestReadmeLocalAPISection(t *testing.T) {
 		"no cross-origin header", "preflight", "`403\nforbidden_egress`", "idxr --setup", "No\nrequest records that confirmation",
 		"`IDXR_FOLDER` is not read", "`\"session\":\"new\"`", "`\"session_saved\":false`", "`budget_dropped`", "`\"partial\":true`",
 		"at most every 200 milliseconds", "`other_process`", "`last_indexed_at`", "64 KiB", "1 to 2000 characters", "ten\nminutes",
-		"`Retry-After`", "130 or 143", "sixteen tools", "no resources and no prompts", "`readOnlyHint`", "`destructiveHint`",
+		"`Retry-After`", "130 or 143", "seventeen tools", "no resources and no prompts", "`readOnlyHint`", "`destructiveHint`",
 		"`openWorldHint`", "`idempotentHint`", "`notifications/progress`", "`\"isError\":true`", "three rules",
 		"state directory is inside the folder\nof a workspace",
 	} {

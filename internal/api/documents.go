@@ -9,7 +9,7 @@ import (
 )
 
 // DocumentVersion is the "version" of the command documents the API embeds:
-// ask, index, and doctor. It is the version the commands write, and moves
+// ask, index, doctor, and contents. It is the version the commands write, and moves
 // only for a breaking change to their keys.
 const DocumentVersion = 1
 

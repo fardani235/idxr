@@ -163,6 +163,60 @@ var bookmarkSchema = output(props{
 	"source":   sourceSchema,
 }, "session", "exchange", "citation")
 
+// contentsSchema is the contents document. Its tree is recursive: a node is
+// a folder, a file, or a section, told apart by "type", and the children of
+// a folder and of a file are nodes again.
+var contentsSchema = func() map[string]any {
+	node := map[string]any{"$ref": "#/$defs/node"}
+	typeOf := func(name string) map[string]any {
+		return map[string]any{"type": "string", "enum": []any{name}, "description": "What the node is: " + name + "."}
+	}
+	schema := output(props{
+		"version":   integer("The version of the document's keys: 1."),
+		"command":   str("The command the document is of: contents."),
+		"ok":        boolean("True: the tree was read."),
+		"workspace": str("The workspace."),
+		"folder":    str("The folder of the workspace."),
+		"nodes":     list(node, "The folders and files at the top of the folder, folders first, each by name."),
+		"error":     str("Empty: a failure is a tool error."),
+	}, "version", "command", "ok", "workspace", "folder", "nodes", "error")
+	schema["$defs"] = map[string]any{
+		"node": map[string]any{
+			"description": "One row of the table of contents: a folder, a file, or a section.",
+			"oneOf": []any{
+				map[string]any{"$ref": "#/$defs/folder"}, map[string]any{"$ref": "#/$defs/file"}, map[string]any{"$ref": "#/$defs/section"},
+			},
+		},
+		"folder": output(props{
+			"type":     typeOf("folder"),
+			"name":     str("The last part of the folder's path."),
+			"path":     str("The folder, relative to the workspace folder, with forward slashes: the value of a folder: filter."),
+			"files":    integer("The files below the folder, at any depth."),
+			"sections": integer("The sections below the folder, at any depth."),
+			"children": list(node, "The folders and files in the folder, folders first, each by name."),
+		}, "type", "name", "path", "files", "sections", "children"),
+		"file": output(props{
+			"type":     typeOf("file"),
+			"name":     str("The last part of the file's path."),
+			"path":     locatorProps["path"],
+			"kind":     locatorProps["kind"],
+			"status":   str("What the index recorded for the file: ok, no_text, unreadable, or too_large."),
+			"pages":    integer("The pages of a PDF, or 0."),
+			"children": list(node, "The sections of a Markdown file, in file order; empty for every other kind."),
+		}, "type", "name", "path", "kind", "status", "pages", "children"),
+		"section": output(props{
+			"type":       typeOf("section"),
+			"name":       str("The heading path, or \"(no heading)\" for the text before the first heading."),
+			"file":       str("The path of the section's file."),
+			"heading":    str("The heading path as the index stores it, empty for the text before the first heading: the value of a section: filter."),
+			"first_line": integer("The first line of the section."),
+			"last_line":  integer("The last line of the section."),
+			"page":       integer("The page of the section, or 0."),
+		}, "type", "name", "file", "heading", "first_line", "last_line", "page"),
+	}
+	return schema
+}()
+
 // decodeArgs reads the arguments of a tool by the rules of a request body.
 func decodeArgs(args json.RawMessage, v any) *api.Error { return api.Decode(args, v) }
 
@@ -188,7 +242,7 @@ type askArgs struct {
 	Session   string `json:"session"`
 }
 
-// tools is the catalog: sixteen tools, each over one operation of the core.
+// tools is the catalog: seventeen tools, each over one operation of the core.
 var tools = []tool{
 	{
 		name:        "workspaces",
@@ -208,6 +262,26 @@ var tools = []tool{
 			}
 			doc, fail := s.svc.Workspaces()
 			return doc, "", fail
+		},
+	},
+	{
+		name: "contents",
+		description: "List the table of contents of a workspace's index: its folders, its files with their kind, status, and pages, and the sections of its Markdown files with their heading paths and lines. " +
+			"Use it to learn what a workspace holds before a search: a file's path is the value of a file: filter, a folder's of a folder: filter, and a section's heading of a section: filter. " +
+			"It reads the index as the last index run left it, always whole, and starts no run, opens no model, and sends nothing.",
+		input:    input(props{"workspace": workspaceProp()}),
+		output:   contentsSchema,
+		readOnly: true, idempotent: true, openWorld: never,
+		run: func(ctx context.Context, s *Server, args, _ json.RawMessage) (any, string, *api.Error) {
+			var a api.WorkspaceRequest
+			if fail := decodeArgs(args, &a); fail != nil {
+				return nil, "", fail
+			}
+			doc, _, fail := s.svc.Contents(ctx, a)
+			if fail != nil {
+				return nil, "", fail
+			}
+			return doc, "", nil
 		},
 	},
 	{

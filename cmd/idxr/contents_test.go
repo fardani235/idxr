@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -814,6 +815,121 @@ func TestReadmeContentsSection(t *testing.T) {
 	for _, want := range []string{"idxr contents [flags]", "./contents", "idxr contents --help", `file:"notes/plan.md"`, "ctrl+o opens the contents screen"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("idxr --help lacks %q", want)
+		}
+	}
+}
+
+// contents-api-mcp 3.1: GET /v1/contents and the contents tool of the MCP
+// server return the document idxr contents --json writes, key for key and
+// value for value: the same workspace, folder, folders, files, sections, and
+// empty lists.
+func TestContentsThroughTheAPIAndMCPIsTheCommandsDocument(t *testing.T) {
+	d := newDesk(t)
+	d.write(filepath.Join(d.notes, "projects", "alpha"), "plan.md", alphaNote)
+	d.write(filepath.Join(d.notes, "projects"), "notes.txt", "A plain text note about the harvest of the year before last.\n")
+	d.write(d.notes, "page.html", "<html><body><h1>Page</h1><p>A saved page about sourdough starters and their care.</p></body></html>\n")
+	// A name a JSON encoder may write in more than one way is the same value
+	// whichever wrote it.
+	odd := `a <b> & "c" back\slash.md`
+	if err := os.WriteFile(filepath.Join(d.notes, odd), []byte("# Odd <i> & co\n\nA note whose name and heading hold what HTML and JSON escape.\n"), 0o644); err != nil {
+		t.Skip(err)
+	}
+	d.configure(nil)
+	wantStatus(t, d.run("index", "--quiet"), exitOK)
+	d.twoWorkspaces()
+	wantStatus(t, d.run("index", "--quiet", "--workspace", "work"), exitOK)
+	kept := []string{filepath.Join(d.base, "home"), d.cache, filepath.Dir(d.cfgPath)}
+	var before []string
+	for _, dir := range kept {
+		before = append(before, tree(t, dir))
+	}
+
+	s := d.serve()
+	// One MCP session answers both calls; it ends with its input.
+	requests := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"contents","arguments":{}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"contents","arguments":{"workspace":"work"}}}` + "\n"
+	r := d.runWith(invocation{stdin: strings.NewReader(requests)}, "mcp")
+	wantStatus(t, r, exitOK)
+	tool := map[float64]map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(r.stdout), "\n") {
+		m := object(t, line)
+		if id, _ := m["id"].(float64); id > 1 {
+			tool[id] = m["result"].(map[string]any)
+		}
+	}
+	if len(tool) != 2 {
+		t.Fatalf("the MCP session answered %d contents calls:\n%s", len(tool), r.stdout)
+	}
+
+	for id, workspace := range map[float64]string{2: "", 3: "work"} {
+		args, query := []string{"contents", "--json"}, ""
+		if workspace != "" {
+			args, query = append(args, "--workspace", workspace), "?workspace="+workspace
+		}
+		cmd := d.run(args...)
+		wantStatus(t, cmd, exitOK)
+		command, keys := document(t, cmd.stdout)
+		if want := []string{"command", "error", "folder", "nodes", "ok", "version", "workspace"}; !reflect.DeepEqual(keys, want) {
+			t.Fatalf("the command's keys %q", keys)
+		}
+
+		status, body := s.call("GET", "/v1/contents"+query, "")
+		if status != 200 {
+			t.Fatalf("GET /v1/contents%s: %d %s", query, status, body)
+		}
+		if got := object(t, body); !reflect.DeepEqual(got, command) {
+			a, _ := json.MarshalIndent(command, "", " ")
+			b, _ := json.MarshalIndent(got, "", " ")
+			t.Fatalf("workspace %q:\ncommand %s\nHTTP %s", workspace, a, b)
+		}
+
+		result := tool[id]
+		if result["isError"] != false || !reflect.DeepEqual(result["structuredContent"], any(command)) {
+			a, _ := json.MarshalIndent(command, "", " ")
+			b, _ := json.MarshalIndent(result["structuredContent"], "", " ")
+			t.Fatalf("workspace %q:\ncommand %s\nMCP %s", workspace, a, b)
+		}
+		// The text of the tool result is that document too.
+		if got := object(t, result["content"].([]any)[0].(map[string]any)["text"].(string)); !reflect.DeepEqual(got, command) {
+			t.Fatalf("workspace %q: the text of the tool result is not the command's document", workspace)
+		}
+	}
+
+	// What was compared is a tree with every kind of node, not an empty one.
+	command, _ := document(t, d.run("contents", "--json").stdout)
+	root, _ := index.ResolveRoot(d.notes)
+	if command["workspace"] != config.DefaultWorkspace || command["folder"] != root || command["ok"] != true || command["error"] != "" {
+		t.Fatalf("%v", command)
+	}
+	nodes := command["nodes"].([]any)
+	if projects := nodeAt(t, nodes, "projects"); projects["type"] != "folder" || projects["files"] != 2.0 || projects["sections"] != 2.0 {
+		t.Fatalf("projects %v", projects)
+	}
+	if alpha := nodeAt(t, nodes, "projects/alpha"); alpha["type"] != "folder" || len(alpha["children"].([]any)) != 1 {
+		t.Fatalf("alpha %v", alpha)
+	}
+	if plan := nodeAt(t, nodes, "projects/alpha/plan.md"); plan["type"] != "file" || len(plan["children"].([]any)) != 2 ||
+		plan["children"].([]any)[1].(map[string]any)["type"] != "section" {
+		t.Fatalf("plan %v", plan)
+	}
+	for _, path := range []string{"scan.pdf", "page.html", "projects/notes.txt"} {
+		if n := nodeAt(t, nodes, path); n["type"] != "file" || n["children"] == nil || len(n["children"].([]any)) != 0 {
+			t.Fatalf("%s %v", path, n)
+		}
+	}
+	if file := nodeAt(t, nodes, odd); file["name"] != odd || file["children"].([]any)[0].(map[string]any)["heading"] != "Odd <i> & co" {
+		t.Fatalf("the odd name %v", file)
+	}
+
+	// Neither server wrote to the folders, the indexes, or the configuration:
+	// what they made is the token file, in the state directory.
+	if status := s.stop(); status != 130 && status != 143 {
+		t.Fatalf("serve exited with %d", status)
+	}
+	for i, dir := range kept {
+		if after := tree(t, dir); after != before[i] {
+			t.Fatalf("a server changed %s:\n%s\n---\n%s", dir, before[i], after)
 		}
 	}
 }

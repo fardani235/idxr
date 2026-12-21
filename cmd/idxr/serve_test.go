@@ -150,7 +150,7 @@ func TestServeAndMCPDispatchAndHelp(t *testing.T) {
 	for _, want := range []string{
 		"idxr serve [--listen ADDR] [--workspace NAME] [--token-file PATH]", "127.0.0.1, [::1]", "0.0.0.0", "127.0.0.2", "Host header",
 		"Authorization: Bearer TOKEN", "api.token", "32 random bytes", "delete the file", "IDXR_FOLDER is not read", "idxr --setup",
-		"no request records", "GET  /v1/health", "POST /v1/ask", "GET  /v1/index/events", "DELETE /v1/bookmarks/S/E/C", `"stream": true`,
+		"no request records", "GET  /v1/health", "GET  /v1/contents", "POST /v1/ask", "GET  /v1/index/events", "DELETE /v1/bookmarks/S/E/C", `"stream": true`,
 		"retrieved, token, and done", "bad_request 400", "unauthorized 401", "forbidden_egress 403", "not_found and\nno_index 404",
 		"conflict 409", "busy 429", "internal 500", "model_unavailable 503", "timeout 504", "64 KiB", "2000 characters", "ten minutes",
 		"state directory is inside the folder", "130 or 143", "-listen", "-token-file", "-workspace",
@@ -165,8 +165,9 @@ func TestServeAndMCPDispatchAndHelp(t *testing.T) {
 		t.Fatalf("mcp --help wrote to standard output: %q", r.stdout)
 	}
 	for _, want := range []string{
-		"idxr mcp [--workspace NAME]", "one JSON-RPC message per line", "protocol messages only", "sixteen tools",
-		"workspaces, search,\nask, citation, index_status, index_start, index_cancel, sessions,\nsession_get, session_delete, bookmarks, bookmark_toggle, doctor, models,\nfilters, and estimate",
+		"idxr mcp [--workspace NAME]", "one JSON-RPC message per line", "protocol messages only", "seventeen tools",
+		"workspaces,\ncontents, search, ask, citation, index_status, index_start, index_cancel,\nsessions, session_get, session_delete, bookmarks, bookmark_toggle, doctor,\nmodels, filters, and estimate",
+		"contents returns the table of contents of the index", "idxr contents --json",
 		"read-only", "destructive", "no resources and no prompts", "IDXR_FOLDER is not read", "idxr --setup", "progress token",
 		`"new"`, "130 or 143", "-workspace",
 	} {
@@ -577,6 +578,7 @@ func TestAPIDocumentsHoldTheCommandKeys(t *testing.T) {
 		{"index done", indexDocument{}, api.IndexDoneDocument{}, "workspace"},
 		{"problem", problemDocument{}, api.ProblemDocument{}, ""},
 		{"embedding", embeddingDocument{}, api.EmbeddingDocument{}, ""},
+		{"contents", contentsDocument{}, api.ContentsDocument{}, ""},
 		{"doctor", doctorDocument{}, api.DoctorDocument{}, ""},
 		{"doctor check", doctorCheck{}, api.DoctorCheckDocument{}, ""},
 		{"session", sessionRecord{}, api.SessionDocument{}, ""},
@@ -967,7 +969,7 @@ func TestMCPProcess(t *testing.T) {
 			t.Fatalf("tool %v", tool)
 		}
 	}
-	if got := strings.Join(names, " "); got != "workspaces search ask citation index_status index_start index_cancel sessions session_get "+
+	if got := strings.Join(names, " "); got != "workspaces contents search ask citation index_status index_start index_cancel sessions session_get "+
 		"session_delete bookmarks bookmark_toggle doctor models filters estimate" {
 		t.Fatalf("tools: %s", got)
 	}
