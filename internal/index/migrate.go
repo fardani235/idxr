@@ -47,6 +47,11 @@ type Step struct {
 //   - 5 adds the OCR page cache, empty, and each file's OCR state; a PDF
 //     already indexed is marked legacy, so a scanned one is read again once
 //     the OCR programs are there. See addOCR.
+//   - 6 adds the file sketches that let a search set aside near-identical
+//     copies of one document. They are filled from the passages already
+//     stored, so no file is read and no vector is computed again; the
+//     passages, the full-text table, and the vectors are not touched. See
+//     addFingerprints.
 var migrations = []Step{
 	{To: 2, Apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, vectorIndexSchema)
@@ -57,6 +62,7 @@ var migrations = []Step{
 	}},
 	{To: 4, Apply: addSections},
 	{To: 5, Apply: addOCR},
+	{To: 6, Apply: addFingerprints},
 }
 
 // targetVersion is SchemaVersion as a number. It is a variable only so a test

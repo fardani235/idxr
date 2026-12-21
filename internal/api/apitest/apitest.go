@@ -6,14 +6,17 @@ package apitest
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"idxr/internal/api"
 	"idxr/internal/config"
 	"idxr/internal/extract"
+	"idxr/internal/extract/doctest"
 	"idxr/internal/index"
 	"idxr/internal/llm"
 	"idxr/internal/llm/llmtest"
@@ -97,6 +100,37 @@ func (d *Desk) AddWorkspace(name, note string) (folder string, add func(*config.
 	return folder, func(c *config.Config) {
 		c.Workspaces = append(c.Workspaces, config.Workspace{Name: name, Folder: folder})
 	}
+}
+
+// DuplicateCopies are the paths of the one document WriteDuplicates writes
+// in three formats, and DuplicateQuestion is a word every passage of every
+// copy holds.
+var DuplicateCopies = []string{"doc.md", "doc.docx", "doc.epub"}
+
+const DuplicateQuestion = "quorum"
+
+// WriteDuplicates writes one document of about a thousand words as
+// Markdown, DOCX, and EPUB into the notes, and a different document of the
+// same length that names the same word.
+func (d *Desk) WriteDuplicates() {
+	d.T.Helper()
+	doc := func(seed uint64) []string {
+		paras := doctest.Prose(seed, 12, 70)
+		for i := range paras {
+			paras[i] += " The " + DuplicateQuestion + " met again."
+		}
+		return paras
+	}
+	paras := doc(1)
+	d.Write(d.Notes, "doc.md", "# Minutes\n\n"+strings.Join(paras, "\n\n")+"\n")
+	d.Write(d.Notes, "doc.docx", string(doctest.Paragraphs(append([]string{"Minutes"}, paras...)...)))
+	var chapters []doctest.Chapter
+	for i := 0; i < len(paras); i += 4 {
+		chapters = append(chapters, doctest.Chapter{Name: fmt.Sprintf("c%d.xhtml", i),
+			Body: "<p>" + strings.Join(paras[i:i+4], "</p><p>") + "</p>"})
+	}
+	d.Write(d.Notes, "doc.epub", string(doctest.EPUB(chapters...)))
+	d.Write(d.Notes, "other.md", "# Other\n\n"+strings.Join(doc(2), "\n\n")+"\n")
 }
 
 // Getenv reads the desk's environment.

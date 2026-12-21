@@ -133,3 +133,55 @@ suppressed candidates.
 A rollback to the previous build makes it report the index as written by a
 newer build. Removing the index and indexing again rebuilds it with the older
 schema.
+
+## Implementation Decisions
+
+Decisions taken during implementation where the design left a choice open.
+
+- **Sketch input.** A file's passages are joined into one token stream using
+  their character ranges, so the overlap between adjacent passages is hashed
+  once and the sketch does not depend on chunk boundaries. A passage on
+  another page or chapter, or whose text does not fill its range, starts a
+  new token. Indexing and the version 6 migration share this code, and the
+  migrated sketches equal the indexed ones byte for byte.
+- **Normalization.** Text is NFKC-normalized (ligatures, full-width forms,
+  composed accents) and lower-cased. Normalization streams across passage
+  joins, so a base character and its combining mark split at a chunk boundary
+  normalize together. Combining marks written on a letter stay in its token.
+  In scripts written without spaces (Han, Hiragana, Katakana, Thai, Lao,
+  Khmer) each letter is one token and counts as half a word toward the
+  100-word minimum, so a long document in those scripts is sketched and a
+  short note is not. A letter from another script that directly follows one
+  of these letters starts a new token, and digits of these scripts are one
+  run of digits.
+- **Hash family.** Each shingle is hashed once with a full 64-bit mix; the
+  128 functions are `(h ^ seed_i) * odd_i` over fixed splitmix64 constants.
+  This is about three times faster than a full mix per function. A
+  statistical test checks that the estimate is unbiased and has binomial
+  variance, and a pinned test detects any change to the hash rules.
+- **Threshold.** Near-identical means at least 103 of 128 equal minimums
+  (0.80 × 128 rounded up).
+- **Sketch version.** Each row stores a sketch version. A row of another
+  version, size, or column type is treated as missing, so a later change of
+  the rules cannot compare incompatible sketches, and a damaged row cannot
+  fail a search.
+- **Write lock.** The sketch is computed before the per-file transaction
+  begins, so hashing does not hold the write lock.
+- **Read failure.** If the sketches cannot be read, every candidate is kept
+  and the search proceeds, matching how the diversity order treats
+  unreadable vectors. Only an ended context is an error.
+- **Result shape.** `search.Result` gains `Duplicates`, the suppressed
+  passages in fused order, which are also in `Dropped`. When re-ranking
+  re-applies the caps, `internal/ask` sets `Dropped` to the passages the caps
+  set aside, in re-ranked order, followed by `Duplicates` in fused order.
+- **Equal rank.** Rank is the fused score. Equal scores prefer a file outside
+  `Web`, `Google Docs`, `Drive PDFs`, and `Database`, judged by the first
+  path component (case-sensitive, using the constants of those packages),
+  then the lexicographically smaller path.
+- **Templates.** Files of at least 100 words made from one template, which
+  differ in only a few words, are near-identical by these rules and are
+  grouped. An existing diversity test fixture built that way was given
+  distinct texts per file.
+- **Pre-existing table.** A version 5 index that already holds a hand-made
+  `file_fingerprints` table fails the upgrade and is left at version 5;
+  the table is not silently adopted.

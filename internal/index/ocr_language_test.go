@@ -97,10 +97,10 @@ func TestOCRLanguageResolution(t *testing.T) {
 		}
 	}
 	// The index layout did not move: the language is a meta value.
-	if SchemaVersion != "5" {
+	if SchemaVersion != "6" {
 		t.Fatalf("the schema version moved to %s", SchemaVersion)
 	}
-	if last := migrations[len(migrations)-1]; last.To != 5 {
+	if last := migrations[len(migrations)-1]; last.To != 6 {
 		t.Fatalf("a migration to version %d was added", last.To)
 	}
 }

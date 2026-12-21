@@ -555,7 +555,13 @@ func snapshot(t *testing.T, dir string) map[string]entry {
 // Task 3.5: the index lives under the cache directory, keyed by the folder
 // path, and the folder is identical before and after.
 func TestIndexedFolderIsUntouched(t *testing.T) {
-	dir := copyFixtures(t)
+	// The folder name has a space, which a hex hash cannot contain, so a
+	// match in the cache path is the folder name and not a coincidental
+	// substring of the hash.
+	dir := filepath.Join(t.TempDir(), "fixture notes")
+	if err := os.CopyFS(dir, os.DirFS(fixtures)); err != nil {
+		t.Fatal(err)
+	}
 	cache := t.TempDir()
 	rootPath, err := ResolveRoot(dir)
 	if err != nil {

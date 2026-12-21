@@ -977,7 +977,7 @@ func TestOCRUpgradeFromVersion4(t *testing.T) {
 		t.Fatalf("upgrade: %q %v", rebuilt, err)
 	}
 	defer s.Close()
-	if v, _ := s.Meta(MetaSchemaVersion); v != "5" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "6" {
 		t.Fatalf("version %q", v)
 	}
 	if after := countRows(t, s); after != before || vectorSum(t, s) != vectors {

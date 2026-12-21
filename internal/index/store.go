@@ -23,7 +23,7 @@ import (
 
 // SchemaVersion is written to meta. An index of an older version is upgraded
 // in place or rebuilt, and one of a newer version is refused; see OpenUpgrade.
-const SchemaVersion = "5"
+const SchemaVersion = "6"
 
 // Meta keys.
 const (
@@ -67,7 +67,9 @@ const (
 // A section is one heading's text of a Markdown file or one page of a PDF,
 // and every passage names the one it was cut from. The table is called
 // chunk_sections and the column section_id; sectionSchema adds the same two
-// to an index of schema version 3, and the two definitions must agree.
+// to an index of schema version 3, and the two definitions must agree. The
+// OCR page cache and the file sketches are the definitions schema versions 5
+// and 6 add, used as they are.
 const baseSchema = `
 CREATE TABLE meta(
   key   TEXT PRIMARY KEY,
@@ -124,7 +126,7 @@ CREATE TABLE vectors(
   scale    REAL NOT NULL,
   blob     BLOB NOT NULL
 );
-` + ocrPagesSchema
+` + ocrPagesSchema + fingerprintSchema
 
 // ftsSchema is the full-text table and the two triggers that keep it in step
 // with chunks, for the tokenizer t. It must run after the chunks table

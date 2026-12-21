@@ -692,7 +692,7 @@ curl -s http://127.0.0.1:43210/v1/ask \
 | `GET /v1/workspaces` | | `active`, `default` (the workspace a request that names none uses), and `workspaces`, each with `name` and `folder` |
 | `GET /v1/models` | | `chat` and `embedding`, each null or `backend`, `model`, and `key_present`; `chat` also has `context_tokens` and `context_source` (`setting`, `known_model`, or `unknown`). No key value, and no model service is asked |
 | `GET /v1/filters` | | `filters`, the seven filter names, and `kinds`, the values of a `kind:` filter |
-| `POST /v1/search` | `question`, `workspace` | `mode`, `notice`, `filters`, `hits`, and `dropped`. No chat model is called and nothing is stored |
+| `POST /v1/search` | `question`, `workspace` | `mode`, `notice`, `filters`, `hits`, and `dropped`: the passages of copies of a better-ranked file and those over the section and file caps, in rank order. No chat model is called and nothing is stored |
 | `POST /v1/citation` | `path`, and one or more of `kind`, `heading`, `first_line`, `last_line`, `page`, `char_start`, `char_end`; `workspace` | the one stored passage that matches: those fields, `locator`, and `text` |
 | `POST /v1/ask` | `question`, `workspace`, `session`, `stream` | the document of `idxr ask --json`, plus `session_saved`; its citations also carry `kind`, `char_start`, and `char_end` |
 | `POST /v1/estimate` | `workspace` | the embedding estimate of the next index run: `passages`, `tokens`, `seconds`, `cost_usd`, `price_per_million`, `remote` |
@@ -749,8 +749,9 @@ data: {"version":1,"command":"ask","outcome":"answered","answer":"The floor is t
 ```
 
 `retrieved` is the search document: `hits` are the numbered passages in the
-prompt, `dropped` the passages the section and file caps set aside, and
-`budget_dropped` the ones the token budget left out. An outcome without an
+prompt, `dropped` the passages of copies of a better-ranked file and the
+ones the section and file caps set aside, and `budget_dropped` the ones the
+token budget left out. An outcome without an
 answer sends `retrieved` and then `done`. A failure before the first token is
 one `error` event with the error document, and the stream ends; an error
 before the stream starts is an ordinary error response. After tokens, an
@@ -2387,9 +2388,32 @@ refuses any index of a newer layout; it would otherwise search a `unicode` or
 A search finds candidates: up to 60 by keyword and, with meaning-based
 search, up to 60 by meaning, merged into one ranking by reciprocal rank
 fusion. A passage is found by meaning only when its cosine to the question
-reaches [the relevance floor](#the-relevance-floor). Before any candidate
-becomes a source of an answer, three things happen. The first always does;
-the second is a setting; the third depends on the size of the section.
+reaches [the relevance floor](#the-relevance-floor). Copies of one document
+are set aside first. Then, before any candidate becomes a source of an
+answer, three things happen. The first always does; the second is a
+setting; the third depends on the size of the section.
+
+**Copies of one document count once.** A folder often holds the same
+document more than once: a DOCX or EPUB original, a Markdown copy from
+Google Docs, a PDF. Each is its own file, so the caps below would let every
+copy in. When a file is indexed, idxr stores a small sketch of its text: the
+words with case, punctuation, and white space ignored, cut into runs of 5
+words, and summarized by 128 hashes. After the merge, the files of the
+candidates are compared by their sketches, and two files whose runs of words
+overlap by at least 80% are copies. The file with the best-ranked candidate
+stays. Between files of equal rank, one outside `Web`, `Google Docs`,
+`Drive PDFs`, and `Database` stays, then the first by path. A file joins a
+group only when it is a copy of the file that stays, never through another
+copy, so a chain of revisions does not pull in a file unlike the first one.
+The passages of the other copies are set aside before the caps, before the
+diversity order, and before re-ranking: they are not sources, they are not
+offered to the re-ranking call, and they do not take a place among its 20
+candidates. The API and the MCP server list them in `dropped`, in rank
+order. A file of fewer than 100 words has no sketch and is never grouped,
+and files that share only a heading or a paragraph of boilerplate are not
+copies. Grouping works with keyword search alone and needs no embeddings. A
+filter that names one file, such as `file:"notes/plan.pdf"`, searches only
+that file, so it picks any copy. The numbers are fixed, like the caps.
 
 **One section and one file cannot fill the answer.** The merged ranking is
 walked best first, and at most 2 passages are kept from one section and at
@@ -2908,7 +2932,8 @@ The answer is about the passages the model read, and the cost line says how
 many of the ones the search returned those were. The count of the ones left
 out, `sources_dropped` in `ask --json`, is about the token budget only. The
 passages the search set aside under its section and file caps are not in
-either number; see [How passages are chosen](#how-passages-are-chosen).
+either number, and neither are the passages of a file set aside as a copy
+of a better-ranked one; see [How passages are chosen](#how-passages-are-chosen).
 
 A source can be the whole section its passage sits in. The budget counts
 the section then, because that is what is sent.
@@ -4281,7 +4306,12 @@ index it finds:
   from an earlier build gets an empty OCR cache, and each PDF it holds is
   marked as indexed before OCR existed, so a scanned PDF left without text
   is read again by the first run that has the OCR tools, and no other file
-  is read or embedded again.
+  is read or embedded again. The layout that stores a sketch of each file
+  (version 6) is a third: an index from an earlier build gets the sketches
+  from the passages it already holds, so copies of one document are
+  recognized at once, and no file is read or embedded again. A build from
+  before version 6 refuses an index this build has upgraded; run it with the
+  index removed to build its own.
 - **Rebuild it.** When the change cannot keep the stored passages, the index
   is discarded and every file is read again. A change of the chunk settings
   in the configuration file does the same. (A change of the keyword
@@ -4687,8 +4717,14 @@ are added, and nothing is read or embedded again.
   [The relevance floor](#the-relevance-floor). A question on its own whose
   best passage is below the floor still finds nothing.
 - **The diversity order needs stored embeddings.** With keyword search only,
-  near-duplicates are not recognised and stay next to each other; the caps
-  are all that applies.
+  near-duplicate passages are not recognized and stay next to each other;
+  the caps are all that applies. Whole files that are copies of one another
+  are recognized either way; see [How passages are chosen](#how-passages-are-chosen).
+- **Copies are recognized by their words, not their meaning.** A
+  translation, or a revision that changes more than about a fifth of the
+  runs of five words, is a different file; a revision that changes less is
+  a copy, and only the better-ranked one is a source. A file of fewer than
+  100 words is never treated as a copy.
 - No multi-hop answers across many documents.
 - No bundled model. The chat and embedding models run elsewhere.
 - The chat and the commands bring the index up to date when they start or on

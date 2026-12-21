@@ -166,3 +166,39 @@ func EPUB(chapters ...Chapter) []byte { return Zip(EPUBEntries(chapters...)...) 
 func escape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(s)
 }
+
+// proseSyllables make the words of Prose.
+var proseSyllables = []string{
+	"ka", "lo", "mi", "ren", "tu", "sa", "vel", "dor", "pi", "an",
+	"bri", "cos", "fa", "gun", "hel", "ix", "jo", "lum", "nar", "ost",
+	"pra", "quin", "ros", "sel", "tor", "ul", "vin", "wex", "yar", "zed",
+}
+
+// Prose is a deterministic text of paragraphs, each of words made-up words,
+// for tests that need a document long enough to be told from another. The
+// same seed gives the same text; different seeds give texts that share
+// almost no run of words.
+func Prose(seed uint64, paragraphs, words int) []string {
+	x := seed*0x9e3779b97f4a7c15 + 1
+	next := func(n int) int {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return int(x % uint64(n))
+	}
+	out := make([]string, paragraphs)
+	for p := range out {
+		var b strings.Builder
+		for w := range words {
+			if w > 0 {
+				b.WriteByte(' ')
+			}
+			for range 2 + next(2) {
+				b.WriteString(proseSyllables[next(len(proseSyllables))])
+			}
+		}
+		b.WriteByte('.')
+		out[p] = b.String()
+	}
+	return out
+}

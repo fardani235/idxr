@@ -173,6 +173,9 @@ func droppedDocuments(hits []search.Hit) []DroppedDocument {
 
 // SearchDocument is the result of a search. Mode is the mode that ran:
 // "keyword" or "hybrid". Notice explains a degraded search and is "" else.
+// Dropped are the passages found and set aside, in rank order: those of
+// near-identical copies of a better-ranked file and those over the section
+// and file caps.
 type SearchDocument struct {
 	Mode    string            `json:"mode"`
 	Notice  string            `json:"notice"`
@@ -183,9 +186,10 @@ type SearchDocument struct {
 
 // RetrievedDocument is what a streamed ask found, sent before the first
 // token: the search document, where Hits are the numbered sources in the
-// prompt after the token budget and Dropped the passages the section and
-// file caps set aside, plus BudgetDropped, the passages the token budget
-// left out of the prompt.
+// prompt after the token budget and Dropped the passages of near-identical
+// copies of a better-ranked file and those the section and file caps set
+// aside, plus BudgetDropped, the passages the token budget left out of the
+// prompt.
 type RetrievedDocument struct {
 	SearchDocument
 	BudgetDropped []DroppedDocument `json:"budget_dropped"`

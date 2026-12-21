@@ -879,11 +879,14 @@ func pageList(pages []int) string {
 	return b.String()
 }
 
-// writeFile replaces one file's record, sections, chunks, and new OCR pages
-// in a single transaction: the old passages go first, then the old sections, then the
-// new sections are inserted, and then the new passages, each naming its
-// section.
+// writeFile replaces one file's record, sections, chunks, sketch, and new
+// OCR pages in a single transaction: the old passages go first, then the old
+// sections, then the new sections are inserted, then the new passages, each
+// naming its section, and last the sketch of the new passages.
 func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
+	// The sketch is made before the transaction, so the write lock is not
+	// held while the file's text is hashed.
+	sketch, sketched := sketchChunks(res.chunks)
 	tx, err := ix.Store.db.Begin()
 	if err != nil {
 		return err
@@ -933,6 +936,12 @@ func (ix *Indexer) writeFile(oldID int64, hadOld bool, res fileResult) error {
 			c.FirstLine, c.LastLine, c.Page, c.CharStart, c.CharEnd, sectionIDs[i]); err != nil {
 			return err
 		}
+	}
+	// The sketch is made from the passages just written, as the step to
+	// schema version 6 makes it from stored ones. The old sketch went with
+	// the old file row.
+	if err := writeFingerprint(tx, fileID, sketch, sketched); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err

@@ -211,7 +211,7 @@ func TestVersion3IndexUpgradesInPlace(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Plan == nil || schema.Plan.Destructive ||
-		len(schema.Plan.Steps) != 2 || schema.Plan.From != 3 || schema.Plan.To != 5 {
+		len(schema.Plan.Steps) != 3 || schema.Plan.From != 3 || schema.Plan.To != 6 {
 		t.Fatalf("OpenReadOnly: %v", err)
 	}
 	if fileSum(t, file) != sum {
@@ -222,7 +222,7 @@ func TestVersion3IndexUpgradesInPlace(t *testing.T) {
 	if err != nil || rebuilt != "" {
 		t.Fatalf("upgrade: rebuilt %q, %v", rebuilt, err)
 	}
-	if v, _ := s.Meta(MetaSchemaVersion); v != "5" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "6" {
 		t.Fatalf("version %q", v)
 	}
 	if after := countRows(t, s); after != before {

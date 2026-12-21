@@ -166,15 +166,17 @@ type Event struct {
 	// are the passages in the prompt, in prompt order: source n is Hits[n-1].
 	// Without a model they are the passages the search returned as sources,
 	// capped and at most its TopK. Its Dropped are the passages set aside
-	// under the section and file caps: as the search returned them, or, when
-	// a re-ranking call ordered the candidates, the candidates the caps set
-	// aside in that order. They are not moved into Dropped below. Its
-	// Candidates are not set; see Candidates.
+	// as near-identical copies of a better-ranked file and under the section
+	// and file caps: as the search returned them, or, when a re-ranking call
+	// ordered the candidates, the candidates the caps set aside in that
+	// order followed by the copies in fused order. They are not moved into
+	// Dropped below. Its Candidates are not set; see Candidates.
 	Result search.Result
 	// Candidates is set for Retrieved: the merged passages before the caps,
-	// in the order the search fused them and before any re-ranking. They
-	// are a stage of the pipeline and not sources: a caller shows Result.Hits.
-	// They are here for a caller that measures retrieval.
+	// without the near-identical copies the search set aside, in the order
+	// the search fused them and before any re-ranking. They are a stage of
+	// the pipeline and not sources: a caller shows Result.Hits. They are
+	// here for a caller that measures retrieval.
 	Candidates []search.Hit
 	// Dropped is set for Retrieved: the lower-ranked passages the search
 	// found and the token budget left out of the prompt. They have no number
@@ -408,9 +410,13 @@ func (s *Service) Answer(ctx context.Context, req Request, emit func(Event)) Out
 		}
 		switch {
 		case reranked && capped:
+			// The candidates hold no duplicate copy, so the caps drop none:
+			// the copies the search set aside stay dropped, after what the
+			// caps drop in the model's order, in their fused order.
 			kept, dropped := search.Cap(ordered)
 			n := min(len(kept), s.topK())
-			res.Hits, res.Dropped = kept[:n:n], dropped
+			res.Hits = kept[:n:n]
+			res.Dropped = append(dropped[:len(dropped):len(dropped)], res.Duplicates...)
 		case reranked:
 			res.Hits = ordered
 		}

@@ -92,7 +92,7 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	// A run that may not write refuses it, and says an upgrade is next.
 	var schema *SchemaError
 	if _, err := OpenReadOnly(file); !errors.As(err, &schema) || schema.Plan == nil ||
-		schema.Plan.Destructive || len(schema.Plan.Steps) != 4 || schema.Plan.To != 5 {
+		schema.Plan.Destructive || len(schema.Plan.Steps) != 5 || schema.Plan.To != 6 {
 		t.Fatalf("read-only open of a version 1 index: %v", err)
 	}
 
@@ -100,7 +100,7 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	if err != nil || rebuilt != "" {
 		t.Fatalf("upgrade: rebuilt %q, %v", rebuilt, err)
 	}
-	if v, _ := s.Meta(MetaSchemaVersion); v != "5" || SchemaVersion != "5" {
+	if v, _ := s.Meta(MetaSchemaVersion); v != "6" || SchemaVersion != "6" {
 		t.Fatalf("version after the upgrade: %q", v)
 	}
 	// The second step records what a version 1 index was built with.
@@ -157,12 +157,12 @@ func TestVersion1IndexUpgradesInPlace(t *testing.T) {
 	}
 	ix.Store.Close()
 
-	// Version 6 is a newer build's: refused and untouched.
-	setVersion(t, file, "6")
+	// Version 7 is a newer build's: refused and untouched.
+	setVersion(t, file, "7")
 	state := fileSum(t, file)
 	var newer *NewerSchemaError
-	if s, _, err := OpenUpgrade(context.Background(), file); !errors.As(err, &newer) || s != nil || newer.Build != 5 {
-		t.Fatalf("a version 6 index: %v", err)
+	if s, _, err := OpenUpgrade(context.Background(), file); !errors.As(err, &newer) || s != nil || newer.Build != 6 {
+		t.Fatalf("a version 7 index: %v", err)
 	}
 	if fileSum(t, file) != state {
 		t.Fatal("the newer index was changed")

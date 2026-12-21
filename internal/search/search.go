@@ -80,14 +80,23 @@ type Result struct {
 	// at most TopK of them.
 	Hits []Hit
 	// Candidates are the merged passages before the caps and the diversity
-	// order: the fused order, best first, and at most MaxCandidates of them.
-	// A caller that re-orders passages orders these and then calls Select;
-	// one that does not uses Hits. Every hit is among the candidates when
-	// there are no more than MaxCandidates passages in all.
+	// order, without the duplicate copies: the fused order, best first, and
+	// at most MaxCandidates of them. A caller that re-orders passages orders
+	// these and then calls Select; one that does not uses Hits. Every hit is
+	// among the candidates when there are no more than MaxCandidates
+	// passages in all.
 	Candidates []Hit
-	// Dropped are the candidates set aside because their section or their
-	// file already had its share, in rank order. They are not sources.
+	// Dropped are the passages found and set aside, in fused rank order:
+	// those of a file that is a near-identical copy of a better-ranked file
+	// (see Duplicates), and those whose section or file already had its
+	// share. They are not sources.
 	Dropped []Hit
+	// Duplicates are the passages of the near-identical copies, in fused
+	// rank order; each is also in Dropped. They are set aside before the
+	// candidates, the caps, and the diversity order, so a caller that
+	// re-orders the candidates and caps them again keeps these in what it
+	// drops. See SuppressDuplicates.
+	Duplicates []Hit
 	// Mode is the mode that actually ran, which is keyword when
 	// meaning-based search was unavailable.
 	Mode Mode
@@ -249,6 +258,9 @@ func (e *Engine) Search(ctx context.Context, question string) (Result, error) {
 // ranking: keyword search adds it to its query, and meaning-based search
 // scores only the matching passages, exactly, because the approximate index
 // cannot apply it. Fusion and the diversity order then see only what matched.
+// After fusion the passages of near-identical copies of a better-ranked file
+// are set aside (see SuppressDuplicates); a filter that leaves one file
+// leaves nothing to group, so it can select any copy.
 // A filtered query with no word to search for is a *FilterError.
 func (e *Engine) SearchQuery(ctx context.Context, q Query) (Result, error) {
 	opts := e.normalizedOptions()
@@ -299,11 +311,20 @@ func (e *Engine) SearchQuery(ctx context.Context, q Query) (Result, error) {
 		return res, err
 	}
 	fused := Fuse(keyword, vector, opts.RRFK)
-	res.Hits, res.Dropped, err = e.diversify(ctx, fused, opts.TopK)
+	// Copies of a better-ranked file leave first, so neither the caps, nor
+	// the diversity order, nor a re-ranking call spends room on them.
+	kept, suppressed, err := suppressDuplicates(ctx, e.Store, fused)
 	if err != nil {
 		return Result{Mode: res.Mode}, err
 	}
-	res.Candidates = fused[:min(len(fused), MaxCandidates):min(len(fused), MaxCandidates)]
+	var capped []Hit
+	res.Hits, capped, err = e.diversify(ctx, kept, opts.TopK)
+	if err != nil {
+		return Result{Mode: res.Mode}, err
+	}
+	res.Dropped = mergeByRank(fused, capped, suppressed)
+	res.Duplicates = suppressed
+	res.Candidates = kept[:min(len(kept), MaxCandidates):min(len(kept), MaxCandidates)]
 	res.Filters = q.Filter
 	return res, nil
 }

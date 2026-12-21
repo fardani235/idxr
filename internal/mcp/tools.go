@@ -127,7 +127,7 @@ var searchSchema = output(props{
 	"notice":  str("Why the search was degraded, or empty."),
 	"filters": filtersSchema,
 	"hits":    list(hitSchema, "The passages found, numbered from 1."),
-	"dropped": list(hitSchema, "The passages set aside because their section or file already had its share."),
+	"dropped": list(hitSchema, "The passages set aside, in rank order: those of a file that is a near-identical copy of a better-ranked file, and those whose section or file already had its share."),
 }, "mode", "hits", "dropped")
 
 var embeddingSchema = output(props{

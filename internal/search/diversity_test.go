@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"idxr/internal/extract/doctest"
 	"idxr/internal/index"
 	"idxr/internal/llm/llmtest"
 	"idxr/internal/vec"
@@ -268,10 +269,12 @@ func TestOneFileCannotFillTheResult(t *testing.T) {
 	}
 	files := map[string]string{"big.md": big.String()}
 	// The other notes name the animal once in a long text, so every passage
-	// of the big file outranks them.
-	filler := strings.Repeat("Plenty of words about the other animals of the forest and where they sleep. ", 12)
+	// of the big file outranks them. Each text is its own: notes that were
+	// one text with a number changed would be near-identical copies, and
+	// the search would keep only one of them.
 	for i := range 4 {
-		files[fmt.Sprintf("other%d.md", i)] = fmt.Sprintf("# Other %d\n\n%sThe okapi is named here once, in note number %d.\n", i, filler, i)
+		filler := strings.Join(doctest.Prose(uint64(500+i), 1, 140), " ")
+		files[fmt.Sprintf("other%d.md", i)] = fmt.Sprintf("# Other %d\n\n%s The okapi is named here once, in note number %d.\n", i, filler, i)
 	}
 	c := newCorpus(t, files)
 	c.index(t)
