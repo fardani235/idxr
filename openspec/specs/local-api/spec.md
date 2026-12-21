@@ -1,6 +1,11 @@
-# Spec Delta
+# local-api Specification
 
-## ADDED Requirements
+## Purpose
+
+Provides a token-protected local HTTP API for searching, asking, citing,
+indexing, sessions, bookmarks, and diagnostics on configured workspaces.
+
+## Requirements
 
 ### Requirement: Local API entry point
 
@@ -577,8 +582,8 @@ filter error SHALL return 400; another search failure 500; the deadline 504.
 
 With `stream: true`, `POST /v1/ask` SHALL return `text/event-stream`. `retrieved`
 data SHALL have search document fields plus `budget_dropped`: `hits` are the
-numbered prompt sources after the token budget, `dropped` holds search
-cap-dropped passages, and `budget_dropped` holds token-budget-dropped passages.
+numbered prompt sources after the token budget, `dropped` holds all
+search-dropped passages, and `budget_dropped` holds token-budget-dropped passages.
 `token` data SHALL be `{"text":"..."}`. `done` data SHALL be the ask document
 plus `session`, `session_saved`, `partial`, and `note`. `error` data SHALL be
 the standard error object.

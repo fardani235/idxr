@@ -1,5 +1,11 @@
 # Spec Delta
 
+## Purpose
+
+Provides a Model Context Protocol server over standard input and output that
+exposes workspace-scoped search, answer, index, session, bookmark, and
+diagnostic operations as tools for agents and editors.
+
 ## ADDED Requirements
 
 ### Requirement: MCP entry point and transport

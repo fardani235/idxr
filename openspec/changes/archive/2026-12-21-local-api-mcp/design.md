@@ -285,7 +285,9 @@ Non-streaming outcomes map as follows:
 
 The stream format is server-sent events. `retrieved` data has the search
 document fields plus `budget_dropped`: `hits` are the numbered prompt sources
-after the token budget, `dropped` holds search cap-dropped passages, and
+after the token budget, `dropped` holds the passages the search set aside,
+both near-identical copies of a better-ranked file and passages over the
+section and file caps, and
 `budget_dropped` holds token-budget-dropped passages. `token` data is
 `{"text":"..."}`. `done` data is the ask document plus `session`,
 `session_saved`, `partial`, and `note`. `error` data is the standard error
