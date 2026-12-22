@@ -6,7 +6,6 @@ Lets a user ask questions about the indexed folder in a terminal chat and check
 every claim against the passage it came from, without leaving the terminal.
 
 ## Requirements
-
 ### Requirement: First-run setup
 
 When no configuration exists, the tool SHALL present a setup screen before
@@ -809,8 +808,9 @@ which are correct for the source list shown with that answer.
 
 The mouse wheel SHALL scroll the transcript by a few lines and SHALL NOT
 recall a question; the wheel is not an arrow key. With the source view open it
-SHALL scroll the source text, and with the contents screen open it SHALL scroll
-the tree. A wheel turn SHALL NOT change the question field.
+SHALL scroll the source text, with the contents screen open it SHALL scroll
+the tree, and with the related screen open it SHALL scroll the related list.
+A wheel turn SHALL NOT change the question field.
 
 #### Scenario: The wheel over the question field
 
@@ -826,6 +826,11 @@ the tree. A wheel turn SHALL NOT change the question field.
 
 - **WHEN** the contents screen is open and the user turns the wheel
 - **THEN** the tree scrolls, not the question field
+
+#### Scenario: The wheel over the related screen
+
+- **WHEN** the related screen is open and the user turns the wheel
+- **THEN** the related list scrolls, not the question field
 
 ### Requirement: Tool events are kept out of the transcript
 

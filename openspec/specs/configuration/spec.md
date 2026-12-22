@@ -58,12 +58,12 @@ file with no folder becomes an empty list.
 ### Requirement: Effective settings
 
 The config command and non-interactive commands SHALL build settings from
-defaults, then the file, environment variables, and flags. The file layer
-SHALL include selected workspace overrides after global values.
-`IDXR_WORKSPACE` or `--workspace` SHALL select a workspace's folder;
-`IDXR_FOLDER` or `--folder` SHALL be used for the run, not written, except
-`contents`, which uses the workspace folder, refuses `--folder`, and ignores
-`IDXR_FOLDER`. Showing or validating them SHALL NOT write the file.
+defaults, the file, environment variables, and flags. The file layer SHALL
+include selected workspace overrides after global values. `IDXR_WORKSPACE` or
+`--workspace` SHALL select a workspace's folder; `IDXR_FOLDER` or `--folder`
+is used for the run, not written, except `contents` and `related`, which use
+the workspace folder, refuse `--folder`, and ignore `IDXR_FOLDER`. Showing or
+validating them SHALL NOT write the file.
 
 #### Scenario: The environment overrides the file
 
@@ -93,6 +93,12 @@ SHALL include selected workspace overrides after global values.
 - **WHEN** `idxr contents` runs with `IDXR_FOLDER` set and no `--workspace`
 - **THEN** the selected workspace's index is printed and the folder variable is
   ignored
+
+#### Scenario: The related command uses the workspace
+
+- **WHEN** `idxr related` runs with `IDXR_FOLDER` set and no `--workspace`
+- **THEN** the selected workspace's index is queried, its effective floor is
+  used, and the folder variable is ignored
 
 #### Scenario: Showing changes nothing
 

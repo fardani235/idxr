@@ -190,8 +190,8 @@ as a failed check. No API call SHALL record confirmation.
 
 #### Scenario: Local reads do not require egress
 
-- **WHEN** citation, contents, sessions, bookmarks, index status, or estimate
-  reads a workspace whose remote configuration is unconfirmed
+- **WHEN** citation, related, contents, sessions, bookmarks, index status, or
+  estimate reads a workspace whose remote configuration is unconfirmed
 - **THEN** the read proceeds locally without 403 and sends nothing off the
   machine
 
@@ -237,8 +237,8 @@ operation, and SHALL write nothing inside an indexed folder.
 
 #### Scenario: Read with no index
 
-- **WHEN** a search, citation, contents, index status, or estimate read targets
-  a workspace with no index and no active index run
+- **WHEN** a search, citation, related, contents, index status, or estimate
+  read targets a workspace with no index and no active index run
 - **THEN** it returns 404 `no_index` and creates no index
 
 #### Scenario: One-shot ask writes nothing
@@ -296,18 +296,18 @@ one.
 
 ### Requirement: Shared core and existing behavior
 
-Every operation SHALL reuse the existing contents, session, ask, search, index,
-conversation, doctor, and configuration behavior. Local reads SHALL use the
-same configuration, folder, and read-only index checks as the commands, and
-model operations SHALL use `internal/session.Open` with the same egress and
-redaction rules. The API SHALL NOT open an index or apply safety rules
-separately, and question cleaning SHALL be shared with the CLI without changing
-CLI behavior.
+Every operation SHALL reuse the existing contents, session, ask, search,
+citation, related, index, conversation, doctor, and configuration behavior.
+Local reads SHALL use the same configuration, folder, and read-only index
+checks as the commands, and model operations SHALL use `internal/session.Open`
+with the same egress and redaction rules. The API SHALL NOT open an index or
+apply safety rules separately, and question cleaning SHALL be shared with the
+CLI without changing CLI behavior.
 
 #### Scenario: Same behavior as the commands
 
-- **WHEN** the same ask, search, citation, contents, doctor, or session read
-  runs through the API
+- **WHEN** the same ask, search, citation, related, contents, doctor, or
+  session read runs through the API
 - **THEN** it uses the existing behavior, workspace selection, limits, and
   safety rules
 
@@ -968,11 +968,11 @@ response SHALL use the error envelope with the matching code.
 
 A missing workspace, session, bookmark, or passage SHALL be `not_found`. A
 workspace without an index SHALL be `no_index`. An invalid filter, invalid
-locator, or session from another workspace SHALL be `bad_request`. An index
-that a citation, contents, or estimate read cannot read because a write-ahead
-log is pending SHALL be `conflict`. An unavailable chat model that prevents an
-answer SHALL be `model_unavailable`. A store or index failure not caused by the
-caller SHALL be `internal`.
+locator, or session from another workspace SHALL be `bad_request`. A pending
+write-ahead log on a citation, related, contents, or estimate read SHALL be
+`conflict`. An unavailable chat model that prevents an answer SHALL be
+`model_unavailable`. A store or index failure not caused by the caller SHALL be
+`internal`.
 
 #### Scenario: Missing resource
 
@@ -987,7 +987,7 @@ caller SHALL be `internal`.
 
 #### Scenario: Pending write-ahead log
 
-- **WHEN** a citation, contents, or estimate read encounters a pending
+- **WHEN** a citation, related, contents, or estimate read encounters a pending
   write-ahead log
 - **THEN** the request returns 409 `conflict`
 
@@ -1222,3 +1222,77 @@ effective workspace settings.
   disables them
 - **THEN** a request targeting that workspace needs no remote confirmation and
   uses that workspace's egress identity
+
+### Requirement: Related endpoint
+
+`POST /v1/related` SHALL accept optional `workspace`, required `path`, and optional `kind`, `heading`, `first_line`, `last_line`, `page`, `char_start`, and `char_end` in a JSON body, with no query. It SHALL run the related operation for the selected workspace and return 200 with the related document. It SHALL read only the index, open no model, apply no egress rule, and write nothing.
+
+#### Scenario: Related document response
+
+- **WHEN** `POST /v1/related` supplies a locator matching one stored passage
+- **THEN** the response is 200 with the related document, its `source`, its ordered `related` entries, its mode, and its notice
+
+#### Scenario: Workspace selection
+
+- **WHEN** the body names a workspace, or omits `workspace` for the active or server default workspace
+- **THEN** the selected workspace's index and settings are used and the document names that workspace
+
+#### Scenario: Request parameters refused
+
+- **WHEN** the request has a query, a `folder` field, an unknown field, a wrong type, or a malformed body
+- **THEN** it returns 400 `bad_request` and reads no index
+
+#### Scenario: Local read without egress
+
+- **WHEN** the selected workspace has an unconfirmed remote configuration
+- **THEN** the related request returns 200 without 403 and sends nothing
+
+#### Scenario: Access log workspace
+
+- **WHEN** a related request completes
+- **THEN** the access log entry holds its method, path, status, duration, workspace name, and byte counts, and no passage or text
+
+#### Scenario: Related request writes nothing
+
+- **WHEN** a related request completes
+- **THEN** the index, workspace folder, configuration, session store, and state directory are unchanged
+
+### Requirement: Related endpoint failures
+
+Missing path, no locator field, invalid locator, or an ambiguous match SHALL
+return 400 `bad_request`. No matching passage, unknown workspace, or missing,
+unfilled, or older index SHALL return 404 `not_found` or `no_index`. A
+workspace folder holding idxr's own directories, a pending write-ahead log, a
+newer index, or an index changed during the read SHALL return 409 `conflict`.
+Other read failures 500 `internal`; ended requests use existing errors.
+Failures create or change nothing.
+
+#### Scenario: Invalid or ambiguous locator
+
+- **WHEN** the body omits `path` or every locator field, supplies an invalid field, or matches more than one passage
+- **THEN** it returns 400 `bad_request` and names the field or locator problem
+
+#### Scenario: Missing passage or workspace
+
+- **WHEN** the locator matches no passage, the workspace is unknown, or the configuration has no usable workspace
+- **THEN** it returns 404 `not_found` without reading a passage
+
+#### Scenario: Missing or older index
+
+- **WHEN** the workspace has no index, an unfilled index, or an index of an older schema
+- **THEN** it returns 404 `no_index` and creates no index
+
+#### Scenario: Folder contains idxr directories
+
+- **WHEN** the selected workspace folder contains idxr's state, cache, or configuration directory
+- **THEN** it returns 409 `conflict` and reads nothing
+
+#### Scenario: Pending or newer index
+
+- **WHEN** the index has a pending write-ahead log, was written by a newer build, or changes while it is read
+- **THEN** it returns 409 `conflict` and leaves the index unchanged
+
+#### Scenario: Unreadable index or ended request
+
+- **WHEN** the index cannot be read for another reason or the request ends first
+- **THEN** the request returns 500 `internal` without a secret or passage, or the existing timeout, cancellation, or stopping error

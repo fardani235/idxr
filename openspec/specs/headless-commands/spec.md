@@ -7,10 +7,9 @@ a script can rely on, while keeping the safety rules of the interactive
 interface.
 
 ## Requirements
-
 ### Requirement: Non-interactive entry points
 
-The tool SHALL run `index`, `ask`, `sessions`, `web`, `google`, `db`,
+The tool SHALL run `index`, `ask`, `related`, `sessions`, `web`, `google`, `db`,
 `contents`, `watch`, and `cache` without a terminal and SHALL keep the current
 interactive behavior when none is named. The commands SHALL read the same
 configuration file as the interactive interface and SHALL NOT modify it, except
@@ -20,8 +19,8 @@ the database connection.
 
 #### Scenario: Commands run without a terminal
 
-- **WHEN** `index`, `ask`, `sessions`, `web`, `google`, `db`, `contents`,
-  `watch`, or `cache` runs with no terminal attached
+- **WHEN** `index`, `ask`, `related`, `sessions`, `web`, `google`, `db`,
+  `contents`, `watch`, or `cache` runs with no terminal attached
 - **THEN** it runs without drawing a screen, except `google setup`, which exits
   2 and asks for a terminal
 
@@ -234,9 +233,10 @@ error arrives as an HTTP status or inside a streamed event.
 
 Progress, warnings, and error text SHALL be written to standard error. Standard
 output SHALL carry only the answer and its citations, the index summary, the
-mail summary, the sessions list or record, the web summary or status, the google
-summary or status, the db summary or status, the contents tree or document, the
-cache summary or document, the watch event stream, or the JSON document.
+mail summary, the sessions list or record, the web summary or status, the
+google summary or status, the db summary or status, the contents tree or
+document, the related rows or document, the cache summary or document, the
+watch event stream, or the JSON document.
 
 #### Scenario: Progress goes to standard error
 
@@ -251,6 +251,12 @@ cache summary or document, the watch event stream, or the JSON document.
 - **WHEN** `idxr contents` runs in text mode
 - **THEN** standard output holds the tree and standard error holds nothing but
   a warning or an error
+
+#### Scenario: The related result is the output
+
+- **WHEN** `idxr related` runs in text mode or with `--json`
+- **THEN** standard output holds only the related rows or the related document,
+  and notices and errors go to standard error
 
 #### Scenario: The watch events are the output
 
@@ -288,13 +294,14 @@ the indexed folder, except for the managed source folders of a source command
 and the hidden files they own, and except `cache`, which names an index and
 whose folder may be gone. A run SHALL refuse a configuration whose data-egress
 choices were not confirmed on this machine, naming the setup screen in the
-message, except a command that sends no note to a model: a source command or
-`contents`.
+message, except a command that sends no note to a model: a source command,
+`contents`, or `related`.
 
 #### Scenario: Unconfirmed remote endpoint
 
-- **WHEN** a run that is not a source or contents command uses a configuration
-  that sends data off the machine and that choice was not confirmed here
+- **WHEN** a run that is not a source, contents, or related command uses a
+  configuration that sends data off the machine and that choice was not
+  confirmed here
 - **THEN** the run refuses and exits 1
 
 #### Scenario: Folder contains the cache
@@ -311,6 +318,12 @@ message, except a command that sends no note to a model: a source command or
 #### Scenario: A contents run with an unconfirmed model
 
 - **WHEN** `idxr contents` runs on a workspace whose remote model was never
+  confirmed
+- **THEN** it runs and sends nothing, because it opens no model
+
+#### Scenario: A related run with an unconfirmed model
+
+- **WHEN** `idxr related` runs on a workspace whose remote model was never
   confirmed
 - **THEN** it runs and sends nothing, because it opens no model
 
