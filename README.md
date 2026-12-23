@@ -5750,3 +5750,7 @@ with its design and tasks, is in `openspec/changes/archive/2026-12-02-local-note
 The non-interactive commands are specified in
 `openspec/changes/archive/2026-12-03-headless-commands/`, and the mail sync in
 `openspec/changes/mail-sync/`.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

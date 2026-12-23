@@ -57,6 +57,7 @@ build: ## Build the static binary at ./idxr
 release: ## Build a stripped, versioned binary in dist/
 	@mkdir -p $(DIST)
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(RELEASE_LDFLAGS)' -o $(DIST)/$(BINARY)-$(VERSION) ./cmd/idxr
+	cp LICENSE $(DIST)/LICENSE
 
 install: ## Install the binary with go install
 	CGO_ENABLED=0 $(GO) install -trimpath -ldflags '$(BUILD_LDFLAGS)' ./cmd/idxr
