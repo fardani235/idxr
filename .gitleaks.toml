@@ -1,0 +1,10 @@
+title = "idxr gitleaks config"                                      
+                                                                    
+[extend]                                                            
+useDefault = true                                                   
+                                                                    
+[allowlist]                                                         
+description = "Intentional fake credentials in Go test files"       
+paths = [                                                           
+  '''(^|/).*_test\.go$''',                                          
+]                                                                   
